@@ -35,5 +35,4 @@ cp .env.example .env         # 配置 LLM（见下）
 LLM_BASE_URL=   # OpenAI 兼容接口地址
 LLM_API_KEY=
 LLM_MODEL=
-EMBED_MODEL=
 ```
