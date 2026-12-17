@@ -1,7 +1,7 @@
 # Enterprise Agent
 
 企业级 Agent：每个员工一个 Agent，以员工本人身份调用内部系统。
-架构设计见 [enterprise-agent-architecture.md](enterprise-agent-architecture.md)。
+架构设计见 [docs/architecture.md](docs/architecture.md)。
 
 ## 模块
 
@@ -17,7 +17,7 @@
 
 ## 文档
 
-- [架构设计](enterprise-agent-architecture.md)：总体架构与设计原则
+- [架构设计](docs/architecture.md)：总体架构与设计原则
 - [docs/00-contracts.md](docs/00-contracts.md)：模块间契约（webhook、操作 API、OAuth 绑定）
 - [docs/01-mock-internal.md](docs/01-mock-internal.md)：模拟内部系统（认证、审批、文档检索、事件推送）
 - [docs/02-connection.md](docs/02-connection.md)：连接模块（映射 A、绑定流程、渠道选择、simple_chat adapter）
