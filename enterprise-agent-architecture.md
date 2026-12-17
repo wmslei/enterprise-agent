@@ -29,20 +29,22 @@ Agent 系统内部按"端口-适配器"（六边形架构）拆成两个模块�
 
 ```
 ┌────────────────────────────────────────────────────┐
-│ 连接模块（Adapter / Gateway 层）                     │
-│   飞书 adapter、邮件 adapter、Web adapter、API …     │
+│ 连接模块（公共部分 + 可插拔 adapter）                │
+│   adapter：简单聊天（CLI/Web）、飞书、邮件 …          │
 │   持有：外部身份映射表（agent_user ↔ 渠道身份）       │
 │   入站：验签 → 身份归一化 → 统一消息协议              │
 │   出站：收消息意图 → 查绑定 → 选渠道 → 发送 → 回报    │
 └──────────────────────┬─────────────────────────────┘
-                       │ 统一消息协议（只含 agent_user_id）
+        ▲ webhook（连接→核心）   │ 操作 API（核心→连接）
+        │ 事件只含 agent_user_id ▼
 ┌──────────────────────┴─────────────────────────────┐
 │ Agent 核心（Agent Runtime）                         │
 │   持有：内部身份映射 + 凭证（agent_user ↔ uid/令牌）  │
 │   LLM + 工具调用循环、session 管理、权限控制          │
 │   出站只表达意图：发给哪个 agent_user、发什么          │
 └──────────────────────┬─────────────────────────────┘
-                       │ API 调用 / webhook 事件
+        ▲ webhook（内部→核心）   │ 操作 API（核心→内部，带用户令牌）
+        │                        ▼
 ┌──────────────────────┴─────────────────────────────┐
 │ 内部系统（既有模块）                                 │
 │   企业用户/认证、审批、OA、数据库、文档……              │
@@ -111,14 +113,16 @@ Agent 身份（agent_user_id）
 
 ```
 用户发首条消息 → 连接模块查映射 A 未命中 → 进入"未绑定流程"（不进核心、不建 session）
-  → 连接模块发起绑定：生成一次性绑定链接（state 绑定发起时的渠道身份，短有效期）
-  → 用户打开链接，到内部系统登录授权（OAuth，由 Agent 核心的身份服务发起，持有内部 OAuth key）
+  → 连接模块生成并保管 state（绑定发起时的渠道身份，一次性，短有效期；限频、复用未过期链接），
+    在渠道里发出指向核心 OAuth 入口的绑定链接
+  → 用户浏览器打开链接 → 核心身份服务的 OAuth 回调（浏览器跳转，非服务间接口；持有内部 OAuth key）
   → 身份服务用授权码换令牌，确认内部身份，建立/复用 agent_user，令牌写入 vault（映射 B）
-  → 身份服务把 agent_user_id 回给连接模块，连接模块写映射 A（渠道身份 ↔ agent_user）
+  → 核心调用连接模块的"绑定确认"API {state, agent_user_id, 展示名}
+  → 连接模块校验 state 有效且未使用 → 写映射 A（渠道身份 ↔ agent_user）
   → 在渠道内发"已绑定到 XX（姓名、部门）"的确认消息，之后消息才路由到 session
 ```
 
-分工：**渠道侧绑定由连接模块发起**（它持有渠道授权）；**内部账号授权由 Agent 核心的身份服务发起**（它持有内部 OAuth key）。
+分工：**渠道侧绑定由连接模块发起并保管 state**（它认识渠道身份）；**内部账号授权由 Agent 核心的身份服务完成**（它持有内部 OAuth key）。
 
 安全要点：
 - state 一次性、短有效期，且同时绑定"发起的渠道身份"和"登录后的内部身份"，防止他人把自己的渠道账号绑到别人的内部账号
@@ -442,14 +446,22 @@ action_token → { 动作类型, 参数快照, 单据版本, agent_user_id, 过�
 
 ## 8. 关键契约汇总
 
-| 契约 | 方向 | 内容 | 要点 |
+**对接原则**：核心只对外暴露**两个独立的 webhook**（连接模块一个、内部系统一个），事件按 `type` 路由；
+连接模块与内部系统各自向核心提供**操作 API**。服务间均为无状态 HTTP，不使用长连接。
+
+| 方向 | 方式 | 内容 | 要点 |
 |------|------|------|------|
-| 统一入站消息协议 | 连接 → 核心 | agent_user_id + content + context | 身份已归一化；核心块零渠道知识 |
-| 出站消息意图 | 核心 → 连接 | to(agent_user) + 渠道无关消息类型（Text / ConfirmRequest / ActionResult） | 只说发给谁，不说怎么发；连接模块选渠道并回报状态 |
-| 内部 API 调用 | 核心 → 内部系统 | 带用户令牌的查询/操作 | on-behalf-of；令牌按用户隔离 |
-| 内部事件 | 内部系统 → 核心 | webhook / 轮询 | 幂等处理（event_id 去重） |
-| 动作回调 | 渠道 → 连接 → 核心 | ActionInvoked{action_token} | 只带 token；取 Pending Action，重查真实状态 + 校验操作人 |
-| 绑定回传 | 核心(身份服务) → 连接 | agent_user_id + 展示名 | 连接模块据此写映射 A，并发"已绑定"确认 |
+| 连接模块 → 核心 | webhook `/webhooks/connection` | `message.received`、`action.invoked`、`binding.removed` | 身份已归一化（只含 agent_user_id）；`action.invoked` 只带 action_token |
+| 内部系统 → 核心 | webhook `/webhooks/internal` | `approval.created`、`approval.changed`、`user.disabled` | 核心用映射 B 把内部 uid 转为 agent_user |
+| 核心 → 连接模块 | 操作 API | 发送/更新消息（Text / ConfirmRequest / ActionResult）、绑定确认、解绑 | 只说发给谁（agent_user），不说怎么发；响应同步返回投递状态 |
+| 核心 → 内部系统 | 操作 API | 认证与 OAuth、审批查询/处理、文档检索 | on-behalf-of，带用户令牌，服务端按令牌鉴权 |
+| 浏览器 → 核心 | OAuth 回调 | 仅用于绑定流程 | 浏览器跳转，不是服务间接口 |
+
+webhook 通用规则：
+- 统一信封 `{event_id, type, ts, data}` + 签名；两个端点各用独立密钥，互不通用
+- 验签 → 按 `(来源, event_id)` 去重 → 写入 inbox → 立即返回 202（先 ACK 再异步处理），webhook 不返回业务数据
+- 慢处理由 inbox 的 per-user 队列消费，不阻塞入口
+- 核心出站（调连接模块 API）走 outbox：先落库再投递，失败重试，多次失败进死信；请求带 `msg_id` 幂等
 
 ---
 
@@ -469,7 +481,7 @@ action_token → { 动作类型, 参数快照, 单据版本, agent_user_id, 过�
 ### 10.1 第一阶段目标
 
 先用**简单聊天渠道**跑通完整闭环，不接飞书；用**模拟内部系统**验证身份、权限与 RAG。
-渠道层只实现一个统一 adapter，命令行与 Web 都是它的客户端，之后飞书 adapter 与之平级、实现同一契约。
+渠道层只实现一个简单聊天 adapter（WS 是它面向客户端的私有接入方式，不进入与核心的契约），命令行与 Web 都是它的客户端；之后飞书 adapter 与之平级。
 
 ### 10.2 技术选型
 
@@ -489,9 +501,10 @@ action_token → { 动作类型, 参数快照, 单据版本, agent_user_id, 过�
 enterprise-agent/
 ├─ mock_internal/   模拟内部系统（真实功能，非仅 API）
 ├─ agent_core/      Agent 核心：身份服务、vault、session、run 队列、tool loop、Pending Action
-├─ gateway/         连接模块：统一 adapter、映射 A、绑定流程
-├─ clients/cli/     命令行客户端
-├─ clients/web/     React + Vite 聊天页
+├─ connection/      连接模块：映射 A、绑定流程、渠道选择、出站路由
+│   └─ adapters/simple_chat/   简单聊天 adapter（对 CLI/Web 提供 WS；飞书等 adapter 与之平级）
+├─ clients/cli/     命令行客户端（连 simple_chat adapter）
+├─ clients/web/     React + Vite 聊天页（连 simple_chat adapter）
 └─ common/          统一消息协议等共享契约
 ```
 
@@ -508,8 +521,8 @@ enterprise-agent/
 
 ### 10.5 分步实现
 
-1. 契约定义（入站/出站消息、Pending Action、绑定状态）+ 模拟内部系统（用户认证、审批、文档与 RAG）
-2. Gateway：统一 adapter（WebSocket/HTTP）、映射 A、绑定流程；命令行与 Web 客户端
+1. 契约定义（两个 webhook 的事件、两边的操作 API、Pending Action、绑定状态）+ 模拟内部系统（用户认证、审批、文档与 RAG）
+2. 连接模块：公共部分（映射 A、绑定流程、渠道选择）+ simple_chat adapter（WS）；命令行与 Web 客户端
 3. Agent 核心：身份服务（内部 OAuth、映射 B、vault）、按用户 session、单 run 队列、tool loop
 4. RAG 接入核心（带权限过滤）；审批查询 tool
 5. 确定性工作流通道：待办推送、按钮回调；Pending Action 与审计日志

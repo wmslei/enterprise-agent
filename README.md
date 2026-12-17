@@ -9,11 +9,20 @@
 |------|------|
 | `mock_internal/` | 模拟内部系统：用户与 OAuth 认证、审批、文档库与 RAG |
 | `agent_core/` | Agent 核心：身份服务、凭证 vault、session、run 队列、tool loop |
-| `gateway/` | 连接模块：统一 adapter、外部身份映射、绑定流程 |
-| `clients/cli/`、`clients/web/` | 命令行与 Web 聊天客户端（同一 adapter） |
-| `common/` | 共享契约（统一消息协议等） |
+| `connection/` | 连接模块：外部身份映射、绑定流程、渠道选择；`adapters/simple_chat/` 为简单聊天 adapter |
+| `clients/cli/`、`clients/web/` | 命令行与 Web 聊天客户端（连 simple_chat adapter） |
+| `common/` | 共享契约（webhook 事件、操作 API 数据结构） |
 
 > 各模块按实施计划（架构文档 §10）逐步补充，当前处于起步阶段。
+
+## 文档
+
+- [架构设计](enterprise-agent-architecture.md)：总体架构与设计原则
+- [docs/00-contracts.md](docs/00-contracts.md)：模块间契约（webhook、操作 API、OAuth 绑定）
+- [docs/01-mock-internal.md](docs/01-mock-internal.md)：模拟内部系统（认证、审批、文档检索、事件推送）
+- [docs/02-connection.md](docs/02-connection.md)：连接模块（映射 A、绑定流程、渠道选择、simple_chat adapter）
+- [docs/03-agent-core.md](docs/03-agent-core.md)：Agent 核心（身份与 vault、session 与 run、工具、Pending Action、确定性工作流、审计）
+- [docs/04-clients.md](docs/04-clients.md)：CLI 与 Web 客户端（重连补发、确认卡片渲染、纯文本安全、验收清单）
 
 ## 环境要求
 
