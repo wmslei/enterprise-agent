@@ -127,6 +127,14 @@ class UserInternal:
             json={"type": type_, "title": title, "reason": reason, "amount": amount},
         )
 
+    async def update_approval(self, approval_id: str, *, title: str | None = None,
+                              reason: str | None = None, amount: float | None = None) -> dict:
+        return await self.request("PATCH", f"/api/approvals/{approval_id}",
+                                  json={"title": title, "reason": reason, "amount": amount})
+
+    async def withdraw_approval(self, approval_id: str) -> dict:
+        return await self.request("POST", f"/api/approvals/{approval_id}/withdraw")
+
     async def decide(self, approval_id: str, decision: str, version: int, comment: str | None,
                      idempotency_key: str) -> dict:
         return await self.request(

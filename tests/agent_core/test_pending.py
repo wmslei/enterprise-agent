@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from agent_core import db
@@ -302,3 +304,47 @@ async def test_submit_approval_tool_creates_and_approver_gets_card(env):
     await env.webhook("internal", "approval.created", json.loads(evt["data_json"]))
     await env.settle()
     assert env.tokens_of("lisi")  # approver received the confirm card
+
+
+async def test_list_my_approvals_shows_own_submissions(env):
+    """Handler-level: the applicant role wiring returns zhangsan's own submissions."""
+    from agent_core.tools.builtin import ListMyApprovalsArgs, list_my_approvals
+    from agent_core.tools.registry import ToolContext
+
+    await env.bind("zhangsan")
+    uid = env.users["zhangsan"]
+    ctx = ToolContext(uid, "run_test", env.core.internal.for_user(uid), env.core,
+                      context={"conversation_id": "c_test", "scope": "direct", "channel_metadata": {}})
+    r = await list_my_approvals(ctx, ListMyApprovalsArgs())
+    seeded = {row["id"] for row in await db.fetchall(env.mi, "SELECT id FROM approvals WHERE applicant_uid='zhangsan'")}
+    assert seeded, "seed data missing"
+    assert seeded <= {item["id"] for item in r["items"]}
+    # status filter passes through
+    r2 = await list_my_approvals(ctx, ListMyApprovalsArgs(status="withdrawn"))
+    assert all(item["status"] == "withdrawn" for item in r2["items"])
+
+
+async def test_update_approval_tool_edits_own_pending(env):
+    from agent_core.llm.mock import call, text
+
+    await env.bind("zhangsan")
+    env.llm.script += [call("update_approval", approval_id="ap_1001", title="采购办公电脑（改）"),
+                       text("已修改")]
+    await env.message("zhangsan", "把 ap_1001 的标题改成 采购办公电脑（改）")
+    await env.settle()
+    row = await db.fetchone(env.mi, "SELECT title, version FROM approvals WHERE id='ap_1001'")
+    assert row["title"] == "采购办公电脑（改）" and row["version"] == 2
+    audited = await db.fetchone(
+        env.core.conn, "SELECT detail_json FROM audit_log WHERE action='tool.call' AND target='update_approval'")
+    assert json.loads(audited["detail_json"])["status"] == "ok"
+
+
+async def test_withdraw_approval_tool_marks_withdrawn(env):
+    from agent_core.llm.mock import call, text
+
+    await env.bind("zhangsan")
+    env.llm.script += [call("withdraw_approval", approval_id="ap_1001"), text("已撤回")]
+    await env.message("zhangsan", "撤回 ap_1001")
+    await env.settle()
+    row = await db.fetchone(env.mi, "SELECT status FROM approvals WHERE id='ap_1001'")
+    assert row["status"] == "withdrawn"

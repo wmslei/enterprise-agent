@@ -325,6 +325,9 @@ class ToolContext:
 | `get_approval(approval_id)` | read | 单据详情 |
 | `propose_approval_decision(approval_id, decision?, comment?)` | propose | **不执行**，只创建待确认动作（见下） |
 | `submit_approval(type, title, reason?, amount?)` | write | 代表用户提交新申请（`POST /api/approvals`）。约束：模型必须先在文本中复述字段并获得用户明确确认后才可调用（系统提示词约定）；创建成功触发 `approval.created`，审批人自然收到确认卡片 |
+| `list_my_approvals(status?)` | read | 列出我提交的申请（`GET /api/approvals?role=applicant`，默认全部状态） |
+| `update_approval(approval_id, title?, reason?, amount?)` | write | 修改我提交的 pending 申请（`PATCH /api/approvals/{id}`，version+1 并触发 `approval.changed`）。约束：先 get_approval 核对，文本复述改动内容并获用户确认后才可调用 |
+| `withdraw_approval(approval_id)` | write | 撤回我提交的 pending 申请（`POST /api/approvals/{id}/withdraw`，终态不可逆）。约束：先 get_approval 确认单号与状态，告知用户不可恢复并获确认后才可调用 |
 
 内部系统返回 `403/404` 时，工具把它作为错误结果交给模型（"没有权限或不存在"），**不重试、不换身份**。
 
