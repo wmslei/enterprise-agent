@@ -1,0 +1,27 @@
+{% extends "base.html" %}{% block body %}
+<h2>用户</h2>
+<table><tr><th>uid</th><th>姓名</th><th>部门</th><th>上级</th><th>角色</th><th>状态</th><th>操作</th></tr>
+{% for u in users %}<tr>
+<td>{{ u.uid }}</td>
+<td colspan="4"><form method="post" action="/admin/users/{{ u.uid }}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input name="name" value="{{ u.name }}" size="8">
+<select name="department_id">{% for d in depts %}<option value="{{ d.id }}" {{ 'selected' if d.id==u.department_id }}>{{ d.name }}</option>{% endfor %}</select>
+<input name="manager_uid" value="{{ u.manager_uid or '' }}" placeholder="上级 uid" size="8">
+{% for r in roles %}<label><input type="checkbox" name="roles" value="{{ r }}" {{ 'checked' if r in loads(u.roles_json) }}>{{ r }}</label>{% endfor %}
+<button>保存</button></form></td>
+<td class="{{ 'ok' if u.status=='active' else 'bad' }}">{{ u.status }}</td>
+<td><form method="post" action="/admin/users/{{ u.uid }}/status" style="display:inline">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="status" value="{{ 'disabled' if u.status=='active' else 'active' }}">
+<button>{{ '停用' if u.status=='active' else '启用' }}</button></form>
+<form method="post" action="/admin/users/{{ u.uid }}/password" style="display:inline">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input name="password" type="password" placeholder="新密码" size="10" required><button>重置密码</button></form></td>
+</tr>{% endfor %}</table>
+<fieldset><legend>新建用户</legend>
+<form method="post" action="/admin/users"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input name="uid" placeholder="uid" required><input name="name" placeholder="姓名" required>
+<select name="department_id">{% for d in depts %}<option value="{{ d.id }}">{{ d.name }}</option>{% endfor %}</select>
+<input name="manager_uid" placeholder="上级 uid"><input name="password" type="password" placeholder="初始密码" required>
+{% for r in roles %}<label><input type="checkbox" name="roles" value="{{ r }}" {{ 'checked' if r=='employee' }}>{{ r }}</label>{% endfor %}
+<button>创建</button></form></fieldset>{% endblock %}

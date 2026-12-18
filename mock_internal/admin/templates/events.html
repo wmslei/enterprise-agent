@@ -1,0 +1,6 @@
+{% extends "base.html" %}{% block body %}
+<h2>事件 outbox</h2>
+<table><tr><th>event_id</th><th>类型</th><th>状态</th><th>重试</th><th>错误</th><th>数据</th><th></th></tr>
+{% for e in events %}<tr><td>{{ e.event_id }}</td><td>{{ e.type }}</td><td class="{{ 'bad' if e.status=='dead' else '' }}">{{ e.status }}</td>
+<td>{{ e.attempts }}</td><td>{{ e.last_error or '' }}</td><td><code>{{ e.data_json }}</code></td>
+<td>{% if e.status=='dead' %}<form method="post" action="/admin/events/{{ e.event_id }}/resend"><input type="hidden" name="csrf" value="{{ csrf }}"><button>重发</button></form>{% endif %}</td></tr>{% endfor %}</table>{% endblock %}

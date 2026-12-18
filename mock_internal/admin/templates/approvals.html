@@ -1,0 +1,11 @@
+{% extends "base.html" %}{% block body %}
+<h2>审批</h2>
+<fieldset><legend>以某用户身份提交</legend>
+<form method="post" action="/admin/approvals"><input type="hidden" name="csrf" value="{{ csrf }}">
+<select name="as_uid">{% for u in users %}<option value="{{ u.uid }}">{{ u.name }}</option>{% endfor %}</select>
+<select name="type">{% for t in types %}<option>{{ t }}</option>{% endfor %}</select>
+<input name="title" placeholder="标题" required><input name="amount" placeholder="金额"><input name="reason" placeholder="事由" size="40">
+<button>提交</button></form></fieldset>
+<table><tr><th>id</th><th>类型</th><th>标题</th><th>金额</th><th>申请人</th><th>审批人</th><th>状态</th><th>版本</th></tr>
+{% for a in approvals %}<tr><td><a href="/admin/approvals/{{ a.id }}">{{ a.id }}</a></td><td>{{ a.type }}</td><td>{{ a.title }}</td>
+<td>{{ a.amount if a.amount is not none else '' }}</td><td>{{ a.applicant_uid }}</td><td>{{ a.approver_uid }}</td><td>{{ a.status }}</td><td>{{ a.version }}</td></tr>{% endfor %}</table>{% endblock %}

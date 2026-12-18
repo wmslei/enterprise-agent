@@ -521,12 +521,15 @@ enterprise-agent/
 
 ### 10.5 分步实现
 
-1. 契约定义（两个 webhook 的事件、两边的操作 API、Pending Action、绑定状态）+ 模拟内部系统（用户认证、审批、文档与 RAG）
-2. 连接模块：公共部分（映射 A、绑定流程、渠道选择）+ simple_chat adapter（WS）；命令行与 Web 客户端
-3. Agent 核心：身份服务（内部 OAuth、映射 B、vault）、按用户 session、单 run 队列、tool loop
-4. RAG 接入核心（带权限过滤）；审批查询 tool
-5. 确定性工作流通道：待办推送、按钮回调；Pending Action 与审计日志
-6. 验收用例：用户隔离、权限过滤、禁用用户被拒、确认内容不可篡改、注入样本不越权
+1. 契约定义（两个 webhook 的事件、两边的操作 API、Pending Action、绑定状态）+ 模拟内部系统（用户认证、审批、文档与 RAG）✅
+2. Agent 核心（先于连接模块，用测试里的假连接模块和 mock LLM 驱动）：
+   - 2a 身份服务（内部 OAuth、映射 B、vault）、inbox、按用户 session、单 run 队列、tool loop
+   - 2b RAG 与审批查询 tool（带权限过滤）
+   - 2c 确定性工作流通道：待办推送、按钮回调；Pending Action 与审计日志
+3. 连接模块：公共部分（映射 A、绑定流程、渠道选择）+ simple_chat adapter（WS）；命令行与 Web 客户端
+4. 联调与验收：三服务端到端（00 文档 §9、04 文档 §6.6），用户隔离、权限过滤、禁用用户被拒、确认内容不可篡改、注入样本不越权
+
+顺序理由：核心是系统的重心，也是风险最高的部分；连接模块对核心只有 webhook 与操作 API 两个接口，核心测试里用假连接模块即可覆盖，不依赖它先完成。
 
 ### 10.6 暂不做（后续迭代）
 

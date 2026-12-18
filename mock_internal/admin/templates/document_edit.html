@@ -1,0 +1,11 @@
+{% extends "base.html" %}{% block body %}
+<h2>{{ '编辑文档' if doc else '新建文档' }}</h2>
+<form method="post" action="/admin/documents"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="doc_id" value="{{ doc.doc_id if doc else '' }}">
+<p>标题 <input name="title" value="{{ doc.title if doc else '' }}" size="40" required></p>
+<p>可见性 <select name="visibility">{% for v in ['all','department','role','private'] %}<option {{ 'selected' if doc and doc.visibility==v }}>{{ v }}</option>{% endfor %}</select>
+部门 <select name="department_id"><option value=""></option>{% for d in depts %}<option value="{{ d.id }}" {{ 'selected' if doc and doc.department_id==d.id }}>{{ d.name }}</option>{% endfor %}</select>
+角色 <select name="role"><option value=""></option>{% for r in roles %}<option {{ 'selected' if doc and doc.role==r }}>{{ r }}</option>{% endfor %}</select>
+所有者 uid <input name="owner_uid" value="{{ doc.owner_uid or '' if doc else '' }}"></p>
+<textarea name="content">{{ doc.content if doc else '' }}</textarea>
+<p><button>保存</button> <small>仅修改可见性时不会重建索引，权限在检索时实时生效</small></p></form>{% endblock %}

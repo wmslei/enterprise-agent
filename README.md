@@ -34,6 +34,12 @@
 ```bash
 uv sync                      # 按 uv.lock 安装 Python 依赖
 cp .env.example .env         # 配置 LLM（见下）
+
+# 模拟内部系统（已实现）
+uv run python -m mock_internal.seed                                  # 重置并载入演示数据
+uv run uvicorn mock_internal.app:app_factory --factory --port 8001   # 管理页 http://localhost:8001/admin（admin / ChangeMe123!）
+
+uv run pytest                # 运行测试
 ```
 
 ## 配置

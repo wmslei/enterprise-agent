@@ -3,8 +3,10 @@ name = "enterprise-agent"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
+    "cryptography>=51.0.1",
     "fastapi>=0.168.1",
     "httpx>=0.29.0",
+    "jinja2>=3.1.6",
     "openai>=3.72.0",
     "pydantic>=2.14.4",
     "python-multipart>=0.0.35",

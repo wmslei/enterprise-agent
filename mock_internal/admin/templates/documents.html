@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block body %}
+<h2>文档</h2><p><a href="/admin/documents/edit">新建文档</a></p>
+<table><tr><th>id</th><th>标题</th><th>可见性</th><th>目标</th><th>状态</th><th>操作</th></tr>
+{% for d in docs %}<tr><td>{{ d.doc_id }}</td><td>{{ d.title }}</td><td>{{ d.visibility }}</td>
+<td>{{ d.department_id or d.role or d.owner_uid or '' }}</td><td>{{ d.status }}</td>
+<td><a href="/admin/documents/edit?id={{ d.doc_id }}">编辑</a>
+<form method="post" action="/admin/documents/{{ d.doc_id }}/archive" style="display:inline">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="archived" value="{{ '0' if d.status=='archived' else '1' }}">
+<button>{{ '恢复' if d.status=='archived' else '归档' }}</button></form></td></tr>{% endfor %}</table>{% endblock %}

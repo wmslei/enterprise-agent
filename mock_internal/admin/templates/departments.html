@@ -1,0 +1,5 @@
+{% extends "base.html" %}{% block body %}
+<h2>部门</h2><table><tr><th>id</th><th>名称</th></tr>
+{% for d in depts %}<tr><td>{{ d.id }}</td><td>{{ d.name }}</td></tr>{% endfor %}</table>
+<form method="post" action="/admin/departments"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input name="name" placeholder="部门名称" required><button>新建</button></form>{% endblock %}
