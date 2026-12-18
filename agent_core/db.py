@@ -1,0 +1,88 @@
+import os
+import sqlite3
+from contextlib import contextmanager
+
+# All code runs on one asyncio thread; transactions never contain an `await`,
+# so they cannot interleave.
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_users(
+  agent_user_id TEXT PRIMARY KEY, display_name TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','disabled')),
+  created_at REAL NOT NULL, disabled_at REAL);
+CREATE TABLE IF NOT EXISTS identity_map_b(
+  agent_user_id TEXT NOT NULL, system TEXT NOT NULL, external_uid TEXT NOT NULL, created_at REAL NOT NULL,
+  UNIQUE(system, external_uid), UNIQUE(agent_user_id, system));
+CREATE TABLE IF NOT EXISTS vault_tokens(
+  agent_user_id TEXT NOT NULL, system TEXT NOT NULL, access_token_enc BLOB, refresh_token_enc BLOB,
+  access_expires_at REAL, scope TEXT, status TEXT NOT NULL CHECK(status IN ('pending_bind','active','revoked')),
+  created_at REAL NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY(agent_user_id, system));
+CREATE TABLE IF NOT EXISTS bind_sessions(
+  oauth_state_hash TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('bind','reauth')),
+  bind_state TEXT, agent_user_id TEXT, nonce_hash TEXT, created_at REAL NOT NULL, expires_at REAL NOT NULL,
+  used_at REAL);
+CREATE TABLE IF NOT EXISTS inbox(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, event_id TEXT NOT NULL, type TEXT NOT NULL,
+  agent_user_id TEXT, payload_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','processing','done','failed','ignored')),
+  received_at REAL NOT NULL, processed_at REAL, error TEXT);
+CREATE INDEX IF NOT EXISTS idx_inbox_event ON inbox(source, event_id);
+CREATE INDEX IF NOT EXISTS idx_inbox_user ON inbox(agent_user_id, status, id);
+CREATE TABLE IF NOT EXISTS session_messages(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, agent_user_id TEXT NOT NULL,
+  role TEXT NOT NULL CHECK(role IN ('user','assistant','tool','event')),
+  content_json TEXT NOT NULL, run_id TEXT, compacted INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_sm_user ON session_messages(agent_user_id, compacted, id);
+CREATE TABLE IF NOT EXISTS sessions(agent_user_id TEXT PRIMARY KEY, summary TEXT NOT NULL DEFAULT '', updated_at REAL);
+CREATE TABLE IF NOT EXISTS runs(
+  run_id TEXT PRIMARY KEY, agent_user_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('queued','running','succeeded','failed','cancelled','interrupted')),
+  input_text TEXT, context_json TEXT, started_at REAL, finished_at REAL, steps INTEGER NOT NULL DEFAULT 0, error TEXT);
+CREATE TABLE IF NOT EXISTS pending_actions(
+  token_hash TEXT PRIMARY KEY, agent_user_id TEXT NOT NULL, type TEXT NOT NULL, target TEXT NOT NULL,
+  params_json TEXT NOT NULL, params_hash TEXT NOT NULL, source_version INTEGER, allowed_actions_json TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('pending','executing','executed','failed','expired','cancelled','superseded')),
+  message_ref TEXT, card_msg_id TEXT, created_at REAL NOT NULL, expires_at REAL NOT NULL, consumed_at REAL,
+  attempts INTEGER NOT NULL DEFAULT 0, result_json TEXT, origin TEXT NOT NULL, chosen_action TEXT);
+CREATE INDEX IF NOT EXISTS idx_pa_user ON pending_actions(agent_user_id, type, target, status);
+CREATE TABLE IF NOT EXISTS message_records(
+  message_ref TEXT PRIMARY KEY, msg_id TEXT NOT NULL UNIQUE, agent_user_id TEXT NOT NULL, last_seq INTEGER NOT NULL,
+  created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS outbox(
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, msg_id TEXT NOT NULL UNIQUE, agent_user_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('send','update')), payload_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','sent','dead')),
+  attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at REAL NOT NULL, last_error TEXT, created_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_outbox_user ON outbox(agent_user_id, status, seq);
+CREATE TABLE IF NOT EXISTS audit_log(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, agent_user_id TEXT, actor TEXT NOT NULL,
+  action TEXT NOT NULL, target TEXT, detail_json TEXT NOT NULL, prev_hash TEXT NOT NULL, hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS notices(agent_user_id TEXT NOT NULL, kind TEXT NOT NULL, last_at REAL NOT NULL,
+  PRIMARY KEY(agent_user_id, kind));
+"""
+
+
+def connect(path: str) -> sqlite3.Connection:
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.executescript(SCHEMA)
+    return conn
+
+
+@contextmanager
+def tx(conn: sqlite3.Connection):
+    """Explicit transaction. Must not contain `await`. Re-entrant: nested use joins the outer one."""
+    if conn.in_transaction:
+        yield conn
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    else:
+        conn.execute("COMMIT")
