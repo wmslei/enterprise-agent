@@ -69,6 +69,17 @@ CHAT_STATIC_DIR=$PWD/clients/web/dist uv run uvicorn connection.app:app_factory 
 
 前端测试：`npm run test`（vitest，覆盖 ws/store 纯逻辑：重连补发、去重、卡片更新、16KB 拦截等）。
 
+## CLI 客户端（clients/cli）
+
+```bash
+uv run python -m clients.cli --server http://localhost:8002
+```
+
+首次使用交互式登录/注册（密码不回显），token 保存在 `~/.enterprise-agent/cli.json`（权限 0600）。
+每行输入即一条消息；本地命令以 `:` 开头：`:quit` 退出、`:history [n]` 拉历史、
+`:y` / `:n` / `:a <序号>` 操作最近一张确认卡片（danger 按钮需二次确认）。
+服务端命令（`/unbind`、`/stop`）原样作为普通消息发送。`--logout` 清除本地 token。
+
 ## 配置
 
 通过环境变量配置，不要把 key 提交到仓库：

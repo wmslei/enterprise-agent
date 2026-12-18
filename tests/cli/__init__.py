@@ -1,0 +1,1 @@
+"""CLI client tests: pure logic (docs/04 §6.1, §6.4) + live session smoke."""
