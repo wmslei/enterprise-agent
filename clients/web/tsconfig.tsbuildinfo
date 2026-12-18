@@ -1,1 +1,0 @@
-{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/store.test.ts","./src/store.ts","./src/types.ts","./src/ws.test.ts","./src/ws.ts","./src/components/chatview.tsx","./src/components/confirmcard.tsx","./src/components/login.tsx","./src/components/messageview.tsx"],"version":"5.7.3"}
