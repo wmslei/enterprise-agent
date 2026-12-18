@@ -164,3 +164,36 @@ async def test_update_unknown_ref_404(hub, conn):
     with pytest.raises(ApiError) as ei:
         await hub.router.update("mr_nope", 1, TextMessage(type="text", text="x"))
     assert ei.value.status == 404
+
+
+async def test_delivery_record_visible_during_push(hub, conn):
+    """Regression: the delivery record must be committed *before* the push,
+    so a client acting on the message immediately (card button click) never
+    races an unknown message_ref."""
+    observed = []
+
+    class ProbeAdapter(FakeAdapter):
+        async def send(self, target, message, *, message_ref=None):
+            row = await db.fetchone(
+                conn, "SELECT 1 FROM message_deliveries WHERE message_ref=? AND channel_user_id=?",
+                message_ref, target.channel_user_id)
+            observed.append(row is not None)
+            return await super().send(target, message, message_ref=message_ref)
+
+    a = ProbeAdapter("chan_a")
+    hub.register(a)
+    await bindings.create(conn, "chan_a", "u1", "au_1")
+    resp = await hub.router.send(_req())
+    assert resp.status == "delivered"
+    assert observed == [True]  # record already present while pushing
+
+
+async def test_failed_send_leaves_no_delivery_record(hub, conn):
+    a = FakeAdapter("chan_a", fail=True)
+    hub.register(a)
+    await bindings.create(conn, "chan_a", "u1", "au_1")
+    resp = await hub.router.send(_req())
+    assert resp.status == "failed"
+    row = await db.fetchone(conn, "SELECT 1 FROM message_deliveries WHERE message_ref=?",
+                            resp.message_ref)
+    assert row is None

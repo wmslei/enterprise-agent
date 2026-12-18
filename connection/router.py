@@ -44,17 +44,34 @@ class Router:
             if adapter is None:
                 deliveries.append({"channel": channel, "status": "failed", "error": "no_adapter"})
                 continue
+            # Record the delivery *before* pushing: a client may act on the
+            # message immediately (e.g. card button) and action verification
+            # would race the post-push record otherwise. Removed on failure.
+            await self._record_delivery(message_ref, req.to, channel, target.channel_user_id, None)
             result = await adapter.send(target, req.message, message_ref=message_ref)
             if result.ok:
                 deliveries.append({"channel": channel, "status": "delivered", "error": None})
-                await self._record_delivery(message_ref, req.to, channel, target.channel_user_id,
-                                            result.channel_message_id)
+                if result.channel_message_id:
+                    async with db.tx(self.conn):
+                        await db.run(self.conn,
+                            "UPDATE message_deliveries SET channel_message_id=? "
+                            "WHERE message_ref=? AND channel=? AND channel_user_id=?",
+                            result.channel_message_id, message_ref, channel, target.channel_user_id)
                 if not req.delivery.must_deliver:
                     break
             else:
+                async with db.tx(self.conn):
+                    await db.run(self.conn,
+                        "DELETE FROM message_deliveries WHERE message_ref=? AND channel=? AND channel_user_id=?",
+                        message_ref, channel, target.channel_user_id)
                 deliveries.append({"channel": channel, "status": "failed", "error": result.error})
 
         ok = any(d["status"] == "delivered" for d in deliveries)
+        if not ok:
+            # No delivery succeeded: drop the refs row so later updates 404
+            # instead of silently applying to nothing.
+            async with db.tx(self.conn):
+                await db.run(self.conn, "DELETE FROM message_refs WHERE message_ref=?", message_ref)
         resp = SendMessageResponse(msg_id=req.msg_id, message_ref=message_ref,
                                    status="delivered" if ok else "failed",
                                    deliveries=deliveries)

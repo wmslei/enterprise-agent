@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import secrets
+from datetime import datetime
 
 from fastapi import APIRouter, Request, WebSocket
 from pydantic import BaseModel, StrictStr
@@ -51,10 +52,30 @@ def _bearer(authorization: str | None) -> str:
     return ""
 
 
+def _epoch(iso: str | None):
+    if not iso:
+        return None
+    try:
+        return datetime.fromisoformat(iso).timestamp()
+    except ValueError:
+        return None
+
+
 def _frame_from_row(row) -> dict:
+    """Rebuild a client frame from a stored message row (docs/04 §2.4)."""
     payload = json.loads(row["payload_json"])
-    return {"kind": "message", "id": row["id"], "direction": row["direction"],
-            "text": payload.get("text", ""), "version": row["version"]}
+    base = {"id": row["id"], "direction": row["direction"], "version": row["version"]}
+    t = payload.get("type")
+    if t == "confirm_request":
+        return {"kind": "card", **base, "message_ref": row["message_ref"],
+                "action_token": payload.get("action_token", ""),
+                "title": payload.get("title", ""), "summary": payload.get("summary", ""),
+                "details": payload.get("details", []), "actions": payload.get("actions", []),
+                "expires_at": _epoch(payload.get("expires_at"))}
+    if t == "action_result":
+        return {"kind": "card_update", **base, "message_ref": row["message_ref"],
+                "status": payload.get("status", ""), "text": payload.get("text", "")}
+    return {"kind": "message", **base, "text": payload.get("text", "")}
 
 
 def create_chat_router(settings) -> APIRouter:
@@ -133,8 +154,9 @@ def create_chat_router(settings) -> APIRouter:
             await websocket.close(code=4400)
             return
 
-        # Step 2: authenticate.
-        uid = await _uid_for_token(conn, websocket.query_params.get("token", ""))
+        # Step 2: authenticate from the hello frame (docs/04: token never in URL/logs).
+        frame_token = hello.get("token")
+        uid = await _uid_for_token(conn, frame_token if isinstance(frame_token, str) else "")
         if uid is None:
             await websocket.close(code=4401)
             return
@@ -180,7 +202,10 @@ def create_chat_router(settings) -> APIRouter:
                         await ws_conn.push({"kind": "error", "code": "too_long"})
                         continue
                     msg_id = await adapter.record_inbound(uid, text)
-                    await ws_conn.push({"kind": "ack", "id": msg_id})
+                    client_msg_id = frame.get("client_msg_id")
+                    if not isinstance(client_msg_id, str) or len(client_msg_id) > 128:
+                        client_msg_id = None
+                    await ws_conn.push({"kind": "ack", "id": msg_id, "client_msg_id": client_msg_id})
                     hub = adapter.hub
                     if text.startswith("/"):
                         await hub.on_command(adapter.name, uid, text,

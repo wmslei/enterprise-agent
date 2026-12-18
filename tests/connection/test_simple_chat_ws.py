@@ -42,10 +42,11 @@ def login(client, username="alice", password="secret123"):
 
 
 def connect(client, token, hello=None):
-    """Open a WS, send hello, and return the session (caller must keep it open)."""
-    ws = client.websocket_connect(f"/chat/ws?token={token}")
+    """Open a WS, send hello (carrying the token per docs/04), return the session."""
+    ws = client.websocket_connect("/chat/ws")
     ws.__enter__()
-    ws.send_text(json.dumps(hello if hello is not None else {"kind": "hello"}))
+    default = {"kind": "hello", "token": token}
+    ws.send_text(json.dumps(hello if hello is not None else default))
     return ws
 
 
@@ -82,9 +83,23 @@ def send_message(client, token, text, msg_id="m1", to="au_1"):
                         "delivery": {"mode": "push", "must_deliver": False}})
 
 
+def send_card(client, token, msg_id, to="au_1", expires_in=600):
+    from datetime import datetime, timedelta, timezone
+    expires = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
+    return signed_post(client, "/messages", {
+        "msg_id": msg_id, "to": to,
+        "message": {"type": "confirm_request", "action_token": "tok_" + msg_id,
+                    "title": "审批确认", "summary": "采购办公电脑",
+                    "details": [{"label": "金额", "value": "¥12,000.00"}],
+                    "actions": [{"id": "approve", "label": "同意", "style": "primary"},
+                                {"id": "reject", "label": "拒绝", "style": "danger"}],
+                    "expires_at": expires.isoformat()},
+        "delivery": {"mode": "push", "must_deliver": False}})
+
+
 def test_hello_timeout(tmp_path):
     with make_client(tmp_path) as client:
-        ws = client.websocket_connect("/chat/ws?token=whatever")
+        ws = client.websocket_connect("/chat/ws")
         ws.__enter__()
         # no frame sent: server closes with 4408 after the 5s window
         frame = recv(ws)
@@ -94,9 +109,22 @@ def test_hello_timeout(tmp_path):
 
 def test_invalid_token_closed(tmp_path):
     with make_client(tmp_path) as client:
-        ws = client.websocket_connect("/chat/ws?token=bogus")
+        ws = client.websocket_connect("/chat/ws")
         ws.__enter__()
-        ws.send_text(json.dumps({"kind": "hello"}))
+        ws.send_text(json.dumps({"kind": "hello", "token": "bogus"}))
+        frame = recv(ws)
+        assert frame == {"kind": "__close__", "code": 4401}
+        ws.__exit__(None, None, None)
+
+
+def test_token_in_url_is_ignored(tmp_path):
+    """docs/04: auth comes from the hello frame, never from the query string."""
+    with make_client(tmp_path) as client:
+        register(client)
+        token = login(client)
+        ws = client.websocket_connect(f"/chat/ws?token={token}")
+        ws.__enter__()
+        ws.send_text(json.dumps({"kind": "hello"}))  # no token in the frame
         frame = recv(ws)
         assert frame == {"kind": "__close__", "code": 4401}
         ws.__exit__(None, None, None)
@@ -106,7 +134,7 @@ def test_first_frame_must_be_hello(tmp_path):
     with make_client(tmp_path) as client:
         register(client)
         token = login(client)
-        ws = client.websocket_connect(f"/chat/ws?token={token}")
+        ws = client.websocket_connect("/chat/ws")
         ws.__enter__()
         ws.send_text(json.dumps({"kind": "ping"}))
         frame = recv(ws)
@@ -148,7 +176,7 @@ def test_offline_replay_and_last_seen_cursor(tmp_path):
         ws.__exit__(None, None, None)
 
         # with the cursor at that message: no replay; the next frame is a fresh message
-        ws2 = connect(client, token, hello={"kind": "hello", "last_seen_id": msg_id})
+        ws2 = connect(client, token, hello={"kind": "hello", "token": token, "last_seen_id": msg_id})
         recv(ws2, "ready")
         send_message(client, token, "新消息", msg_id="m_new")
         assert recv(ws2, "message")["text"] == "新消息"
@@ -175,7 +203,7 @@ def test_online_delivery_marks_delivered_no_replay(tmp_path):
         assert recv(ws2, "pong") is not None
 
         # reconnect with cursor before the message: it replays (id > last_seen)
-        ws3 = connect(client, token, hello={"kind": "hello", "last_seen_id": live_id - 1})
+        ws3 = connect(client, token, hello={"kind": "hello", "token": token, "last_seen_id": live_id - 1})
         recv(ws3, "ready")
         assert recv(ws3, "message")["text"] == "在线消息"
         for w in (ws, ws2, ws3):
@@ -290,3 +318,67 @@ def test_history_pagination(tmp_path):
 
         r = client.get("/chat/history")
         assert r.status_code == 401
+
+
+def test_card_rendering_and_update(tmp_path):
+    """confirm_request arrives as a card frame; action_result replaces it via update."""
+    with make_client(tmp_path) as client:
+        register(client)
+        token = login(client)
+        bind_alice(client, token)
+
+        ws = connect(client, token)
+        recv(ws, "ready")
+
+        r = send_card(client, token, "m_card")
+        assert r.json()["status"] == "delivered"
+        ref = r.json()["message_ref"]
+        card = recv(ws, "card")
+        assert card["title"] == "审批确认"
+        assert card["summary"] == "采购办公电脑"
+        assert card["details"] == [{"label": "金额", "value": "¥12,000.00"}]
+        assert [a["id"] for a in card["actions"]] == ["approve", "reject"]
+        assert card["actions"][0]["style"] == "primary"
+        assert card["expires_at"] is not None
+        assert card["message_ref"] == ref
+        assert card["action_token"]  # client needs it to click (docs/00 §5)
+
+        # core updates the card to a result (docs/04 §2.4: buttons disappear).
+        # initial send occupies last_seq=1, so the first update uses seq=2 (docs/00 §5.2).
+        body = json.dumps({"seq": 2, "message": {"type": "action_result", "status": "success",
+                                                 "text": "已同意"}}).encode()
+        headers = signing.make_headers(K_CORE, body)
+        headers["Content-Type"] = "application/json"
+        r = client.put(f"/messages/{ref}", content=body, headers=headers)
+        assert r.status_code == 200 and r.json()["applied"] is True
+        upd = recv(ws, "card_update")
+        assert upd["status"] == "success"
+        assert upd["text"] == "已同意"
+        assert upd["message_ref"] == ref
+        ws.__exit__(None, None, None)
+
+        # history shows each row's current state (docs/04 §4.2: history merges
+        # with the live stream by id); the card row was updated in place, so it
+        # now reconstructs as card_update — not the original card.
+        r = client.get("/chat/history", headers={"Authorization": f"Bearer {token}"})
+        msgs = r.json()["messages"]
+        kinds = [m["kind"] for m in msgs]
+        assert "card_update" in kinds and "card" not in kinds
+        hist = next(m for m in msgs if m.get("message_ref") == ref)
+        assert hist["kind"] == "card_update"
+        assert hist["status"] == "success" and hist["text"] == "已同意"
+        assert hist["version"] == 2
+
+
+def test_client_msg_id_echoed_in_ack(tmp_path):
+    with make_client(tmp_path) as client:
+        register(client)
+        token = login(client)
+        ws = connect(client, token)
+        recv(ws, "ready")
+        ws.send_text(json.dumps({"kind": "message", "text": "hi", "client_msg_id": "c-42"}))
+        ack = recv(ws, "ack")
+        assert ack["client_msg_id"] == "c-42"
+        ws.send_text(json.dumps({"kind": "message", "text": "hi2"}))
+        assert recv(ws, "ack")["client_msg_id"] is None
+        ws.__exit__(None, None, None)
