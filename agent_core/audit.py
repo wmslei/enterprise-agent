@@ -4,11 +4,14 @@ Never pass tokens, codes, passwords, message bodies or tool output as detail:
 those keys are dropped defensively.
 """
 
+import asyncio
 import hashlib
 import json
-import sqlite3
 import sys
 
+import aiosqlite
+
+from agent_core import db
 from common import clock
 
 GENESIS = "0" * 64
@@ -20,25 +23,27 @@ def _canonical(ts, agent_user_id, actor, action, target, detail) -> str:
 
 
 class Audit:
-    def __init__(self, conn: sqlite3.Connection):
+    def __init__(self, conn: aiosqlite.Connection):
         self.conn = conn
 
-    def write(self, agent_user_id: str | None, actor: str, action: str, target: str | None = None,
-              detail: dict | None = None) -> None:
+    async def write(self, agent_user_id: str | None, actor: str, action: str, target: str | None = None,
+                    detail: dict | None = None) -> None:
         detail = {k: v for k, v in (detail or {}).items() if k not in _FORBIDDEN}
-        last = self.conn.execute("SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
-        prev = last["hash"] if last else GENESIS
-        ts = clock.now()
-        h = hashlib.sha256((prev + _canonical(ts, agent_user_id, actor, action, target, detail)).encode()).hexdigest()
-        self.conn.execute(
-            "INSERT INTO audit_log(ts,agent_user_id,actor,action,target,detail_json,prev_hash,hash) VALUES(?,?,?,?,?,?,?,?)",
-            (ts, agent_user_id, actor, action, target, json.dumps(detail, sort_keys=True, ensure_ascii=False), prev, h),
-        )
+        async with db.tx(self.conn):
+            last = await db.fetchone(self.conn, "SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1")
+            prev = last["hash"] if last else GENESIS
+            ts = clock.now()
+            h = hashlib.sha256((prev + _canonical(ts, agent_user_id, actor, action, target, detail)).encode()).hexdigest()
+            await db.run(
+                self.conn,
+                "INSERT INTO audit_log(ts,agent_user_id,actor,action,target,detail_json,prev_hash,hash) VALUES(?,?,?,?,?,?,?,?)",
+                ts, agent_user_id, actor, action, target, json.dumps(detail, sort_keys=True, ensure_ascii=False), prev, h,
+            )
 
-    def verify(self) -> tuple[bool, int | None]:
+    async def verify(self) -> tuple[bool, int | None]:
         """Returns (ok, first_bad_id)."""
         prev = GENESIS
-        for r in self.conn.execute("SELECT * FROM audit_log ORDER BY id"):
+        for r in await db.fetchall(self.conn, "SELECT * FROM audit_log ORDER BY id"):
             expect = hashlib.sha256(
                 (prev + _canonical(r["ts"], r["agent_user_id"], r["actor"], r["action"], r["target"],
                                    json.loads(r["detail_json"]))).encode()
@@ -50,9 +55,15 @@ class Audit:
 
 
 if __name__ == "__main__":
-    from agent_core import db
     from agent_core.config import Settings
 
-    ok, bad = Audit(db.connect(Settings.from_env().db_path)).verify()
+    async def _verify():
+        conn = await db.connect(Settings.from_env().db_path)
+        try:
+            return await Audit(conn).verify()
+        finally:
+            await conn.close()
+
+    ok, bad = asyncio.run(_verify())
     print("audit chain OK" if ok else f"audit chain BROKEN at id={bad}")
     sys.exit(0 if ok else 1)

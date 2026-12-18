@@ -1,8 +1,10 @@
 import hashlib
 import secrets
-import sqlite3
+
+import aiosqlite
 
 from common import clock
+from mock_internal import db
 
 ACCESS_TTL = 15 * 60
 REFRESH_TTL = 7 * 24 * 3600
@@ -18,14 +20,14 @@ def new_secret() -> str:
     return secrets.token_urlsafe(32)
 
 
-def issue_pair(conn: sqlite3.Connection, uid: str, client_id: str, scope: str, chain_id: str) -> dict:
+async def issue_pair(conn: aiosqlite.Connection, uid: str, client_id: str, scope: str, chain_id: str) -> dict:
     now = clock.now()
     access, refresh = new_secret(), new_secret()
     rows = [
         (hash_token(access), "access", uid, client_id, scope, now + ACCESS_TTL, chain_id, now),
         (hash_token(refresh), "refresh", uid, client_id, scope, now + REFRESH_TTL, chain_id, now),
     ]
-    conn.executemany(
+    await conn.executemany(
         "INSERT INTO tokens(token_hash,kind,uid,client_id,scope,expires_at,chain_id,created_at) VALUES(?,?,?,?,?,?,?,?)",
         rows,
     )
@@ -38,18 +40,18 @@ def issue_pair(conn: sqlite3.Connection, uid: str, client_id: str, scope: str, c
     }
 
 
-def lookup(conn: sqlite3.Connection, token: str, kind: str | None = None) -> sqlite3.Row | None:
+async def lookup(conn: aiosqlite.Connection, token: str, kind: str | None = None):
     sql = "SELECT * FROM tokens WHERE token_hash=?"
     args: list = [hash_token(token)]
     if kind:
         sql += " AND kind=?"
         args.append(kind)
-    return conn.execute(sql, args).fetchone()
+    return await db.fetchone(conn, sql, args)
 
 
-def revoke_chain(conn: sqlite3.Connection, chain_id: str) -> None:
-    conn.execute("UPDATE tokens SET revoked_at=? WHERE chain_id=? AND revoked_at IS NULL", (clock.now(), chain_id))
+async def revoke_chain(conn: aiosqlite.Connection, chain_id: str) -> None:
+    await db.run(conn, "UPDATE tokens SET revoked_at=? WHERE chain_id=? AND revoked_at IS NULL", clock.now(), chain_id)
 
 
-def revoke_user(conn: sqlite3.Connection, uid: str) -> None:
-    conn.execute("UPDATE tokens SET revoked_at=? WHERE uid=? AND revoked_at IS NULL", (clock.now(), uid))
+async def revoke_user(conn: aiosqlite.Connection, uid: str) -> None:
+    await db.run(conn, "UPDATE tokens SET revoked_at=? WHERE uid=? AND revoked_at IS NULL", clock.now(), uid)

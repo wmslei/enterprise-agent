@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 
+from agent_core import db
 from agent_core.llm.base import LLMError, LLMResponse, ToolCall
 from agent_core.llm.mock import call, text
 
@@ -98,7 +99,7 @@ async def test_stop_cancels_run_and_clears_queue_without_waiting(env):
     await env.message("zhangsan", "/stop")
     await asyncio.wait_for(env.settle(), 5)
     assert "已停止" in env.conn.texts(uid)
-    statuses = [r["status"] for r in env.core.conn.execute("SELECT status FROM runs")]
+    statuses = [r["status"] for r in await db.fetchall(env.core.conn, "SELECT status FROM runs")]
     assert statuses == ["cancelled"]
     assert len(env.llm.calls) == 1  # the queued message was dropped
 
@@ -123,11 +124,12 @@ async def test_users_do_not_leak_into_each_other(env, mi_conn):
     await env.message("lisi", "B的请求")
     await env.settle()
     assert env.conn.texts(a) == ["done-a"] and env.conn.texts(b) == ["done-b"]
-    sess = {r["agent_user_id"] for r in env.core.conn.execute("SELECT agent_user_id FROM session_messages")}
+    sess = {r["agent_user_id"] for r in await db.fetchall(env.core.conn, "SELECT agent_user_id FROM session_messages")}
     assert sess == {a, b}
     for who, uid_, name in (("a", a, "张三"), ("b", b, "李四")):
-        tool_calls = env.core.conn.execute(
-            "SELECT COUNT(*) c FROM audit_log WHERE agent_user_id=? AND action='tool.call'", (uid_,)).fetchone()["c"]
+        tool_calls = (await db.fetchone(
+            env.core.conn,
+            "SELECT COUNT(*) c FROM audit_log WHERE agent_user_id=? AND action='tool.call'", (uid_,)))["c"]
         assert tool_calls == 1
 
 
@@ -138,7 +140,7 @@ async def test_step_limit_and_timeout_end_run_with_notice(env):
     await env.message("zhangsan", "loop")
     await env.settle()
     assert env.conn.texts(uid)[-1] == "处理时间过长，已中止"
-    assert env.core.conn.execute("SELECT status FROM runs").fetchone()["status"] == "failed"
+    assert (await db.fetchone(env.core.conn, "SELECT status FROM runs"))["status"] == "failed"
 
     env.core.s.run_timeout = 0.1
 
@@ -162,7 +164,7 @@ async def test_llm_failure_gives_generic_message_and_audit(env):
     await env.settle()
     shown = env.conn.texts(uid)[-1]
     assert "secret-detail" not in shown and "抱歉" in shown
-    assert env.core.conn.execute("SELECT status FROM runs").fetchone()["status"] == "failed"
+    assert (await db.fetchone(env.core.conn, "SELECT status FROM runs"))["status"] == "failed"
 
 
 async def test_slow_run_sends_placeholder_then_updates_it(env):
@@ -202,25 +204,29 @@ async def test_compaction_summarizes_old_history(env):
         await env.message("zhangsan", f"问题{i}" + "y" * 80)
         await env.settle()
         env.llm.script.clear()
-    assert env.core.session.summary(uid) != ""
-    compacted = env.core.conn.execute("SELECT COUNT(*) c FROM session_messages WHERE compacted=1").fetchone()["c"]
-    live = env.core.conn.execute("SELECT COUNT(*) c FROM session_messages WHERE compacted=0").fetchone()["c"]
+    assert await env.core.session.summary(uid) != ""
+    compacted = (await db.fetchone(
+        env.core.conn, "SELECT COUNT(*) c FROM session_messages WHERE compacted=1"))["c"]
+    live = (await db.fetchone(
+        env.core.conn, "SELECT COUNT(*) c FROM session_messages WHERE compacted=0"))["c"]
     assert compacted > 0 and live > 0
 
 
 async def test_stale_running_runs_become_interrupted_on_start(env):
     uid = await ready(env)
-    env.core.conn.execute(
-        "INSERT INTO runs(run_id,agent_user_id,status,input_text,context_json,started_at) "
-        "VALUES('run_old',?, 'running','x','{\"conversation_id\":\"c_zhangsan\",\"channel_metadata\":{}}',1)", (uid,))
-    env.core.runs.interrupt_stale()
+    await db.run(env.core.conn,
+                 "INSERT INTO runs(run_id,agent_user_id,status,input_text,context_json,started_at) "
+                 "VALUES('run_old',?, 'running','x','{\"conversation_id\":\"c_zhangsan\",\"channel_metadata\":{}}',1)",
+                 (uid,))
+    await env.core.runs.interrupt_stale()
     await env.settle()
-    assert env.core.conn.execute("SELECT status FROM runs WHERE run_id='run_old'").fetchone()["status"] == "interrupted"
+    assert (await db.fetchone(
+        env.core.conn, "SELECT status FROM runs WHERE run_id='run_old'"))["status"] == "interrupted"
     assert "处理被中断，请重试" in env.conn.texts(uid)
 
 
 async def test_session_has_no_cross_user_view(env):
     a = await ready(env, "zhangsan")
     b = await ready(env, "lisi")
-    env.core.session.append(a, "user", "secret-of-a")
-    assert all("secret-of-a" not in m["content"] for m in env.core.session.history(b, "n"))
+    await env.core.session.append(a, "user", "secret-of-a")
+    assert all("secret-of-a" not in m["content"] for m in await env.core.session.history(b, "n"))

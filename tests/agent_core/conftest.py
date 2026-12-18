@@ -1,12 +1,10 @@
 import json
-import sqlite3
 import time
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
 
 from agent_core import db as core_db
 from agent_core.app import create_app as create_core_app
@@ -112,22 +110,22 @@ def advance(monkeypatch):
 
 
 @pytest.fixture
-def mock_settings(tmp_path):
+async def mock_settings(tmp_path):
     s = MockSettings(db_path=str(tmp_path / "mi.db"), worker_enabled=False)
-    seed(s)
+    await seed(s)
     return s
 
 
 @pytest.fixture
-def mock_app(mock_settings):
+async def mock_app(mock_settings):
     return create_mock_app(mock_settings)
 
 
 @pytest.fixture
-def mi_conn(mock_settings):
-    c = mi_db.connect(mock_settings.db_path)
+async def mi_conn(mock_settings):
+    c = await mi_db.connect(mock_settings.db_path)
     yield c
-    c.close()
+    await c.close()
 
 
 @pytest.fixture
@@ -150,7 +148,7 @@ def core_settings(tmp_path):
 async def core(core_settings, mock_app, fake_conn, llm):
     internal_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=mock_app))
     conn_http = httpx.AsyncClient(transport=httpx.MockTransport(fake_conn.handler))
-    c = Core(core_settings, http=internal_http, conn_http=conn_http, llm=llm)
+    c = await Core.create(core_settings, http=internal_http, conn_http=conn_http, llm=llm)
     await c.start()
     yield c
     await c.stop()
@@ -180,12 +178,12 @@ def env(core, core_client, fake_conn, mock_app, mock_settings, mi_conn, llm):
             r = await browser.get("/oauth/bind", params={"state": state or f"bs_{uid}"})
             assert r.status_code == 302, r.text
             q = parse_qs(urlparse(r.headers["location"]).query)
-            _, code = authorize_code(mock_app, mock_settings, uid, state=q["state"][0])
+            _, code = await authorize_code(mock_app, mock_settings, uid, state=q["state"][0])
             if between:
-                between()
+                await between()
             r = await browser.get("/oauth/callback", params={"code": code, "state": q["state"][0]})
         if r.status_code == 200:
-            e.users[uid] = core.identity.by_external_uid(uid)
+            e.users[uid] = await core.identity.by_external_uid(uid)
         return r
 
     async def webhook(source: str, type_: str, data: dict, event_id: str | None = None, key: str | None = None,
@@ -216,8 +214,8 @@ def env(core, core_client, fake_conn, mock_app, mock_settings, mi_conn, llm):
         await core.runs.drain()
         await core.outbox.process_due()
 
-    def mi_exec(sql: str, *params):
-        mi_conn.execute(sql, params)
+    async def mi_exec(sql: str, *params):
+        await mi_db.run(mi_conn, sql, *params)
 
     def tokens_of(uid: str) -> list[str]:
         """Card tokens sent to the user, newest last."""

@@ -33,10 +33,10 @@ def make_llm(s: Settings):
 class Core:
     """Container wiring all services. Transports (HTTP clients, LLM) can be injected for tests."""
 
-    def __init__(self, settings: Settings, *, http: httpx.AsyncClient | None = None,
-                 conn_http: httpx.AsyncClient | None = None, llm=None, conn=None):
+    def __init__(self, settings: Settings, conn, *, http: httpx.AsyncClient | None = None,
+                 conn_http: httpx.AsyncClient | None = None, llm=None):
         self.s = settings
-        self.conn = conn or db.connect(settings.db_path)
+        self.conn = conn
         self._owns_http = http is None
         self.http = http or httpx.AsyncClient(timeout=15)
         self.conn_http = conn_http or self.http
@@ -55,23 +55,33 @@ class Core:
         self.inbox = Inbox(self.conn, self.audit, lambda row, data: dispatch(self, row, data))
         self._bg: list[asyncio.Task] = []
 
+    @classmethod
+    async def create(cls, settings: Settings, **kwargs) -> "Core":
+        """Async factory: opens the database then wires services."""
+        conn = kwargs.pop("conn", None) or await db.connect(settings.db_path)
+        return cls(settings, conn, **kwargs)
+
+    async def close(self) -> None:
+        await self.conn.close()
+
     # --- messaging helpers ----------------------------------------------------------
 
-    def reply(self, uid: str, text: str, context: dict | None = None) -> str:
-        return self.outbox.send(uid, {"type": "text", "text": text}, context, mode="reply" if context else "push")
+    async def reply(self, uid: str, text: str, context: dict | None = None) -> str:
+        return await self.outbox.send(uid, {"type": "text", "text": text}, context,
+                                      mode="reply" if context else "push")
 
     async def notify_reauth(self, uid: str, force: bool = False) -> None:
-        if not force and not self.identity.should_notify(uid, "reauth"):
+        if not force and not await self.identity.should_notify(uid, "reauth"):
             return
-        ticket = self.identity.create_bind_session("reauth", agent_user_id=uid)
+        ticket = await self.identity.create_bind_session("reauth", agent_user_id=uid)
         link = f"{self.s.core_public_url}/oauth/reauth?ticket={ticket}"
-        self.audit.write(uid, "core", "identity.reauth_requested")
-        self.reply(uid, f"你的内部系统授权已失效，请点击链接重新授权：{link}")
+        await self.audit.write(uid, "core", "identity.reauth_requested")
+        await self.reply(uid, f"你的内部系统授权已失效，请点击链接重新授权：{link}")
 
     # --- lifecycle ------------------------------------------------------------------
 
     async def maintenance_once(self) -> None:
-        wf.expire_due(self)
+        await wf.expire_due(self)
         await wf.recover_executing(self)
         await self.vault.cleanup_pending()
 
@@ -84,8 +94,8 @@ class Core:
             await asyncio.sleep(5)
 
     async def start(self) -> None:
-        self.runs.interrupt_stale()
-        self.inbox.recover()
+        await self.runs.interrupt_stale()
+        await self.inbox.recover()
         if self.s.background:
             self._bg = [asyncio.create_task(self.outbox.run_forever()),
                         asyncio.create_task(self._maintenance_loop())]
@@ -98,3 +108,4 @@ class Core:
         await self.inbox.shutdown()
         if self._owns_http:
             await self.http.aclose()
+        await self.conn.close()

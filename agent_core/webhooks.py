@@ -24,7 +24,7 @@ async def _receive(request: Request, source: str, secret: str, registry: dict):
     core = request.app.state.core
     raw = await request.body()
     if not signing.verify(secret, request.headers.get("X-Timestamp"), request.headers.get("X-Signature"), raw):
-        core.audit.write(None, "webhook", "security.invalid_signature", source)
+        await core.audit.write(None, "webhook", "security.invalid_signature", source)
         raise ApiError(401, "invalid_signature", "invalid signature")
     try:
         env = Envelope.model_validate(json.loads(raw))
@@ -33,40 +33,40 @@ async def _receive(request: Request, source: str, secret: str, registry: dict):
     model = registry.get(env.type)
     if model is None:
         raise ApiError(422, "unknown_event_type", f"unknown event type for this endpoint: {env.type}")
-    if core.inbox.seen(source, env.event_id):
+    if await core.inbox.seen(source, env.event_id):
         return {"accepted": True}
     data = _validate(model, env.data)
-    _route(core, source, env, data)
+    await _route(core, source, env, data)
     return {"accepted": True}
 
 
-def _route(core, source: str, env: Envelope, data: dict) -> None:
-    def put(uid, status="pending"):
-        core.inbox.enqueue(source, env.event_id, env.type, uid, data, status)
+async def _route(core, source: str, env: Envelope, data: dict) -> None:
+    async def put(uid, status="pending"):
+        await core.inbox.enqueue(source, env.event_id, env.type, uid, data, status)
 
     if source == "connection":
         uid = data["agent_user_id"]
-        if core.identity.get(uid) is None:
-            core.audit.write(None, "webhook", "security.unknown_agent_user", env.type)
-            put(None, "ignored")
+        if await core.identity.get(uid) is None:
+            await core.audit.write(None, "webhook", "security.unknown_agent_user", env.type)
+            await put(None, "ignored")
         else:
-            put(uid)
+            await put(uid)
         return
 
     # internal events carry internal uids; map them to agent users (map B)
     if env.type == "approval.changed":
-        uids = sorted({r["agent_user_id"] for r in core.pending.pending_for_target(APPROVAL_TARGET_TYPE,
-                                                                                  data["approval_id"])})
+        rows = await core.pending.pending_for_target(APPROVAL_TARGET_TYPE, data["approval_id"])
+        uids = sorted({r["agent_user_id"] for r in rows})
     else:
         key = "approver_uid" if env.type == "approval.created" else "uid"
-        mapped = core.identity.by_external_uid(data[key])
+        mapped = await core.identity.by_external_uid(data[key])
         uids = [mapped] if mapped else []
     if not uids:
-        core.audit.write(None, "webhook", "internal_event.ignored", env.type, {"reason": "no_mapping"})
-        put(None, "ignored")
+        await core.audit.write(None, "webhook", "internal_event.ignored", env.type, {"reason": "no_mapping"})
+        await put(None, "ignored")
         return
     for u in uids:
-        put(u)
+        await put(u)
 
 
 @router.post("/webhooks/connection", status_code=202)

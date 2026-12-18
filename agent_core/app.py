@@ -10,16 +10,17 @@ from common.errors import install_error_handlers
 
 
 def create_app(settings: Settings | None = None, core: Core | None = None) -> FastAPI:
-    core = core or Core(settings or Settings.from_env())
-
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        await core.start()
+        c = core or await Core.create(settings or Settings.from_env())
+        app.state.core = c
+        await c.start()
         yield
-        await core.stop()
+        await c.stop()
 
     app = FastAPI(title="agent-core", lifespan=lifespan)
-    app.state.core = core
+    if core is not None:  # injected core is ready immediately; otherwise lifespan builds it
+        app.state.core = core
     install_error_handlers(app)
     app.include_router(webhooks.router)
     app.include_router(bind_oauth.router)

@@ -28,10 +28,10 @@ class RunManager:
 
     # --- public -----------------------------------------------------------------
 
-    def submit(self, uid: str, text: str, context: dict | None) -> None:
+    async def submit(self, uid: str, text: str, context: dict | None) -> None:
         u = self._u(uid)
         if len(u.queue) >= self.core.s.queue_max:
-            self.core.reply(uid, "消息较多，请稍后再试", context)
+            await self.core.reply(uid, "消息较多，请稍后再试", context)
             return
         u.queue.append((text, context))
         if not u.worker or u.worker.done():
@@ -69,17 +69,18 @@ class RunManager:
         await asyncio.gather(*[t for u in self.users.values() for t in (u.current, u.worker) if t],
                              return_exceptions=True)
 
-    def interrupt_stale(self) -> None:
+    async def interrupt_stale(self) -> None:
         """At startup, anything still `running` belonged to a dead process."""
-        rows = self.core.conn.execute("SELECT run_id,agent_user_id,context_json FROM runs WHERE status='running'").fetchall()
+        rows = await db.fetchall(self.core.conn,
+                                 "SELECT run_id,agent_user_id,context_json FROM runs WHERE status='running'")
         for r in rows:
-            with db.tx(self.core.conn):
-                self.core.conn.execute("UPDATE runs SET status='interrupted', finished_at=? WHERE run_id=?",
-                                       (clock.now(), r["run_id"]))
-                self.core.audit.write(r["agent_user_id"], "core", "run.interrupted", r["run_id"])
+            async with db.tx(self.core.conn):
+                await db.run(self.core.conn, "UPDATE runs SET status='interrupted', finished_at=? WHERE run_id=?",
+                             clock.now(), r["run_id"])
+                await self.core.audit.write(r["agent_user_id"], "core", "run.interrupted", r["run_id"])
             ctx = json.loads(r["context_json"]) if r["context_json"] else None
-            if self.core.identity.status(r["agent_user_id"]) == "active":
-                self.core.reply(r["agent_user_id"], "处理被中断，请重试", ctx)
+            if await self.core.identity.status(r["agent_user_id"]) == "active":
+                await self.core.reply(r["agent_user_id"], "处理被中断，请重试", ctx)
 
     # --- internals --------------------------------------------------------------
 
@@ -102,17 +103,20 @@ class RunManager:
     async def _execute(self, uid: str, text: str, context: dict | None) -> None:
         core = self.core
         run_id = new_id("run")
-        with db.tx(core.conn):
-            core.conn.execute(
+        async with db.tx(core.conn):
+            await db.run(
+                core.conn,
                 "INSERT INTO runs(run_id,agent_user_id,status,input_text,context_json,started_at) "
-                "VALUES(?,?,'running',?,?,?)", (run_id, uid, text, json.dumps(context) if context else None, clock.now()))
-            core.audit.write(uid, "core", "run.started", run_id)
+                "VALUES(?,?,'running',?,?,?)",
+                run_id, uid, text, json.dumps(context) if context else None, clock.now())
+            await core.audit.write(uid, "core", "run.started", run_id)
 
         placeholder: dict = {}
 
         async def _placeholder():
             await asyncio.sleep(core.s.placeholder_delay)
-            placeholder["msg_id"] = core.outbox.send(uid, {"type": "text", "text": "正在处理…"}, context, mode="reply")
+            placeholder["msg_id"] = await core.outbox.send(uid, {"type": "text", "text": "正在处理…"}, context,
+                                                           mode="reply")
 
         ph_task = asyncio.create_task(_placeholder())
         status, error, reply = "succeeded", None, None
@@ -135,25 +139,25 @@ class RunManager:
         finally:
             ph_task.cancel()
 
-        with db.tx(core.conn):
-            core.conn.execute("UPDATE runs SET status=?, finished_at=?, error=? WHERE run_id=?",
-                              (status, clock.now(), error, run_id))
-            core.audit.write(uid, "core", f"run.{status}", run_id, {"error": error} if error else {})
+        async with db.tx(core.conn):
+            await db.run(core.conn, "UPDATE runs SET status=?, finished_at=?, error=? WHERE run_id=?",
+                         status, clock.now(), error, run_id)
+            await core.audit.write(uid, "core", f"run.{status}", run_id, {"error": error} if error else {})
 
         if status == "cancelled":
             if placeholder.get("msg_id"):
-                core.outbox.update(uid, placeholder["msg_id"], {"type": "text", "text": "已停止"})
+                await core.outbox.update(uid, placeholder["msg_id"], {"type": "text", "text": "已停止"})
             return
-        core.session.append(uid, "user", text, run_id)
+        await core.session.append(uid, "user", text, run_id)
         if reply is not None:
-            core.session.append(uid, "assistant", reply, run_id)
+            await core.session.append(uid, "assistant", reply, run_id)
             message = {"type": "text", "text": reply}
             if placeholder.get("msg_id"):
-                core.outbox.update(uid, placeholder["msg_id"], message)
+                await core.outbox.update(uid, placeholder["msg_id"], message)
             else:
-                core.outbox.send(uid, message, context, mode="reply")
+                await core.outbox.send(uid, message, context, mode="reply")
         elif placeholder.get("msg_id"):
-            core.outbox.update(uid, placeholder["msg_id"], {"type": "text", "text": "授权已失效，请重新授权后再试"})
+            await core.outbox.update(uid, placeholder["msg_id"], {"type": "text", "text": "授权已失效，请重新授权后再试"})
         try:
             await core.session.maybe_compact(uid, core.llm)
         except Exception:

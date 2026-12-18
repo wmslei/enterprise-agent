@@ -1,6 +1,8 @@
+import asyncio
 import os
-import sqlite3
-from contextlib import contextmanager
+from contextlib import asynccontextmanager
+
+import aiosqlite
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS departments(id TEXT PRIMARY KEY, name TEXT NOT NULL);
@@ -52,33 +54,88 @@ CREATE INDEX IF NOT EXISTS idx_outbox_due ON event_outbox(status, next_attempt_a
 """
 
 
-def connect(path: str) -> sqlite3.Connection:
+async def connect(path: str) -> aiosqlite.Connection:
     # autocommit mode; transactions are explicit via tx()
-    conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=30)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA foreign_keys=ON")
-    return conn
-
-
-def init_db(path: str) -> None:
     d = os.path.dirname(path)
     if d:
         os.makedirs(d, exist_ok=True)
-    conn = connect(path)
+    conn = await aiosqlite.connect(path, isolation_level=None)
+    conn.row_factory = aiosqlite.Row
+    await conn.execute("PRAGMA journal_mode=WAL")
+    await conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+async def init_db(path: str) -> None:
+    conn = await connect(path)
     try:
-        conn.executescript(SCHEMA)
+        await conn.executescript(SCHEMA)
     finally:
-        conn.close()
+        await conn.close()
 
 
-@contextmanager
-def tx(conn: sqlite3.Connection):
-    conn.execute("BEGIN IMMEDIATE")
-    try:
+@asynccontextmanager
+async def _guard(conn: aiosqlite.Connection):
+    """Serialize DB access: tx bodies hold the lock for their whole duration; others wait."""
+    if getattr(conn, "_tx_owner", None) is asyncio.current_task():
+        yield
+        return
+    lock = conn.__dict__.setdefault("_tx_lock", asyncio.Lock())
+    async with lock:
+        yield
+
+
+def _norm(params) -> tuple:
+    # Accept both db.run(conn, sql, a, b) and db.run(conn, sql, (a, b))
+    if len(params) == 1 and isinstance(params[0], (list, tuple)):
+        return tuple(params[0])
+    return params
+
+
+async def fetchone(conn: aiosqlite.Connection, sql: str, *params):
+    async with _guard(conn):
+        cur = await conn.execute(sql, _norm(params))
+        try:
+            return await cur.fetchone()
+        finally:
+            await cur.close()
+
+
+async def fetchall(conn: aiosqlite.Connection, sql: str, *params) -> list:
+    async with _guard(conn):
+        cur = await conn.execute(sql, _norm(params))
+        try:
+            return list(await cur.fetchall())
+        finally:
+            await cur.close()
+
+
+async def run(conn: aiosqlite.Connection, sql: str, *params) -> int:
+    """Execute a write statement; returns rowcount."""
+    async with _guard(conn):
+        cur = await conn.execute(sql, _norm(params))
+        try:
+            return cur.rowcount
+        finally:
+            await cur.close()
+
+
+@asynccontextmanager
+async def tx(conn: aiosqlite.Connection):
+    """Explicit transaction. Serialized across coroutines; nested use within the same task joins the outer one."""
+    if getattr(conn, "_tx_owner", None) is asyncio.current_task():
         yield conn
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
-    else:
-        conn.execute("COMMIT")
+        return
+    lock = conn.__dict__.setdefault("_tx_lock", asyncio.Lock())
+    async with lock:
+        conn._tx_owner = asyncio.current_task()
+        try:
+            await conn.execute("BEGIN IMMEDIATE")
+            yield conn
+        except BaseException:
+            await conn.execute("ROLLBACK")
+            raise
+        else:
+            await conn.execute("COMMIT")
+        finally:
+            conn._tx_owner = None

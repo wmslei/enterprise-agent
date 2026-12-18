@@ -57,14 +57,14 @@ async def get_approval(ctx: ToolContext, a: GetApprovalArgs) -> dict:
 async def propose_approval_decision(ctx: ToolContext, a: ProposeArgs) -> dict:
     """Never executes. Re-fetches the approval and queues a confirm card built from that data."""
     approval = await ctx.internal.get_approval(a.approval_id)
-    if approval.get("approver_uid") != ctx.core.identity.external_uid(ctx.agent_user_id):
+    if approval.get("approver_uid") != await ctx.core.identity.external_uid(ctx.agent_user_id):
         return {"error": "你不是该申请的审批人"}
     if approval["status"] != "pending":
         return {"error": f"该申请当前状态为 {approval['status']}，不能审批"}
-    if ctx.core.identity.status(ctx.agent_user_id) != "active":
+    if await ctx.core.identity.status(ctx.agent_user_id) != "active":
         return {"error": "账号不可用"}
-    wf.issue_card(ctx.core, ctx.agent_user_id, approval, [a.decision, "cancel"], f"run:{ctx.run_id}",
-                  context=ctx.context, comment=a.comment)
+    await wf.issue_card(ctx.core, ctx.agent_user_id, approval, [a.decision, "cancel"], f"run:{ctx.run_id}",
+                        context=ctx.context, comment=a.comment)
     return {"ok": True, "message": "已发送确认卡片，等待用户确认。在用户点击之前审批不会生效。"}
 
 

@@ -3,6 +3,7 @@ name = "enterprise-agent"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
+    "aiosqlite>=0.22.1",
     "cryptography>=51.0.1",
     "fastapi>=0.168.1",
     "httpx>=0.29.0",

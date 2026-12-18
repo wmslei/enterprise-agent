@@ -1,5 +1,6 @@
 import pytest
 
+from agent_core import db
 from agent_core.handlers import approvals
 from agent_core.llm.mock import text
 
@@ -8,12 +9,13 @@ pytestmark = pytest.mark.anyio
 CREATED = {"approval_id": "ap_1001", "version": 1, "approver_uid": "lisi", "applicant_uid": "zhangsan"}
 
 
-def status(env, id_="ap_1001"):
-    return env.mi.execute("SELECT status FROM approvals WHERE id=?", (id_,)).fetchone()["status"]
+async def status(env, id_="ap_1001"):
+    return (await db.fetchone(env.mi, "SELECT status FROM approvals WHERE id=?", id_))["status"]
 
 
-def pa(env):
-    return [dict(r) for r in env.core.conn.execute("SELECT * FROM pending_actions ORDER BY created_at, rowid")]
+async def pa(env):
+    return [dict(r) for r in await db.fetchall(
+        env.core.conn, "SELECT * FROM pending_actions ORDER BY created_at, rowid")]
 
 
 async def created(env, data=CREATED, event_id=None):
@@ -30,9 +32,9 @@ async def test_created_pushes_card_and_click_executes_without_llm(env):
     (tok,) = env.tokens_of("lisi")
     await env.click("lisi", tok, "approve")
     await env.settle()
-    assert status(env) == "approved"
+    assert await status(env) == "approved"
     assert env.llm.calls == []
-    assert pa(env)[0]["status"] == "executed"
+    assert (await pa(env))[0]["status"] == "executed"
     assert env.conn.updates and env.conn.updates[-1][1]["message"]["type"] == "action_result"
 
 
@@ -50,8 +52,9 @@ async def test_clicker_mismatch_rejected_with_security_audit(env):
     (tok,) = env.tokens_of("lisi")
     await env.click("lisi", tok, "approve", as_uid="zhangsan")
     await env.settle()
-    assert status(env) == "pending"
-    assert env.core.conn.execute("SELECT COUNT(*) c FROM audit_log WHERE action='security.token_owner_mismatch'").fetchone()["c"] == 1
+    assert await status(env) == "pending"
+    assert (await db.fetchone(
+        env.core.conn, "SELECT COUNT(*) c FROM audit_log WHERE action='security.token_owner_mismatch'"))["c"] == 1
 
 
 async def test_disallowed_action_and_unknown_token_rejected(env):
@@ -61,8 +64,8 @@ async def test_disallowed_action_and_unknown_token_rejected(env):
     await env.click("lisi", tok, "delete_all")
     await env.click("lisi", "tok_nonexistent", "approve")
     await env.settle()
-    assert status(env) == "pending"
-    actions = {r["action"] for r in env.core.conn.execute("SELECT action FROM audit_log")}
+    assert await status(env) == "pending"
+    actions = {r["action"] for r in await db.fetchall(env.core.conn, "SELECT action FROM audit_log")}
     assert {"security.action_not_allowed", "security.unknown_token"} <= actions
 
 
@@ -73,8 +76,9 @@ async def test_concurrent_double_click_decides_once(env):
     await env.click("lisi", tok, "approve")
     await env.click("lisi", tok, "approve")
     await env.settle()
-    assert status(env) == "approved"
-    decides = env.core.conn.execute("SELECT COUNT(*) c FROM audit_log WHERE action='pending.clicked'").fetchone()["c"]
+    assert await status(env) == "approved"
+    decides = (await db.fetchone(
+        env.core.conn, "SELECT COUNT(*) c FROM audit_log WHERE action='pending.clicked'"))["c"]
     assert decides == 1
     assert "已处理" in env.conn.texts(env.users["lisi"])
 
@@ -85,7 +89,7 @@ async def test_reject_button_executes_reject(env):
     (tok,) = env.tokens_of("lisi")
     await env.click("lisi", tok, "reject")
     await env.settle()
-    assert status(env) == "rejected"
+    assert await status(env) == "rejected"
 
 
 async def test_expired_card_cannot_execute(env, advance):
@@ -95,8 +99,8 @@ async def test_expired_card_cannot_execute(env, advance):
     advance(env.core.s.pending_ttl + 5)
     await env.click("lisi", tok, "approve")
     await env.settle()
-    assert status(env) == "pending"
-    assert pa(env)[0]["status"] == "expired"
+    assert await status(env) == "pending"
+    assert (await pa(env))[0]["status"] == "expired"
 
 
 async def test_maintenance_expires_due_cards(env, advance):
@@ -105,7 +109,7 @@ async def test_maintenance_expires_due_cards(env, advance):
     advance(env.core.s.pending_ttl + 5)
     await env.core.maintenance_once()
     await env.settle()
-    assert pa(env)[0]["status"] == "expired"
+    assert (await pa(env))[0]["status"] == "expired"
     assert env.conn.updates[-1][1]["message"]["type"] == "action_result"
 
 
@@ -113,11 +117,11 @@ async def test_amount_changed_before_click_supersedes_and_reissues(env):
     await env.bind("lisi")
     await created(env)
     (tok,) = env.tokens_of("lisi")
-    env.mi_exec("UPDATE approvals SET amount=99999, version=version+1 WHERE id='ap_1001'")
+    await env.mi_exec("UPDATE approvals SET amount=99999, version=version+1 WHERE id='ap_1001'")
     await env.click("lisi", tok, "approve")
     await env.settle()
-    assert status(env) == "pending"
-    rows = pa(env)
+    assert await status(env) == "pending"
+    rows = await pa(env)
     assert [r["status"] for r in rows] == ["superseded", "pending"]
     assert len(env.tokens_of("lisi")) == 2
 
@@ -146,10 +150,10 @@ async def test_network_error_keeps_executing_and_retries_with_same_key(env, adva
     env.core.internal.for_user = lambda uid: Flaky(orig(uid))
     await env.click("lisi", tok, "approve")
     await env.settle()
-    assert pa(env)[0]["status"] == "executing" and status(env) == "pending"
+    assert (await pa(env))[0]["status"] == "executing" and await status(env) == "pending"
     advance(env.core.s.executing_retry_after + 1)
     await approvals.recover_executing(env.core)
-    assert status(env) == "approved"
+    assert await status(env) == "approved"
     assert len(calls) == 2 and calls[0] == calls[1]
 
 
@@ -160,14 +164,14 @@ async def test_changed_event_invalidates_cards(env):
     # older/equal version: ignored
     await env.webhook("internal", "approval.changed", {**base, "version": 1, "status": "withdrawn"})
     await env.settle()
-    assert pa(env)[0]["status"] == "pending"
+    assert (await pa(env))[0]["status"] == "pending"
     # unrelated approval: ignored
     await env.webhook("internal", "approval.changed", {**base, "approval_id": "ap_1003", "version": 5, "status": "withdrawn"})
     await env.settle()
-    assert pa(env)[0]["status"] == "pending"
+    assert (await pa(env))[0]["status"] == "pending"
     await env.webhook("internal", "approval.changed", {**base, "version": 3, "status": "withdrawn"})
     await env.settle()
-    assert pa(env)[0]["status"] == "superseded"
+    assert (await pa(env))[0]["status"] == "superseded"
     assert "撤回" in str(env.conn.updates[-1][1]["message"])
 
 
@@ -177,15 +181,15 @@ async def test_processed_in_internal_system_updates_card(env):
     await env.webhook("internal", "approval.changed", {"approval_id": "ap_1001", "version": 2, "status": "approved",
                                                        "operator_uid": "lisi"})
     await env.settle()
-    assert pa(env)[0]["status"] == "superseded"
+    assert (await pa(env))[0]["status"] == "superseded"
     assert "你" in str(env.conn.updates[-1][1]["message"])
 
 
 async def test_stale_created_event_is_dropped(env):
     await env.bind("lisi")
-    env.mi_exec("UPDATE approvals SET version=5 WHERE id='ap_1001'")
+    await env.mi_exec("UPDATE approvals SET version=5 WHERE id='ap_1001'")
     await created(env, {**CREATED, "version": 1})
-    assert pa(env) == [] and env.tokens_of("lisi") == []
+    assert await pa(env) == [] and env.tokens_of("lisi") == []
 
 
 async def test_non_approver_gets_no_card(env):
@@ -210,8 +214,8 @@ async def test_leader_write_still_needs_card(env):
     env.llm.script += [call("propose_approval_decision", approval_id="ap_1001", decision="approve"), text("请确认")]
     await env.message("lisi", "批准采购")
     await env.settle()
-    assert status(env) == "pending"
+    assert await status(env) == "pending"
     (tok,) = env.tokens_of("lisi")
     await env.click("lisi", tok, "approve")
     await env.settle()
-    assert status(env) == "approved"
+    assert await status(env) == "approved"

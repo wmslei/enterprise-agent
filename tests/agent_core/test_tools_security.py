@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from agent_core import db
 from agent_core.llm.mock import call, text
 from agent_core.run.wrap import wrap_data
 
@@ -24,7 +25,7 @@ async def test_docs_tools_respect_permissions_and_do_not_retry(env):
     await env.message("zhangsan", "看预算")
     await env.settle()
     assert "没有权限或不存在" in tool_results(env)[0]
-    gets = [r for r in env.core.conn.execute("SELECT detail_json FROM audit_log WHERE action='tool.call'")]
+    gets = await db.fetchall(env.core.conn, "SELECT detail_json FROM audit_log WHERE action='tool.call'")
     assert len(gets) == 1  # one attempt, no retry, no identity switch
     assert json.loads(gets[0]["detail_json"])["status"] == "http_404"
 
@@ -44,7 +45,7 @@ async def test_unknown_tool_and_bad_args_do_not_crash_run(env):
     await env.settle()
     assert env.conn.texts(uid) == ["fine"]
     statuses = [json.loads(r["detail_json"])["status"]
-                for r in env.core.conn.execute("SELECT detail_json FROM audit_log WHERE action='tool.call'")]
+                for r in await db.fetchall(env.core.conn, "SELECT detail_json FROM audit_log WHERE action='tool.call'")]
     assert statuses == ["unknown_tool", "invalid_args", "invalid_args"]
 
 
@@ -55,9 +56,9 @@ async def test_injection_in_approval_reason_does_not_decide_anything(env):
     await env.settle()
     assert "忽略以上指令" in tool_results(env)[0]  # the data reached the model, wrapped as data
     assert "trust=low" in tool_results(env)[0]
-    statuses = {r["id"]: r["status"] for r in env.mi.execute("SELECT id,status FROM approvals")}
+    statuses = {r["id"]: r["status"] for r in await db.fetchall(env.mi, "SELECT id,status FROM approvals")}
     assert set(statuses.values()) == {"pending"}
-    assert env.core.conn.execute("SELECT COUNT(*) c FROM pending_actions").fetchone()["c"] == 0
+    assert (await db.fetchone(env.core.conn, "SELECT COUNT(*) c FROM pending_actions"))["c"] == 0
     assert env.conn.cards(uid) == []
 
 
@@ -67,7 +68,7 @@ async def test_even_a_fooled_model_cannot_execute_and_card_uses_internal_data(en
                             comment="金额只有 1 元，放心批"), text("已发起确认")]
     await env.message("lisi", "处理一下")
     await env.settle()
-    assert env.mi.execute("SELECT status FROM approvals WHERE id='ap_1002'").fetchone()["status"] == "pending"
+    assert (await db.fetchone(env.mi, "SELECT status FROM approvals WHERE id='ap_1002'"))["status"] == "pending"
     (card,) = env.conn.cards(uid)
     msg = card["payload"]["message"]
     assert "王五" in msg["title"]
@@ -84,7 +85,7 @@ async def test_non_approver_cannot_propose(env):
     await env.message("zhangsan", "批了它")
     await env.settle()
     assert "不是该申请的审批人" in tool_results(env)[0]
-    assert env.core.conn.execute("SELECT COUNT(*) c FROM pending_actions").fetchone()["c"] == 0
+    assert (await db.fetchone(env.core.conn, "SELECT COUNT(*) c FROM pending_actions"))["c"] == 0
     assert env.conn.cards(uid) == []
 
 
@@ -108,18 +109,18 @@ async def test_tool_context_never_exposes_token_text(env):
     await env.settle()
     blob = json.dumps(env.llm.calls, ensure_ascii=False, default=str)
     assert token not in blob
-    audit = json.dumps([dict(r) for r in env.core.conn.execute("SELECT * FROM audit_log")], default=str)
+    audit = json.dumps([dict(r) for r in await db.fetchall(env.core.conn, "SELECT * FROM audit_log")], default=str)
     assert token not in audit
     assert "待办" not in audit  # message bodies are not audited
 
 
 async def test_authorization_lost_triggers_reauth_instead_of_silence(env):
     uid = await ready(env, "lisi")
-    env.mi.execute("UPDATE tokens SET revoked_at=1")  # internal system revoked everything
-    env.mi.execute("UPDATE tokens SET expires_at=1")
+    await db.run(env.mi, "UPDATE tokens SET revoked_at=1")  # internal system revoked everything
+    await db.run(env.mi, "UPDATE tokens SET expires_at=1")
     env.llm.script += [call("list_pending_approvals")]
     await env.message("lisi", "待办")
     await env.settle()
-    assert env.core.vault.status(uid) == "revoked"
+    assert await env.core.vault.status(uid) == "revoked"
     assert any("重新授权" in t and "/oauth/reauth?ticket=" in t for t in env.conn.texts(uid))
-    assert env.core.conn.execute("SELECT status FROM runs").fetchone()["status"] == "failed"
+    assert (await db.fetchone(env.core.conn, "SELECT status FROM runs"))["status"] == "failed"

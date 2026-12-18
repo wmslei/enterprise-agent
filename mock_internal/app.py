@@ -24,17 +24,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        db.init_db(settings.db_path)
-        conn = db.connect(settings.db_path)
-        ensure_oauth_client(conn, settings)
-        conn.close()
+        await db.init_db(settings.db_path)
+        conn = await db.connect(settings.db_path)
+        await ensure_oauth_client(conn, settings)
+        await conn.close()
         worker = None
         if settings.worker_enabled:
             worker = Worker(settings)
-            worker.start()
+            await worker.start()
         yield
         if worker:
-            worker.stop()
+            await worker.stop()
 
     app = FastAPI(title="mock_internal", lifespan=lifespan)
     app.state.settings = settings

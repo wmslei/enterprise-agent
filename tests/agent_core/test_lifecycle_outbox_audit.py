@@ -3,13 +3,14 @@ import json
 
 import pytest
 
+from agent_core import db
 from agent_core.llm.mock import call, text
 
 pytestmark = pytest.mark.anyio
 
 
-def count(env, where="1=1"):
-    return env.core.conn.execute(f"SELECT COUNT(*) c FROM {where}").fetchone()["c"]
+async def count(env, where="1=1"):
+    return (await db.fetchone(env.core.conn, f"SELECT COUNT(*) c FROM {where}"))["c"]
 
 
 async def disable(env, uid):
@@ -38,10 +39,11 @@ async def test_disable_cancels_run_clears_queue_revokes_and_supersedes(env):
     await env.core.inbox.drain()
     await disable(env, "lisi")
     await env.core.runs.drain()
-    assert env.core.identity.status(uid) == "disabled"
-    assert env.core.vault.status(uid) == "revoked"
+    assert await env.core.identity.status(uid) == "disabled"
+    assert await env.core.vault.status(uid) == "revoked"
     assert not env.core.runs.is_busy(uid)
-    assert [r["status"] for r in env.core.conn.execute("SELECT status FROM pending_actions")] == ["superseded"]
+    assert [r["status"] for r in await db.fetchall(
+        env.core.conn, "SELECT status FROM pending_actions")] == ["superseded"]
     assert "never" not in "".join(env.conn.texts(uid))
 
 
@@ -66,9 +68,9 @@ async def test_enable_sends_reauth_link_and_reauth_restores(env):
     await disable(env, "lisi")
     await env.webhook("internal", "user.enabled", {"uid": "lisi"})
     await env.settle()
-    assert env.core.identity.status(uid) == "active"
+    assert await env.core.identity.status(uid) == "active"
     assert any("/oauth/reauth?ticket=" in t for t in env.conn.texts(uid))
-    assert env.core.vault.status(uid) == "revoked"
+    assert await env.core.vault.status(uid) == "revoked"
 
 
 async def test_disable_is_idempotent_and_unknown_user_ignored(env):
@@ -76,7 +78,7 @@ async def test_disable_is_idempotent_and_unknown_user_ignored(env):
     await disable(env, "lisi")
     await disable(env, "lisi")
     await disable(env, "nobody")
-    assert count(env, "audit_log WHERE action='agent_user.disabled'") == 1
+    assert await count(env, "audit_log WHERE action='agent_user.disabled'") == 1
 
 
 # --- outbox -----------------------------------------------------------------
@@ -86,19 +88,19 @@ async def test_outbox_retries_with_backoff_and_same_msg_id(env, advance):
     await env.bind("lisi")
     uid = env.users["lisi"]
     env.conn.send_status = 503
-    env.core.reply(uid, "hello")
+    await env.core.reply(uid, "hello")
     await env.core.outbox.process_due()
     assert env.conn.to(uid) == []
-    row = env.core.conn.execute("SELECT * FROM outbox").fetchone()
+    row = await db.fetchone(env.core.conn, "SELECT * FROM outbox")
     assert row["status"] == "pending" and row["attempts"] == 1
     await env.core.outbox.process_due()  # not due yet
-    assert env.core.conn.execute("SELECT attempts FROM outbox").fetchone()["attempts"] == 1
+    assert (await db.fetchone(env.core.conn, "SELECT attempts FROM outbox"))["attempts"] == 1
     env.conn.send_status = None
     advance(2)
     await env.core.outbox.process_due()
     (m,) = env.conn.to(uid)
     assert m["payload"]["msg_id"] == row["msg_id"]
-    assert env.core.conn.execute("SELECT status FROM outbox").fetchone()["status"] == "sent"
+    assert (await db.fetchone(env.core.conn, "SELECT status FROM outbox"))["status"] == "sent"
 
 
 async def test_outbox_keeps_per_user_order_with_head_of_line_blocking(env, advance):
@@ -106,7 +108,7 @@ async def test_outbox_keeps_per_user_order_with_head_of_line_blocking(env, advan
     uid = env.users["lisi"]
     env.conn.send_status = 503
     for i in range(3):
-        env.core.reply(uid, f"m{i}")
+        await env.core.reply(uid, f"m{i}")
     await env.core.outbox.process_due()
     assert env.conn.to(uid) == []
     env.conn.send_status = None
@@ -119,23 +121,23 @@ async def test_outbox_dead_after_no_binding_and_audited(env):
     await env.bind("lisi")
     uid = env.users["lisi"]
     env.conn.no_binding.add(uid)
-    env.core.reply(uid, "x")
+    await env.core.reply(uid, "x")
     await env.core.outbox.process_due()
-    assert env.core.conn.execute("SELECT status FROM outbox").fetchone()["status"] == "dead"
-    assert count(env, "audit_log WHERE action='outbox.dead'") == 1
+    assert (await db.fetchone(env.core.conn, "SELECT status FROM outbox"))["status"] == "dead"
+    assert await count(env, "audit_log WHERE action='outbox.dead'") == 1
 
 
 async def test_outbox_dead_after_max_attempts_unblocks_queue(env, advance):
     await env.bind("lisi")
     uid = env.users["lisi"]
     env.conn.send_status = 503
-    env.core.reply(uid, "doomed")
+    await env.core.reply(uid, "doomed")
     for _ in range(12):
         await env.core.outbox.process_due()
         advance(700)
-    assert env.core.conn.execute("SELECT status FROM outbox").fetchone()["status"] == "dead"
+    assert (await db.fetchone(env.core.conn, "SELECT status FROM outbox"))["status"] == "dead"
     env.conn.send_status = None
-    env.core.reply(uid, "next")
+    await env.core.reply(uid, "next")
     await env.core.outbox.process_due()
     assert env.conn.texts(uid) == ["next"]
 
@@ -147,16 +149,16 @@ async def test_audit_chain_verifies_and_detects_tampering(env):
     await env.bind("lisi")
     await env.message("lisi", "你好")
     await env.settle()
-    assert count(env, "audit_log") > 0
-    assert env.core.audit.verify() == (True, None)
-    env.core.conn.execute("UPDATE audit_log SET action='x' WHERE id=(SELECT MIN(id)+1 FROM audit_log)")
-    ok, bad = env.core.audit.verify()
+    assert await count(env, "audit_log") > 0
+    assert await env.core.audit.verify() == (True, None)
+    await db.run(env.core.conn, "UPDATE audit_log SET action='x' WHERE id=(SELECT MIN(id)+1 FROM audit_log)")
+    ok, bad = await env.core.audit.verify()
     assert not ok and bad is not None
 
 
 async def test_audit_never_stores_secrets(env):
     await env.bind("lisi")
     tok = await env.core.vault.get_access_token(env.users["lisi"])
-    env.core.audit.write(env.users["lisi"], "core", "t", None, {"access_token": tok, "ok": 1, "content": "secret text"})
-    blob = json.dumps([dict(r) for r in env.core.conn.execute("SELECT * FROM audit_log")], default=str)
+    await env.core.audit.write(env.users["lisi"], "core", "t", None, {"access_token": tok, "ok": 1, "content": "secret text"})
+    blob = json.dumps([dict(r) for r in await db.fetchall(env.core.conn, "SELECT * FROM audit_log")], default=str)
     assert tok not in blob and "secret text" not in blob

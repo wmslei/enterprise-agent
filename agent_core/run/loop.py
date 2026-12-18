@@ -4,6 +4,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from agent_core import db
 from agent_core.errors import AuthorizationLost, InternalError, Unavailable
 from agent_core.run.wrap import new_nonce, wrap_data
 from agent_core.tools.builtin import args_hash
@@ -14,26 +15,26 @@ SYSTEM_PROMPT = (Path(__file__).parent / "system_prompt.txt").read_text(encoding
 STEP_LIMIT_TEXT = "处理时间过长，已中止"
 
 
-def build_messages(core, uid: str, nonce: str, user_text: str) -> list[dict]:
-    u = core.identity.get(uid)
+async def build_messages(core, uid: str, nonce: str, user_text: str) -> list[dict]:
+    u = await core.identity.get(uid)
     meta = f"当前用户：{u['display_name'] if u else ''}\n当前时间：{datetime.fromtimestamp(clock.now()):%Y-%m-%d %H:%M}"
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": meta},
-        *core.session.history(uid, nonce),
+        *await core.session.history(uid, nonce),
         {"role": "user", "content": user_text},
     ]
 
 
 async def run_tools_loop(core, uid: str, run_id: str, user_text: str, context: dict | None) -> str:
     nonce = new_nonce()
-    messages = build_messages(core, uid, nonce, user_text)
+    messages = await build_messages(core, uid, nonce, user_text)
     registry = core.tools
     specs = registry.specs()
     ctx = ToolContext(uid, run_id, core.internal.for_user(uid), core, context)
 
     for step in range(core.s.run_max_steps):
-        core.conn.execute("UPDATE runs SET steps=? WHERE run_id=?", (step + 1, run_id))
+        await db.run(core.conn, "UPDATE runs SET steps=? WHERE run_id=?", (step + 1, run_id))
         resp = await core.llm.chat(messages, specs)
         if not resp.tool_calls:
             return (resp.text or "").strip() or "（没有可返回的内容）"
@@ -45,8 +46,8 @@ async def run_tools_loop(core, uid: str, run_id: str, user_text: str, context: d
         })
         for c in resp.tool_calls:
             result, status = await _call_tool(registry, ctx, c)
-            core.audit.write(uid, f"run:{run_id}", "tool.call", c.name,
-                             {"args_hash": args_hash(c.arguments), "status": status})
+            await core.audit.write(uid, f"run:{run_id}", "tool.call", c.name,
+                                   {"args_hash": args_hash(c.arguments), "status": status})
             messages.append({"role": "tool", "tool_call_id": c.id,
                              "content": wrap_data(nonce, f"tool.{c.name}", json.dumps(result, ensure_ascii=False))})
     return STEP_LIMIT_TEXT

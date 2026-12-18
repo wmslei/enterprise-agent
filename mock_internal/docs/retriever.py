@@ -4,10 +4,12 @@ Permission info lives only in `documents`; it is JOINed at query time through
 `visible_docs_clause`, the single place that encodes the access rule (§6.2).
 """
 
-import sqlite3
 from dataclasses import dataclass
 from typing import Protocol
 
+import aiosqlite
+
+from mock_internal import db
 from mock_internal.auth.deps import Principal
 from mock_internal.docs.tokenizer import tokenize
 
@@ -24,7 +26,7 @@ class Hit:
 
 
 class Retriever(Protocol):
-    def search(self, query: str, principal: Principal, top_k: int) -> list[Hit]: ...
+    async def search(self, query: str, principal: Principal, top_k: int) -> list[Hit]: ...
 
 
 def visible_docs_clause(p: Principal, alias: str = "d") -> tuple[str, list]:
@@ -41,16 +43,17 @@ def visible_docs_clause(p: Principal, alias: str = "d") -> tuple[str, list]:
 
 
 class FtsRetriever:
-    def __init__(self, conn: sqlite3.Connection):
+    def __init__(self, conn: aiosqlite.Connection):
         self.conn = conn
 
-    def search(self, query: str, principal: Principal, top_k: int) -> list[Hit]:
+    async def search(self, query: str, principal: Principal, top_k: int) -> list[Hit]:
         terms = tokenize(query)
         if not terms:
             return []
         match = " OR ".join(f'"{t}"' for t in dict.fromkeys(terms))
         clause, args = visible_docs_clause(principal)
-        rows = self.conn.execute(
+        rows = await db.fetchall(
+            self.conn,
             "SELECT c.chunk_id, c.doc_id, d.title, c.text, bm25(chunks_fts) AS score "
             "FROM chunks_fts "
             "JOIN chunks c ON c.chunk_id = chunks_fts.chunk_id "
@@ -58,5 +61,5 @@ class FtsRetriever:
             f"WHERE chunks_fts MATCH ? AND {clause} "
             "ORDER BY score LIMIT ?",
             [match, *args, top_k],
-        ).fetchall()
+        )
         return [Hit(r["doc_id"], r["chunk_id"], r["title"], r["text"][:SNIPPET_CHARS], -r["score"]) for r in rows]
