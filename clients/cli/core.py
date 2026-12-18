@@ -52,12 +52,12 @@ class PendingCard:
 
 @dataclass
 class Command:
-    kind: str  # quit | history | choice | send | unknown
+    kind: str  # quit | help | history | choice | logout | send | unknown
     arg: object = None
 
 
 def parse_command(line: str) -> Command:
-    """:quit / :history [n] / :y / :n / :a <N>; anything else is a message.
+    """:quit / :help / :logout / :history [n] / :y / :n / :a <N>; anything else is a message.
 
     Server commands like /unbind or /stop are NOT local commands: they are
     sent through as ordinary messages (C-29).
@@ -71,6 +71,8 @@ def parse_command(line: str) -> Command:
     name = parts[0].lower() if parts else ""
     if name == "quit":
         return Command("quit")
+    if name == "help":
+        return Command("help")
     if name == "history":
         n = 20
         if len(parts) > 1:
@@ -81,13 +83,15 @@ def parse_command(line: str) -> Command:
         return Command("history", n)
     if name == "y":
         return Command("choice", 0)
+    if name == "logout":
+        return Command("logout")
     if name == "n":
         return Command("choice", 1)
     if name == "a":
         if len(parts) > 1 and parts[1].isdigit() and int(parts[1]) >= 1:
             return Command("choice", int(parts[1]) - 1)
         return Command("unknown", "用法: :a <序号>（从 1 开始）")
-    return Command("unknown", f"未知命令 :{name}（可用: :quit :history :y :n :a）")
+    return Command("unknown", f"未知命令 :{name}（可用: :help :quit :logout :history :y :n :a）")
 
 
 @dataclass

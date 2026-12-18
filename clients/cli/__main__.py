@@ -14,13 +14,19 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="clients.cli", description="企业 agent 命令行客户端")
     parser.add_argument("--server", default=None, help="adapter 地址（默认 $(CHAT_SERVER) 或 http://localhost:8002）")
     parser.add_argument("--user", default=None, help="渠道账号")
-    parser.add_argument("--logout", action="store_true", help="删除本地 token 后退出")
+    parser.add_argument("--logout", action="store_true", help="退出登录：服务端会话立即失效并删除本地 token")
     args = parser.parse_args(argv)
 
     import os
     server = (args.server or os.environ.get("CHAT_SERVER") or DEFAULT_SERVER).rstrip("/")
 
     if args.logout:
+        session_data = load_token()
+        if session_data and session_data.get("token"):
+            try:
+                Api(server).logout(session_data["token"])  # 服务端会话立即失效
+            except Exception:
+                pass  # 尽力而为：服务端失败也删本地
         clear_token()
         print("已退出登录")
         return 0
@@ -40,7 +46,7 @@ def main(argv: list[str] | None = None) -> int:
     session = Session(api, token, board, out=lambda s: sys.stdout.write(s + "\n" if not s.endswith(("> ", "\n")) else s),
                       input_fn=lambda: input())
 
-    print(f"已登录：{username}（{server}）。输入消息回车发送；:help 不适用，本地命令以 : 开头")
+    print(f"已登录：{username}（{server}）。输入消息回车发送；本地命令以 : 开头（:help 查看全部）")
 
     async def amain() -> None:
         ws_task = asyncio.create_task(session.run_ws())

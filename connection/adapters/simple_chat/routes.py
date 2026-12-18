@@ -115,6 +115,15 @@ def create_chat_router(settings) -> APIRouter:
             _hash_token(token), req.username, now + settings.chat_token_ttl, now)
         return {"token": token, "expires_in": settings.chat_token_ttl}
 
+    @router.post("/chat/logout")
+    async def logout(request: Request):
+        """Server-side session invalidation; idempotent for unknown/expired tokens."""
+        conn = request.app.state.conn
+        token = _bearer(request.headers.get("authorization"))
+        if token:
+            await db.run(conn, "DELETE FROM chat_sessions WHERE token_hash=?", _hash_token(token))
+        return {"ok": True}
+
     @router.get("/chat/history")
     async def history(request: Request, before_id: int | None = None, limit: int = 50):
         conn = request.app.state.conn

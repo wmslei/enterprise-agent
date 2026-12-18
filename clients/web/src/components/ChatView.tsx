@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fetchHistory, wsUrl } from "../api";
+import { fetchHistory, logout, wsUrl } from "../api";
 import {
   addLocalMessage, applyFrame, applyHistory, ChatState, failPendingLocals,
   initialState, markCardClickPending, markCardClickTimedOut, type Item,
@@ -147,6 +147,15 @@ export function ChatView({ token, user, onLoggedOut }: Props) {
         <div className="muted">
           {bound === null ? "" : bound ? "已绑定内部账号" : "未绑定：发任意消息获取绑定链接"}
         </div>
+        <button
+          className="logout"
+          onClick={async () => {
+            await logout(token);
+            onLoggedOut();
+          }}
+        >
+          退出
+        </button>
       </header>
 
       <div className="message-list" ref={listRef} onScroll={onScroll}>

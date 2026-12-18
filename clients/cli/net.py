@@ -70,6 +70,10 @@ class Api:
         r.raise_for_status()
         return r.json()  # {"token": ..., "expires_in": ...}
 
+    def logout(self, token: str) -> None:
+        httpx.post(f"{self.server}/chat/logout",
+                   headers={"Authorization": f"Bearer {token}"}, timeout=10)
+
     def history(self, token: str, before_id: int | None = None, limit: int = 20) -> list[dict]:
         params: dict = {"limit": limit}
         if before_id is not None:
@@ -207,6 +211,24 @@ class Session:
             return True
         if cmd.kind == "choice":
             return self._choose(cmd.arg)
+        if cmd.kind == "help":
+            self.emit(
+                "本地命令：\n"
+                "  <消息>        直接输入文字回车发送\n"
+                "  :history [n]  拉取最近 n 条历史（默认 20）\n"
+                "  :y / :n / :a N  确认 / 取消 / 选择第 N 个卡片按钮\n"
+                "  :logout       退出登录（服务端会话失效并删除本地 token）\n"
+                "  :quit         退出程序（保持登录）\n"
+                "  :help         显示本帮助")
+            return True
+        if cmd.kind == "logout":
+            try:
+                self.api.logout(self.token)  # 服务端会话立即失效
+            except Exception:
+                pass  # 尽力而为：服务端失败也删本地
+            clear_token()
+            self.emit("已退出登录（服务端会话已失效，本地 token 已删除）。")
+            return False
         self.emit(cmd.arg)  # unknown command hint
         return True
 
@@ -276,11 +298,22 @@ class Session:
 
     async def run_stdin(self) -> None:
         loop = asyncio.get_running_loop()
+
+        async def read_line() -> str | None:
+            # input() raises EOFError on Ctrl-D; a bare Enter is an empty string
+            try:
+                return await loop.run_in_executor(None, self.input_fn)
+            except EOFError:
+                return None
+
         self.out("> ")
         while not self._stop.is_set():
-            line = await loop.run_in_executor(None, self.input_fn)
-            if line == "":  # EOF (Ctrl-D)
+            line = await read_line()
+            if line is None:  # EOF (Ctrl-D)
                 break
+            if not line.strip():  # empty line: just redraw the prompt
+                self.out("> ")
+                continue
             keep_going = self.handle_line(line)
             if not keep_going:
                 break

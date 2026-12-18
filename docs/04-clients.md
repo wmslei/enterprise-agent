@@ -16,7 +16,7 @@
 
 ### 2.1 连接生命周期
 
-1. 登录得到 `token`（`POST /chat/login`），保存在本地（CLI：`~/.enterprise-agent/cli.json`，权限 0600；Web：`localStorage`）
+1. 登录得到 `token`（`POST /chat/login`），保存在本地（CLI：`~/.enterprise-agent/cli.json`，权限 0600；Web：`localStorage`）。登出：先调 `POST /chat/logout` 使服务端会话失效（尽力而为），再清本地令牌；CLI 为 `--logout`
 2. 连 `WS /chat/ws`，5 秒内发 `hello{token, last_seen_id}`
 3. 收到 `ready{bound}`：`bound=false` 时界面提示"首次使用请发任意消息，机器人会给你绑定链接"
 4. 心跳每 30 秒 `ping`；60 秒收不到任何帧视为断线
@@ -79,9 +79,11 @@ uv run python -m clients.cli --server http://localhost:8002
 | 命令 | 作用 |
 |---|---|
 | `:quit` | 退出 |
+| `:help` | 显示本地命令帮助 |
 | `:history [n]` | 拉取最近 n 条（`GET /chat/history`） |
 | `:y` / `:n` | 对**最近一张未处理**的确认卡片选择第 1 / 第 2 个按钮 |
 | `:a <序号>` | 对最近一张卡片选择第 N 个按钮（按钮多于 2 个时使用） |
+| `:logout` | 退出登录：调 `POST /chat/logout` 使服务端会话失效并删除本地 token，然后退出 |
 
 服务端命令（如 `/unbind`、`/stop`）原样当普通消息发出。
 

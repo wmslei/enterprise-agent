@@ -117,6 +117,27 @@ def test_invalid_token_closed(tmp_path):
         ws.__exit__(None, None, None)
 
 
+def test_logout_invalidates_session_server_side(tmp_path):
+    with make_client(tmp_path) as client:
+        register(client)
+        token = login(client)
+        r = client.get("/chat/history", headers={"Authorization": f"Bearer {token}"})
+        assert r.status_code == 200
+        r = client.post("/chat/logout", headers={"Authorization": f"Bearer {token}"})
+        assert r.status_code == 200 and r.json() == {"ok": True}
+        # session row is gone: history and new WS handshakes both fail
+        r = client.get("/chat/history", headers={"Authorization": f"Bearer {token}"})
+        assert r.status_code == 401
+        ws = client.websocket_connect("/chat/ws")
+        ws.__enter__()
+        ws.send_text(json.dumps({"kind": "hello", "token": token}))
+        assert recv(ws) == {"kind": "__close__", "code": 4401}
+        ws.__exit__(None, None, None)
+        # idempotent: unknown or missing token still succeeds
+        assert client.post("/chat/logout", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+        assert client.post("/chat/logout").status_code == 200
+
+
 def test_token_in_url_is_ignored(tmp_path):
     """docs/04: auth comes from the hello frame, never from the query string."""
     with make_client(tmp_path) as client:

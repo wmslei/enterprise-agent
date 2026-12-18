@@ -267,6 +267,7 @@ chat_messages(
 |------|------|
 | `POST /chat/register` | `{channel_user_id, display_name, password}`；仅当 `CHAT_ALLOW_REGISTER=true`（演示默认开启） |
 | `POST /chat/login` | 返回会话令牌（有效期 12 小时，只存哈希） |
+| `POST /chat/logout` | Bearer 令牌删除对应会话行，服务端立即失效；对未知/缺失令牌幂等返回 200 |
 | `GET /chat/history?before_id&limit` | 当前账号的历史消息，用于客户端首次加载 |
 | `WS /chat/ws` | 实时通道 |
 

@@ -22,6 +22,14 @@ export function clearSession(): void {
   localStorage.removeItem(USER_KEY);
 }
 
+export async function logout(token: string): Promise<void> {
+  try {
+    await fetch("/chat/logout", { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+  } catch {
+    // best-effort: local clear proceeds even if the server call fails
+  }
+}
+
 async function post(path: string, body: unknown): Promise<Response> {
   return fetch(path, {
     method: "POST",
