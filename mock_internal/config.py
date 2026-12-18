@@ -20,6 +20,8 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
+        from common.env import load_env
+        load_env()
         d = cls()
         s = cls(
             db_path=os.getenv("MOCK_DB_PATH", d.db_path),

@@ -39,8 +39,11 @@ cp .env.example .env         # 配置 LLM（见下）
 uv run python -m mock_internal.seed                                  # 重置并载入演示数据
 uv run uvicorn mock_internal.app:app_factory --factory --port 8001   # 管理页 http://localhost:8001/admin（admin / ChangeMe123!）
 
-# Agent 核心（已实现；默认 LLM_PROVIDER=mock 可无 key 演示；连接模块尚未实现，消息发送会按 outbox 退避重试）
+# Agent 核心（默认 LLM_PROVIDER=mock 可无 key 演示；配置 .env 中 LLM_PROVIDER=openai_compat + key 后使用真实模型）
 uv run uvicorn agent_core.app:app_factory --factory --port 8000
+
+# 连接模块（simple_chat 渠道；核心与客户端都通过它收发消息）
+uv run uvicorn connection.app:app_factory --factory --port 8002
 
 uv run pytest                # 运行测试
 ```

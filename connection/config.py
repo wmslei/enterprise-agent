@@ -31,6 +31,8 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
+        from common.env import load_env
+        load_env()
         env = {
             "db_path": "DB_PATH", "core_webhook_url": "CORE_WEBHOOK_URL",
             "core_public_url": "CORE_PUBLIC_URL", "k_conn_to_core": "K_CONN_TO_CORE",

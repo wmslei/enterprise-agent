@@ -53,6 +53,8 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
+        from common.env import load_env
+        load_env()
         env = {
             "db_path": "DB_PATH", "conn_api_url": "CONN_API_URL", "internal_api_url": "INTERNAL_API_URL",
             "internal_public_url": "INTERNAL_PUBLIC_URL", "core_public_url": "CORE_PUBLIC_URL",

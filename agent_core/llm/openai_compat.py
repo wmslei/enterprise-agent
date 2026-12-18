@@ -1,8 +1,19 @@
 import json
+from typing import Any
 
 from openai import AsyncOpenAI
 
 from agent_core.llm.base import LLMError, LLMResponse, ToolCall, ToolSpec
+
+
+def _as_text(content: Any) -> str | None:
+    """Some gateways return content as a list of parts instead of a string."""
+    if content is None or isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = [p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"]
+        return "".join(parts) or None
+    return str(content)
 
 
 class OpenAICompatLLM:
@@ -19,13 +30,21 @@ class OpenAICompatLLM:
         try:
             r = await self.client.chat.completions.create(model=self.model, messages=messages, **kwargs)
         except Exception as e:
-            raise LLMError(type(e).__name__) from e
-        msg = r.choices[0].message
+            raise LLMError(f"{type(e).__name__}: {e}") from e
+        if not r.choices:
+            raise LLMError("empty_choices")
+        choice = r.choices[0]
+        msg = choice.message
+        text = _as_text(msg.content)
         calls = []
         for c in msg.tool_calls or []:
             try:
                 args = json.loads(c.function.arguments or "{}")
+                if not isinstance(args, dict):
+                    args = {"__invalid_json__": True}
             except ValueError:
                 args = {"__invalid_json__": True}
             calls.append(ToolCall(id=c.id, name=c.function.name, arguments=args))
-        return LLMResponse(text=msg.content, tool_calls=calls)
+        if choice.finish_reason == "length" and text:
+            text += "\n（注意：回复因长度限制被截断）"
+        return LLMResponse(text=text, tool_calls=calls)
