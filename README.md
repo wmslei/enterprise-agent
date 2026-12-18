@@ -48,6 +48,27 @@ uv run uvicorn connection.app:app_factory --factory --port 8002
 uv run pytest                # 运行测试
 ```
 
+## Web 客户端（clients/web）
+
+```bash
+cd clients/web
+npm install
+npm run dev                  # 开发模式，/chat 代理到 localhost:8002（含 WebSocket）
+```
+
+浏览器打开 http://localhost:5173 ：注册/登录（用户名密码即 chat 账号），发消息即可对话。
+未绑定时先发一条消息，会收到绑定内部账号的引导卡片。
+
+生产/演示部署（同源，无 CORS）：
+
+```bash
+cd clients/web && npm run build
+CHAT_STATIC_DIR=$PWD/clients/web/dist uv run uvicorn connection.app:app_factory --factory --port 8002
+# 访问 http://localhost:8002/
+```
+
+前端测试：`npm run test`（vitest，覆盖 ws/store 纯逻辑：重连补发、去重、卡片更新、16KB 拦截等）。
+
 ## 配置
 
 通过环境变量配置，不要把 key 提交到仓库：

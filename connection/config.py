@@ -23,6 +23,7 @@ class Settings:
     bind_throttle_window: int = 60  # at most 1 binding link per identity per window
     rate_per_min: int = 20
     rate_burst: int = 5
+    chat_static_dir: str = ""  # serve built web client from here at "/" (docs/04 §4.4); empty = disabled
     background: bool = True  # start background loops (core outbox worker)
 
     def __post_init__(self):
@@ -38,6 +39,7 @@ class Settings:
             "core_public_url": "CORE_PUBLIC_URL", "k_conn_to_core": "K_CONN_TO_CORE",
             "k_core_to_conn": "K_CORE_TO_CONN", "chat_allow_register": "CHAT_ALLOW_REGISTER",
             "chat_token_ttl": "CHAT_TOKEN_TTL", "bind_state_ttl": "BIND_STATE_TTL",
+            "chat_static_dir": "CHAT_STATIC_DIR",
         }
         types = {f.name: f.type for f in fields(cls)}
         kwargs = {}

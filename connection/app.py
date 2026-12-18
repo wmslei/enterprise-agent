@@ -62,6 +62,12 @@ def create_app(settings: Settings | None = None, hub: ConnectionHub | None = Non
     def healthz():
         return {"ok": True}
 
+    if settings.chat_static_dir:
+        # Built web client, same-origin with the adapter API (docs/04 §4.4).
+        # Mounted last so every API/WS route above wins.
+        from fastapi.staticfiles import StaticFiles
+        app.mount("/", StaticFiles(directory=settings.chat_static_dir, html=True), name="web")
+
     return app
 
 
