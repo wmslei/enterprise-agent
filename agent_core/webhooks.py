@@ -56,7 +56,11 @@ async def _route(core, source: str, env: Envelope, data: dict) -> None:
     # internal events carry internal uids; map them to agent users (map B)
     if env.type == "approval.changed":
         rows = await core.pending.pending_for_target(APPROVAL_TARGET_TYPE, data["approval_id"])
-        uids = sorted({r["agent_user_id"] for r in rows})
+        uids = {r["agent_user_id"] for r in rows}
+        applicant = await core.identity.by_external_uid(data["applicant_uid"])
+        if applicant:
+            uids.add(applicant)  # notify the applicant of the outcome, not just the card holder
+        uids = sorted(uids)
     else:
         key = "approver_uid" if env.type == "approval.created" else "uid"
         mapped = await core.identity.by_external_uid(data[key])

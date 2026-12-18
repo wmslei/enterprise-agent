@@ -370,6 +370,35 @@ def test_card_rendering_and_update(tmp_path):
         assert hist["version"] == 2
 
 
+def test_message_deleted_update_recalls_message(tmp_path):
+    """A `deleted` update pushes message_deleted; history drops the recalled row."""
+    with make_client(tmp_path) as client:
+        register(client)
+        token = login(client)
+        bind_alice(client, token)
+
+        ws = connect(client, token)
+        recv(ws, "ready")
+        r = send_message(client, token, "正在处理…", msg_id="m_ph")
+        ref = r.json()["message_ref"]
+        msg = recv(ws, "message")
+        assert msg["text"] == "正在处理…"
+
+        body = json.dumps({"seq": 2, "message": {"type": "deleted"}}).encode()
+        headers = signing.make_headers(K_CORE, body)
+        headers["Content-Type"] = "application/json"
+        r = client.put(f"/messages/{ref}", content=body, headers=headers)
+        assert r.status_code == 200 and r.json()["applied"] is True
+        dele = recv(ws, "message_deleted")
+        assert dele["id"] == msg["id"]
+        ws.__exit__(None, None, None)
+
+        r = client.get("/chat/history", headers={"Authorization": f"Bearer {token}"})
+        msgs = r.json()["messages"]
+        assert any(m["kind"] == "message_deleted" for m in msgs)
+        assert all(m.get("text") != "正在处理…" for m in msgs)  # recalled row no longer renders as text
+
+
 def test_client_msg_id_echoed_in_ack(tmp_path):
     with make_client(tmp_path) as client:
         register(client)

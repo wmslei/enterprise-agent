@@ -170,10 +170,10 @@
 #### `approval.changed` 审批状态变化
 
 ```json
-{ "approval_id": "ap_1001", "version": 3, "status": "approved", "operator_uid": "e0042" }
+{ "approval_id": "ap_1001", "version": 3, "status": "approved", "operator_uid": "e0042", "applicant_uid": "e0007" }
 ```
 
-`status`：`pending | approved | rejected | withdrawn`。核心据此使相关 Pending Action 失效或刷新已发出的卡片。
+`status`：`pending | approved | rejected | withdrawn`。核心据此使相关 Pending Action 失效或刷新已发出的卡片；并向申请人（`applicant_uid`，经映射 B）推送处理结果通知。
 
 #### `user.disabled` / `user.enabled` 账号停用/恢复
 

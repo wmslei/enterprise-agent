@@ -90,6 +90,7 @@ class ChannelInbound:
 **渠道身份是 `(channel, channel_user_id)` 二元组**，在整个公共部分里不拆开、不省略 channel。
 
 `Message` 渲染由 adapter 负责：`confirm_request` 是渲染成飞书卡片、邮件链接还是结构化帧交给客户端，由各 adapter 决定。
+`deleted` 表示撤回一条已投递的消息（如占位符在确认卡片发出后退役），adapter 将其渲染为对应渠道的撤回/移除操作。
 adapter 声明 `supports_update=False` 时，公共部分在更新时改为调用 `send` 追加新消息。
 
 ## 4. 数据模型（SQLite）

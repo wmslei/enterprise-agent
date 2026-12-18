@@ -87,6 +87,7 @@ class ApprovalChanged(Strict):
     version: int = Field(ge=1)
     status: ApprovalStatus
     operator_uid: str
+    applicant_uid: str
 
 
 class UserToggled(Strict):
@@ -136,7 +137,12 @@ class ActionResult(Strict):
     text: str
 
 
-Message = Annotated[TextMessage | ConfirmRequest | ActionResult, Field(discriminator="type")]
+class DeletedMessage(Strict):
+    """Recall a previously delivered message (e.g. retire a placeholder)."""
+    type: Literal["deleted"] = "deleted"
+
+
+Message = Annotated[TextMessage | ConfirmRequest | ActionResult | DeletedMessage, Field(discriminator="type")]
 
 
 # --- C3: connection operation API (§5) ----------------------------------------

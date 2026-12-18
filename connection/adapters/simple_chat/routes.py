@@ -75,6 +75,8 @@ def _frame_from_row(row) -> dict:
     if t == "action_result":
         return {"kind": "card_update", **base, "message_ref": row["message_ref"],
                 "status": payload.get("status", ""), "text": payload.get("text", "")}
+    if t == "deleted":
+        return {"kind": "message_deleted", **base}
     return {"kind": "message", **base, "text": payload.get("text", "")}
 
 

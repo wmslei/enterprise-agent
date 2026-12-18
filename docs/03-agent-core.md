@@ -304,7 +304,7 @@ class ToolSpec:
     name: str
     description: str
     schema: dict                         # JSON Schema，参数校验用
-    risk: Literal["read", "propose"]     # 第一阶段没有可直接写入的工具
+    risk: Literal["read", "propose", "write"]  # write 仅限"用户明确要求并已在文本中确认"的提交类操作
     handler: Callable[[ToolContext, dict], Awaitable[dict]]
 
 class ToolContext:
@@ -323,7 +323,8 @@ class ToolContext:
 | `get_doc(doc_id)` | read | 读文档全文，截断到 8 KB |
 | `list_pending_approvals()` | read | 我作为审批人的待办 |
 | `get_approval(approval_id)` | read | 单据详情 |
-| `propose_approval_decision(approval_id, decision, comment?)` | propose | **不执行**，只创建待确认动作（见下） |
+| `propose_approval_decision(approval_id, decision?, comment?)` | propose | **不执行**，只创建待确认动作（见下） |
+| `submit_approval(type, title, reason?, amount?)` | write | 代表用户提交新申请（`POST /api/approvals`）。约束：模型必须先在文本中复述字段并获得用户明确确认后才可调用（系统提示词约定）；创建成功触发 `approval.created`，审批人自然收到确认卡片 |
 
 内部系统返回 `403/404` 时，工具把它作为错误结果交给模型（"没有权限或不存在"），**不重试、不换身份**。
 
@@ -394,6 +395,8 @@ class ToolContext:
 - 事件 `version` ≤ `source_version`：忽略（旧事件）
 - 事件 `version` > `source_version`：置 `superseded`，更新卡片为"单据已变更，此确认已失效"
 - 事件 `status` 为终态：同上，卡片文案为"已由 XX 处理"（`operator_uid` 经映射 B 转成显示名；无映射则用"其他人"）
+
+**申请人通知**：webhook 路由时把 `applicant_uid` 也经映射 B 转为 agent_user 一并投递。处理器对 `status` 为 `approved`/`rejected` 且操作人不是申请人本人的情况，向申请人推送一条确定性文本："你提交的《标题》已由XX同意/拒绝。"（标题经申请人自己的令牌回查内部系统；不经过 LLM。）
 
 ## 10. Pending Action
 

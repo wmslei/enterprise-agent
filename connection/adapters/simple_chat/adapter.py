@@ -7,6 +7,7 @@ Frames pushed to clients (docs/04 §2):
    "expires_at": float|null, "version": int}                       (confirm_request)
   {"kind": "card_update", "id": <int>, "direction": "out", "message_ref": str|null,
    "status": str, "text": str, "version": int}                     (action_result)
+  {"kind": "message_deleted", "id": <int>, "direction": str, "version": int}  (deleted)
   {"kind": "ack", "id": <int>, "client_msg_id": str|null}
   {"kind": "error", "code": "too_long" | ...}
 """
@@ -19,7 +20,7 @@ from collections import defaultdict
 import aiosqlite
 
 from common import clock
-from common.models import ActionResult, ConfirmRequest, Message
+from common.models import ActionResult, ConfirmRequest, DeletedMessage, Message
 
 from connection import db
 from connection.adapters.base import ChannelTarget, SendResult
@@ -96,6 +97,8 @@ class SimpleChatAdapter:
         if isinstance(message, ActionResult):
             return {"kind": "card_update", **base, "message_ref": message_ref,
                     "status": message.status, "text": message.text}
+        if isinstance(message, DeletedMessage):
+            return {"kind": "message_deleted", **base}
         return {"kind": "message", **base, "text": message.text}
 
     async def send(self, target: ChannelTarget, message: Message, *, message_ref=None) -> SendResult:

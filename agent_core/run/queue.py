@@ -151,11 +151,19 @@ class RunManager:
         await core.session.append(uid, "user", text, run_id)
         if reply is not None:
             await core.session.append(uid, "assistant", reply, run_id)
-            message = {"type": "text", "text": reply}
-            if placeholder.get("msg_id"):
-                await core.outbox.update(uid, placeholder["msg_id"], message)
+            card = await db.fetchone(core.conn, "SELECT COUNT(*) c FROM pending_actions WHERE origin=?",
+                                     (f"run:{run_id}",))
+            if status == "succeeded" and card and card["c"]:
+                # A confirm card issued during this run is the deliverable; a trailing
+                # text reply would only duplicate it, so retire the placeholder instead.
+                if placeholder.get("msg_id"):
+                    await core.outbox.update(uid, placeholder["msg_id"], {"type": "deleted"})
             else:
-                await core.outbox.send(uid, message, context, mode="reply")
+                message = {"type": "text", "text": reply}
+                if placeholder.get("msg_id"):
+                    await core.outbox.update(uid, placeholder["msg_id"], message)
+                else:
+                    await core.outbox.send(uid, message, context, mode="reply")
         elif placeholder.get("msg_id"):
             await core.outbox.update(uid, placeholder["msg_id"], {"type": "text", "text": "授权已失效，请重新授权后再试"})
         try:

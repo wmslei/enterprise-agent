@@ -21,7 +21,7 @@ class Tool:
     name: str
     description: str
     args: type[BaseModel]
-    risk: Literal["read", "propose"]
+    risk: Literal["read", "propose", "write"]
     handler: Callable[[ToolContext, BaseModel], Awaitable[dict]]
 
     def spec(self) -> ToolSpec:

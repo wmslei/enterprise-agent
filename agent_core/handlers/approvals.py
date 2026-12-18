@@ -102,6 +102,28 @@ async def on_changed(core, uid: str, data: dict) -> None:
             text = f"已由{who or '其他人'}处理"
         await _update_card(core, row, "cancelled", text)
 
+    # Applicant notification: someone else decided their approval (deterministic text, no LLM).
+    if data["status"] not in ("approved", "rejected"):
+        return
+    external = await core.identity.external_uid(uid)
+    if data["applicant_uid"] != external or data["operator_uid"] == external:
+        return
+    if await core.identity.status(uid) != "active":
+        return
+    try:
+        approval = await core.internal.for_user(uid).get_approval(data["approval_id"])
+    except AuthorizationLost:
+        await core.notify_reauth(uid)
+        return
+    except InternalError:
+        await core.audit.write(uid, "workflow", "approval.fetch_denied", data["approval_id"])
+        return
+    op = await core.identity.by_external_uid(data["operator_uid"])
+    who = (await core.identity.get(op))["display_name"] if op else ""
+    verb = "同意" if data["status"] == "approved" else "拒绝"
+    title = approval.get("title") or data["approval_id"]
+    await core.reply(uid, f"你提交的《{title}》已由{who or '其他人'}{verb}。")
+
 
 # --- action.invoked -------------------------------------------------------------
 

@@ -160,7 +160,7 @@ async def test_network_error_keeps_executing_and_retries_with_same_key(env, adva
 async def test_changed_event_invalidates_cards(env):
     await env.bind("lisi")
     await created(env)
-    base = {"approval_id": "ap_1001", "operator_uid": "zhangsan"}
+    base = {"approval_id": "ap_1001", "operator_uid": "zhangsan", "applicant_uid": "zhangsan"}
     # older/equal version: ignored
     await env.webhook("internal", "approval.changed", {**base, "version": 1, "status": "withdrawn"})
     await env.settle()
@@ -179,7 +179,7 @@ async def test_processed_in_internal_system_updates_card(env):
     await env.bind("lisi")
     await created(env)
     await env.webhook("internal", "approval.changed", {"approval_id": "ap_1001", "version": 2, "status": "approved",
-                                                       "operator_uid": "lisi"})
+                                                       "operator_uid": "lisi", "applicant_uid": "zhangsan"})
     await env.settle()
     assert (await pa(env))[0]["status"] == "superseded"
     assert "你" in str(env.conn.updates[-1][1]["message"])
@@ -219,3 +219,86 @@ async def test_leader_write_still_needs_card(env):
     await env.click("lisi", tok, "approve")
     await env.settle()
     assert await status(env) == "approved"
+
+
+async def test_propose_without_decision_card_has_both_buttons(env):
+    await env.bind("lisi")
+    from agent_core.llm.mock import call
+    env.llm.script += [call("propose_approval_decision", approval_id="ap_1001"), text("卡片已发出")]
+    await env.message("lisi", "帮我处理一下采购审批")
+    await env.settle()
+    assert await status(env) == "pending"
+    msg = env.conn.cards(env.users["lisi"])[0]["payload"]["message"]
+    assert [a["id"] for a in msg["actions"]] == ["approve", "reject", "cancel"]
+    (tok,) = env.tokens_of("lisi")
+    await env.click("lisi", tok, "reject")
+    await env.settle()
+    assert await status(env) == "rejected"
+
+
+async def test_card_run_suppresses_trailing_text_and_recalls_placeholder(env):
+    import asyncio
+    env.core.s.placeholder_delay = 0  # let the placeholder fire before the run ends
+    await env.bind("lisi")
+    from agent_core.llm.mock import call
+    env.llm.script += [call("propose_approval_decision", approval_id="ap_1001"), text("卡片已发出，请确认")]
+    await env.message("lisi", "帮我处理一下采购审批")
+    await asyncio.sleep(0.1)
+    await env.settle()
+    assert await status(env) == "pending"
+    types = [m["current"]["type"] for m in env.conn.to(env.users["lisi"])]
+    assert "confirm_request" in types
+    assert "卡片已发出，请确认" not in env.conn.texts("lisi")  # no duplicate trailing text
+    assert "deleted" in types  # the 正在处理… placeholder was recalled
+
+
+async def test_applicant_notified_on_decision(env):
+    import json
+
+    await env.bind("lisi")
+    await env.bind("zhangsan")
+    await created(env)
+    (tok,) = env.tokens_of("lisi")
+    await env.click("lisi", tok, "approve")
+    await env.settle()
+    assert await status(env) == "approved"
+    # the changed event sits in the mock's outbox (worker disabled in tests); deliver it manually
+    evt = await db.fetchone(
+        env.mi, "SELECT data_json FROM event_outbox WHERE type='approval.changed' ORDER BY rowid DESC LIMIT 1")
+    await env.webhook("internal", "approval.changed", json.loads(evt["data_json"]))
+    await env.settle()
+    assert any("采购办公电脑" in t and "同意" in t for t in env.conn.texts(env.users["zhangsan"]))
+
+
+async def test_applicant_not_notified_for_own_actions(env):
+    # withdraw/edit are done by the applicant themselves: no notification back to them
+    await env.bind("zhangsan")
+    await created(env, {**CREATED, "approver_uid": "lisi"})
+    before = len(env.conn.to(env.users["zhangsan"]))
+    await env.webhook("internal", "approval.changed",
+                      {"approval_id": "ap_1001", "version": 2, "status": "withdrawn",
+                       "operator_uid": "zhangsan", "applicant_uid": "zhangsan"})
+    await env.settle()
+    assert len(env.conn.to(env.users["zhangsan"])) == before
+
+
+async def test_submit_approval_tool_creates_and_approver_gets_card(env):
+    import json
+
+    await env.bind("zhangsan")
+    await env.bind("lisi")
+    from agent_core.llm.mock import call
+    env.llm.script += [call("submit_approval", type="leave", title="十一休假申请", reason="家中有事"),
+                       text("已提交，请等审批")]
+    await env.message("zhangsan", "帮我提交一个休假申请")
+    await env.settle()
+    row = await db.fetchone(
+        env.mi, "SELECT * FROM approvals WHERE applicant_uid='zhangsan' ORDER BY seq DESC LIMIT 1")
+    assert row["title"] == "十一休假申请" and row["status"] == "pending"
+    assert row["approver_uid"] == "lisi"
+    # the created event sits in the mock's outbox (worker disabled in tests); deliver it manually
+    evt = await db.fetchone(
+        env.mi, "SELECT data_json FROM event_outbox WHERE type='approval.created' ORDER BY rowid DESC LIMIT 1")
+    await env.webhook("internal", "approval.created", json.loads(evt["data_json"]))
+    await env.settle()
+    assert env.tokens_of("lisi")  # approver received the confirm card

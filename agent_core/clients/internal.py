@@ -120,6 +120,13 @@ class UserInternal:
     async def get_approval(self, approval_id: str) -> dict:
         return await self.request("GET", f"/api/approvals/{approval_id}")
 
+    async def create_approval(self, type_: str, title: str, reason: str = "",
+                              amount: float | None = None) -> dict:
+        return await self.request(
+            "POST", "/api/approvals",
+            json={"type": type_, "title": title, "reason": reason, "amount": amount},
+        )
+
     async def decide(self, approval_id: str, decision: str, version: int, comment: str | None,
                      idempotency_key: str) -> dict:
         return await self.request(

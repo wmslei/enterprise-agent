@@ -189,7 +189,7 @@ pending ────┼── reject  ──► rejected   （终态）
 | 时机 | 事件 |
 |------|------|
 | 创建 | `approval.created`（`version=1`） |
-| 任何状态/内容变化 | `approval.changed`（含最新 `version` 与 `status`） |
+| 任何状态/内容变化 | `approval.changed`（含最新 `version`、`status` 与 `applicant_uid`） |
 
 ## 6. 文档库与检索
 
