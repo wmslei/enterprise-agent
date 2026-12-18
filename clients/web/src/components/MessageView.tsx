@@ -30,7 +30,9 @@ export function MessageView({ item, onCardAction }: {
   );
 }
 
-const URL_RE = /(https?:\/\/[^\s<>"'）)，,。；;！？!?、]+)/g;
+// Note: ASCII ? and ! are allowed inside URLs so query strings survive;
+// only whitespace, markup chars and CJK punctuation terminate a URL.
+export const URL_RE = /(https?:\/\/[^\s<>"'）)，,。；;、]+)/g;
 
 export function PlainText({ text }: { text: string }) {
   const parts = text.split(URL_RE);

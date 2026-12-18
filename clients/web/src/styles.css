@@ -32,6 +32,7 @@ button:disabled { cursor: not-allowed; opacity: 0.6; }
 .bubble.user { align-self: flex-end; background: #3370ff; color: #fff; }
 .bubble.bot { align-self: flex-start; background: #f2f4f7; }
 .bubble a { color: #1a73e8; }
+.bubble.user a { color: #fff; text-decoration: underline; }
 .failed { color: #ffb3ab; }
 .bubble.bot .failed { color: #d83931; }
 
