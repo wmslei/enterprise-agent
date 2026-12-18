@@ -5,7 +5,41 @@ import pytest
 from mock_internal import db, users
 from tests.mock_internal.conftest import authorize_code, exchange
 
+import re
+import html
+from urllib.parse import parse_qs, urlparse
+
 pytestmark = pytest.mark.anyio
+
+
+async def test_logout_from_consent_switches_user_and_returns_to_authorize(app, settings):
+    """Consent-page logout keeps the authorize URL so re-login resumes the flow."""
+    from mock_internal.seed import PASSWORD
+
+    c = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://mi")
+    params = {"client_id": settings.oauth_client_id, "redirect_uri": settings.oauth_redirect_uri,
+              "state": "sw1", "response_type": "code"}
+    r = await c.get("/oauth/authorize", params=params)
+    assert r.status_code == 303
+    nxt = parse_qs(urlparse(r.headers["location"]).query)["next"][0]
+    r = await c.post("/login", data={"username": "zhangsan", "password": PASSWORD, "next": nxt})
+    assert r.status_code == 303
+
+    r = await c.get("/oauth/authorize", params=params)
+    assert r.status_code == 200 and "退出（切换用户）" in r.text
+    # the logout form carries the original authorize URL as `next`
+    m = re.search(r'name="next" value="([^"]+)"', r.text)
+    assert m and parse_qs(urlparse(html.unescape(m.group(1))).query)["client_id"] == [settings.oauth_client_id]
+    r = await c.post("/logout", data={"next": html.unescape(m.group(1))})  # browser decodes &amp;
+    assert r.status_code == 303
+    after = parse_qs(urlparse(r.headers["location"]).query)["next"][0]
+    assert after == nxt
+
+    # logging in as a different user lands back on the consent page, as that user
+    r = await c.post("/login", data={"username": "wangwu", "password": PASSWORD, "next": after})
+    assert r.status_code == 303
+    r = await c.get(r.headers["location"])
+    assert r.status_code == 200 and "王五" in r.text
 
 
 async def test_full_flow_and_me(client, auth):

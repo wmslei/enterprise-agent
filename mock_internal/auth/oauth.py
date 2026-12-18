@@ -83,10 +83,16 @@ async def login(
 
 
 @router.post("/logout")
-async def logout(request: Request, conn: aiosqlite.Connection = Depends(get_conn)):
+async def logout(
+    request: Request,
+    next: str = Form("/admin"),
+    conn: aiosqlite.Connection = Depends(get_conn),
+):
+    """Destroy the session, then send the browser to /login with `next` preserved,
+    so switching accounts can return to the page that triggered the logout."""
     async with db.tx(conn):
         await sessions.destroy(conn, request.cookies.get(sessions.COOKIE))
-    resp = RedirectResponse("/login", status_code=303)
+    resp = RedirectResponse("/login?" + urlencode({"next": safe_next(next)}), status_code=303)
     resp.delete_cookie(sessions.COOKIE)
     return resp
 
@@ -105,14 +111,15 @@ async def authorize(
     if err:
         return _error_page(request, err)
     sess = await current_session(request, conn)
+    here = "/oauth/authorize?" + urlencode(
+        {"client_id": client_id, "redirect_uri": redirect_uri, "state": state, "scope": granted,
+         "response_type": response_type}, quote_via=quote)
     if not sess:
-        here = "/oauth/authorize?" + urlencode(
-            {"client_id": client_id, "redirect_uri": redirect_uri, "state": state, "scope": granted,
-             "response_type": response_type}, quote_via=quote)
         return RedirectResponse("/login?" + urlencode({"next": here}), status_code=303)
     return _render(
         request, "consent.html", client_name=client["name"], scopes=granted.split(), user_name=sess["user_name"],
         csrf=sess["csrf"], client_id=client_id, redirect_uri=redirect_uri, state=state, scope=granted,
+        after_login=here,
     )
 
 

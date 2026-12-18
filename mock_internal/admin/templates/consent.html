@@ -1,6 +1,11 @@
 <!doctype html><html lang="zh"><head><meta charset="utf-8"><title>授权</title>
-<style>body{font-family:system-ui;max-width:420px;margin:80px auto}</style></head>
+<style>body{font-family:system-ui;max-width:420px;margin:80px auto}.who{color:#666;font-size:13px;margin-bottom:24px}
+.who form{display:inline}.who button{border:none;background:none;color:#c62828;cursor:pointer;padding:0;font-size:13px}</style></head>
 <body><h2>授权请求</h2>
+<div class="who">当前用户：{{ user_name }}
+<form method="post" action="/logout">
+<input type="hidden" name="next" value="{{ after_login }}">
+<button type="submit">退出（切换用户）</button></form></div>
 <p><strong>{{ client_name }}</strong> 请求以 <strong>{{ user_name }}</strong> 的身份访问：</p>
 <ul>{% for s in scopes %}<li>{{ s }}</li>{% endfor %}</ul>
 <form method="post" action="/oauth/authorize">
