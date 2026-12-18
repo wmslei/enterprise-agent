@@ -348,3 +348,37 @@ async def test_withdraw_approval_tool_marks_withdrawn(env):
     await env.settle()
     row = await db.fetchone(env.mi, "SELECT status FROM approvals WHERE id='ap_1001'")
     assert row["status"] == "withdrawn"
+
+
+async def test_edit_of_pending_approval_reissues_card(env):
+    """An edit (status still pending) cancels the old card and immediately re-issues with new content."""
+    await env.bind("lisi")
+    await created(env)
+    old_token = env.tokens_of("lisi")[-1]
+    await env.mi_exec("UPDATE approvals SET title='采购办公电脑（改）', version=2 WHERE id='ap_1001'")
+    await env.webhook("internal", "approval.changed",
+                      {"approval_id": "ap_1001", "version": 2, "status": "pending",
+                       "operator_uid": "zhangsan", "applicant_uid": "zhangsan"})
+    await env.settle()
+    assert [r["status"] for r in await pa(env)] == ["superseded", "pending"]
+    tokens = env.tokens_of("lisi")
+    assert len(tokens) == 2 and tokens[1] != old_token
+    assert "已按最新内容重新发送" in str(env.conn.updates[-1][1]["message"])
+    assert "（改）" in json.dumps(env.conn.cards(env.users["lisi"])[-1], ensure_ascii=False)
+
+
+async def test_edit_reissue_keeps_original_actions(env):
+    """Re-issued card after an edit keeps the original action set (model-issued cards carry cancel)."""
+    await env.bind("lisi")
+    uid = env.users["lisi"]
+    approval = await env.core.internal.for_user(uid).get_approval("ap_1001")
+    await approvals.issue_card(env.core, uid, approval, ["approve", "reject", "cancel"], "run:test")
+    await env.settle()
+    await env.mi_exec("UPDATE approvals SET version=2 WHERE id='ap_1001'")
+    await env.webhook("internal", "approval.changed",
+                      {"approval_id": "ap_1001", "version": 2, "status": "pending",
+                       "operator_uid": "zhangsan", "applicant_uid": "zhangsan"})
+    await env.settle()
+    assert [r["status"] for r in await pa(env)] == ["superseded", "pending"]
+    new_card = env.conn.cards(uid)[-1]["payload"]["message"]
+    assert [a["id"] for a in new_card["actions"]] == ["approve", "reject", "cancel"]

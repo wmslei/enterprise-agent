@@ -93,7 +93,19 @@ async def on_changed(core, uid: str, data: dict) -> None:
                                          from_status=("pending",)):
             continue
         if data["status"] == "pending":
-            text = "单据已变更，此确认已失效"
+            # 申请人改了单（仍 pending）：旧确认失效，立即按最新内容重发一张，
+            # 审批人无需等模型重新发起。沿用旧卡的动作集（模型发起的卡带取消）。
+            await _update_card(core, row, "cancelled", "单据已变更，已按最新内容重新发送确认")
+            try:
+                approval = await core.internal.for_user(uid).get_approval(data["approval_id"])
+            except AuthorizationLost:
+                await core.notify_reauth(uid)
+                continue
+            except InternalError:
+                await core.audit.write(uid, "workflow", "approval.fetch_denied", data["approval_id"])
+                continue
+            if approval["status"] == "pending":
+                await issue_card(core, uid, approval, json.loads(row["allowed_actions_json"]), row["origin"])
         elif data["status"] == "withdrawn":
             text = "申请已被撤回"
         else:

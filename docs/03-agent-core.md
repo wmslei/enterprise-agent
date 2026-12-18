@@ -396,7 +396,7 @@ class ToolContext:
 
 对该审批所有 `pending` 的 Pending Action：
 - 事件 `version` ≤ `source_version`：忽略（旧事件）
-- 事件 `version` > `source_version`：置 `superseded`，更新卡片为"单据已变更，此确认已失效"
+- 事件 `version` > `source_version`：置 `superseded`，更新卡片为"单据已变更，已按最新内容重新发送确认"；若单据仍是 `pending`（申请人修改）则基于最新内容重发一张新卡片（沿用原卡动作集，模型发起的卡保留取消按钮），终态则仅更新卡片为相应提示（撤回/他人处理）
 - 事件 `status` 为终态：同上，卡片文案为"已由 XX 处理"（`operator_uid` 经映射 B 转成显示名；无映射则用"其他人"）
 
 **申请人通知**：webhook 路由时把 `applicant_uid` 也经映射 B 转为 agent_user 一并投递。处理器对 `status` 为 `approved`/`rejected` 且操作人不是申请人本人的情况，向申请人推送一条确定性文本："你提交的《标题》已由XX同意/拒绝。"（标题经申请人自己的令牌回查内部系统；不经过 LLM。）
