@@ -13,6 +13,7 @@ export interface TextItem {
   kind: "message";
   direction: "in" | "out";
   text: string;
+  version: number; // server frame version; 0 for optimistic locals
   local?: LocalState; // present => optimistic placeholder, not yet confirmed by ack
   failed?: boolean;   // marked failed after a disconnect without ack (C-10)
 }
@@ -63,12 +64,29 @@ export function applyFrame(state: ChatState, frame: ServerFrame): ChatState {
     }
 
     case "message": {
-      if (state.items.some((it) => it.key === String(frame.id))) return state; // C-5
+      const idx = state.items.findIndex((it) => it.key === String(frame.id));
+      if (idx >= 0) {
+        // Updates (e.g. a placeholder replaced by the real reply) arrive as a
+        // new frame with the same id and a higher version; ignore stale ones.
+        const it = state.items[idx] as TextItem;
+        if (frame.version <= it.version) return state; // C-5
+        const items = state.items.slice();
+        items[idx] = { ...it, text: frame.text, version: frame.version };
+        return { ...state, items };
+      }
       const items = [...state.items, {
         key: String(frame.id), kind: "message" as const,
-        direction: frame.direction, text: frame.text,
+        direction: frame.direction, text: frame.text, version: frame.version,
       }];
       return advance(state, items, frame.id);
+    }
+
+    case "message_deleted": {
+      // The message was recalled server-side (e.g. a placeholder retired after
+      // a confirm card); drop it from the list.
+      const key = String(frame.id);
+      if (!state.items.some((it) => it.key === key)) return state;
+      return { ...state, items: state.items.filter((it) => it.key !== key) };
     }
 
     case "card": {
@@ -131,8 +149,9 @@ function isLocalKey(key: string): boolean {
 // --- local (optimistic) user messages ------------------------------------------------
 
 export function addLocalMessage(state: ChatState, clientMsgId: string, text: string): ChatState {
+  // Wire semantics (docs/02): user->bot messages are direction "in".
   return { ...state, items: [...state.items, {
-    key: `local:${clientMsgId}`, kind: "message", direction: "out", text, local: "pending",
+    key: `local:${clientMsgId}`, kind: "message", direction: "in", text, version: 0, local: "pending",
   }] };
 }
 

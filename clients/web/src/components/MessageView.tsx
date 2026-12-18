@@ -18,7 +18,8 @@ export function MessageView({ item, onCardAction }: {
     );
   }
 
-  const cls = item.direction === "out" ? "bubble out user" : "bubble out bot";
+  // direction is the wire semantics (docs/02): "in" = user->bot, "out" = bot->user.
+  const cls = item.direction === "in" ? "bubble out user" : "bubble out bot";
   return (
     <div className={cls}>
       <PlainText text={item.text} />

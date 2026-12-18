@@ -43,6 +43,7 @@
 | `text` | 纯文本。绑定链接（`http(s)://`）可点击，其余不做 markdown/HTML 解释 |
 | `confirm_request` | 标题、摘要、`details` 键值表、`actions` 按钮；有 `expires_at` 时显示剩余时间 |
 | `action_result` | 通过 `update` 帧替换原 `confirm_request`：按钮消失，显示结果文本与状态 |
+| `deleted` | 通过 `update` 帧撤回原消息（simple_chat 对应 `message_deleted` 帧）：客户端将该消息从列表中移除 |
 
 不可信内容规则（00 文档 §4.2）：`title`、`summary`、`details[].value` 一律按纯文本，Web 端用文本节点，**禁止 `innerHTML` / `dangerouslySetInnerHTML`**；CLI 端过滤控制字符与 ANSI 转义序列（`\x1b` 及 C0 控制字符，保留换行和制表符），防止终端注入。
 

@@ -5,8 +5,8 @@ import {
 } from "./store";
 import type { ServerFrame } from "./types";
 
-function msg(id: number, text: string, direction: "in" | "out" = "in"): ServerFrame {
-  return { kind: "message", id, direction, version: 1, text };
+function msg(id: number, text: string, direction: "in" | "out" = "in", version = 1): ServerFrame {
+  return { kind: "message", id, direction, version, text };
 }
 
 function card(id: number, messageRef: string): ServerFrame {
@@ -22,6 +22,26 @@ describe("store: message frames", () => {
     let s = applyFrame(initialState, msg(1, "a"));
     s = applyFrame(s, msg(1, "a"));
     expect(s.items).toHaveLength(1);
+  });
+
+  it("a higher-version frame with the same id replaces the text in place", () => {
+    let s = applyFrame(initialState, msg(42, "正在处理…"));
+    s = applyFrame(s, msg(42, "真实回复", "in", 2));
+    expect(s.items).toHaveLength(1);
+    expect((s.items[0] as { text: string }).text).toBe("真实回复");
+    // a stale or repeated update is ignored
+    s = applyFrame(s, msg(42, "旧内容"));
+    s = applyFrame(s, msg(42, "再来一次", "in", 2));
+    expect((s.items[0] as { text: string }).text).toBe("真实回复");
+  });
+
+  it("message_deleted removes the message from the list", () => {
+    let s = applyFrame(initialState, msg(9, "正在处理…"));
+    s = applyFrame(s, { kind: "message_deleted", id: 9, direction: "out", version: 2 });
+    expect(s.items).toHaveLength(0);
+    // deleting an unknown id is a no-op
+    s = applyFrame(s, { kind: "message_deleted", id: 12, direction: "out", version: 2 });
+    expect(s.items).toHaveLength(0);
   });
 
   it("advances last_seen_id only after apply (C-6)", () => {

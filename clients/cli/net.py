@@ -127,8 +127,10 @@ class Session:
             self.pending_sends.discard(frame.get("client_msg_id"))
         elif kind == "message":
             self.last_seen_id = max(self.last_seen_id or 0, frame["id"])
-            who = "我" if frame.get("direction") == "out" else "对方"
+            who = "对方" if frame.get("direction") == "out" else "我"
             self._print_async(f"[{who}] {frame.get('text', '')}")
+        elif kind == "message_deleted":
+            self.last_seen_id = max(self.last_seen_id or 0, frame["id"])  # recalled: nothing to print
         elif kind == "card":
             self.last_seen_id = max(self.last_seen_id or 0, frame["id"])
             self.board.add(PendingCard(
@@ -198,7 +200,7 @@ class Session:
                 self.emit("（没有更早的消息）")
             for f in reversed(frames):
                 if f.get("kind") == "message":
-                    who = "我" if f.get("direction") == "out" else "对方"
+                    who = "对方" if f.get("direction") == "out" else "我"
                     self.emit(f"[{who}] {f.get('text', '')}")
                 elif f.get("kind") == "card":
                     self.emit(f"[卡片] {f.get('title', '')}（见会话中的卡片）")

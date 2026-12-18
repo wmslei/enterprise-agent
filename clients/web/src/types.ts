@@ -16,6 +16,7 @@ export type ServerFrame =
   | { kind: "ready"; channel_user_id: string; bound: boolean }
   | { kind: "ack"; id: number; client_msg_id: string | null }
   | { kind: "message"; id: number; direction: "in" | "out"; version: number; text: string }
+  | { kind: "message_deleted"; id: number; direction: "in" | "out"; version: number }
   | {
       kind: "card"; id: number; direction: "in" | "out"; version: number;
       message_ref: string; action_token: string; title: string; summary: string;
