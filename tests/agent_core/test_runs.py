@@ -1,232 +1,246 @@
+"""Run lifecycle tests for the pure execution plane (docs/07 §4)."""
+
 import asyncio
+import json
 
 import pytest
 
 from agent_core import db
-from agent_core.llm.base import LLMError, LLMResponse, ToolCall
-from agent_core.llm.mock import call, text
+from agent_core.config import Settings
+from agent_core.core import Agent
+from agent_core.llm.base import LLMError
+from agent_core.llm.mock import MockLLM, call, text
+from common.models import AgentMessageIn
 
 pytestmark = pytest.mark.anyio
 
 
-async def ready(env, uid="zhangsan"):
-    r = await env.bind(uid)
-    assert r.status_code == 200
-    return env.users[uid]
+def msg(text_, key, context=None):
+    return AgentMessageIn(text=text_, idempotency_key=key, context=context)
 
 
-async def test_simple_reply_goes_to_original_context(env):
-    uid = await ready(env)
-    env.llm.script.append(text("你好，张三"))
-    await env.message("zhangsan", "你好")
-    await env.settle()
-    msg = env.conn.to(uid)[0]
-    assert msg["current"]["text"] == "你好，张三"
-    p = msg["payload"]
-    assert p["delivery"]["mode"] == "reply"
-    assert p["context"]["conversation_id"] == "c_zhangsan" and p["context"]["channel_metadata"] == {"k": "v"}
-    # session remembers the exchange; second turn sees it
-    env.llm.script.append(text("ok"))
-    await env.message("zhangsan", "再来")
-    await env.settle()
-    history = [m["content"] for m in env.llm.calls[-1][0] if m["role"] in ("user", "assistant")]
-    assert "你好" in history and "你好，张三" in history
+async def events_of(agent, run_id):
+    rows = await db.fetchall(agent.conn,
+                             "SELECT seq,type,payload_json FROM run_events WHERE run_id=? ORDER BY seq",
+                             (run_id,))
+    return [(r["type"], json.loads(r["payload_json"])) for r in rows]
 
 
-async def test_one_run_at_a_time_and_queued_messages_merge(env):
-    uid = await ready(env)
+async def test_simple_reply_goes_to_original_context(settings):
+    llm = MockLLM(script=[text("你好，张三")])
+    a = await Agent.create(settings, llm=llm)
+    try:
+        status, body = await a.runs.submit("s1", msg("你好", "k1", context={"conversation_id": "c1"}))
+        assert status == 202
+        await a.runs.drain()
+
+        run = await db.fetchone(a.conn, "SELECT status,steps FROM runs WHERE run_id=?", (body["run_id"],))
+        assert run["status"] == "succeeded" and run["steps"] == 1
+        evs = await events_of(a, body["run_id"])
+        assert [t for t, _ in evs] == ["run.queued", "run.started", "message.completed", "run.succeeded"]
+        payload = dict(evs)[ "message.completed"]
+        assert payload["message"] == {"type": "text", "text": "你好，张三"}
+        assert payload["context"] == {"conversation_id": "c1"}  # context echoed back verbatim
+
+        # session remembers the exchange; the second turn sees it
+        llm.script.append(text("ok"))
+        await a.runs.submit("s1", msg("再来", "k2"))
+        await a.runs.drain()
+        hist = [m["content"] for m in llm.calls[-1][0] if m["role"] in ("user", "assistant")]
+        assert "你好" in hist and "你好，张三" in hist
+    finally:
+        await a.stop()
+
+
+async def test_one_run_at_a_time_and_queued_messages(settings):
     gate = asyncio.Event()
     running = {"now": 0, "max": 0}
+    entered = asyncio.Event()
 
-    async def first(messages, tools):
+    async def handler(messages, tools):
         running["now"] += 1
         running["max"] = max(running["max"], running["now"])
-        await gate.wait()
+        if not entered.is_set():
+            entered.set()
+            await gate.wait()
         running["now"] -= 1
-        return text("r1")
+        return text("r")
 
-    async def second(messages, tools):
-        running["now"] += 1
-        running["max"] = max(running["max"], running["now"])
-        running["now"] -= 1
-        return text("r2")
+    a = await Agent.create(settings, llm=MockLLM(default=handler))
+    try:
+        _, b1 = await a.runs.submit("s1", msg("第一条", "k1"))
+        await entered.wait()
+        _, b2 = await a.runs.submit("s1", msg("第二条", "k2"))
+        _, b3 = await a.runs.submit("s1", msg("第三条", "k3"))
+        for rid in (b2["run_id"], b3["run_id"]):
+            row = await db.fetchone(a.conn, "SELECT status FROM runs WHERE run_id=?", (rid,))
+            assert row["status"] == "queued"
 
-    env.llm.script += [first, second]
-    await env.message("zhangsan", "A")
-    await asyncio.sleep(0.05)
-    await env.message("zhangsan", "B")
-    await env.message("zhangsan", "C")
-    await asyncio.sleep(0.05)
-    gate.set()
-    await env.settle()
-    assert running["max"] == 1
-    assert len(env.llm.calls) == 2
-    assert env.llm.calls[1][0][-1]["content"] == "B\nC"
-    assert sorted(env.conn.texts(uid)) == ["r1", "r2"]
+        gate.set()
+        await a.runs.drain()
+        assert running["max"] == 1  # never two runs in one session at once
+        for rid in (b1["run_id"], b2["run_id"], b3["run_id"]):
+            row = await db.fetchone(a.conn, "SELECT status FROM runs WHERE run_id=?", (rid,))
+            assert row["status"] == "succeeded"
+        hist = [m["content"] for m in a.llm.calls[-1][0] if m["role"] == "user" and m["content"] in
+                ("第一条", "第二条", "第三条")]
+        assert hist == ["第一条", "第二条", "第三条"]  # FIFO order preserved
+    finally:
+        await a.stop()
 
 
-async def test_queue_full_rejects_new_messages(env):
-    uid = await ready(env)
-    env.core.s.queue_max = 2
+async def test_queue_full_rejects_new_messages(settings):
     gate = asyncio.Event()
 
-    async def block(messages, tools):
+    async def handler(messages, tools):
         await gate.wait()
-        return text("x")
+        return text("r")
 
-    env.llm.script.append(block)
-    await env.message("zhangsan", "1")
-    await asyncio.sleep(0.05)
-    for i in range(4):
-        await env.message("zhangsan", f"q{i}")
-    await env.core.inbox.drain()
-    await env.core.outbox.process_due()
-    assert "消息较多，请稍后再试" in env.conn.texts(uid)
-    gate.set()
-    await env.settle()
+    a = await Agent.create(settings, llm=MockLLM(default=handler))  # queue_max default 3
+    try:
+        _, b1 = await a.runs.submit("s1", msg("m1", "k1"))  # becomes running
+        await asyncio.sleep(0.05)  # let the worker claim it
+        for i in range(2, 5):  # fill the queue: 3 pending
+            status, _ = await a.runs.submit("s1", msg(f"m{i}", f"k{i}"))
+            assert status == 202
+        status, body = await a.runs.submit("s1", msg("m5", "k5"))
+        assert status == 429 and body["error"]["code"] == "queue_full"
 
-
-async def test_stop_cancels_run_and_clears_queue_without_waiting(env):
-    uid = await ready(env)
-
-    async def forever(messages, tools):
-        await asyncio.sleep(60)
-
-    env.llm.script.append(forever)
-    await env.message("zhangsan", "long task")
-    await asyncio.sleep(0.05)
-    await env.message("zhangsan", "queued")
-    await env.message("zhangsan", "/stop")
-    await asyncio.wait_for(env.settle(), 5)
-    assert "已停止" in env.conn.texts(uid)
-    statuses = [r["status"] for r in await db.fetchall(env.core.conn, "SELECT status FROM runs")]
-    assert statuses == ["cancelled"]
-    assert len(env.llm.calls) == 1  # the queued message was dropped
+        gate.set()
+        await a.runs.drain()
+    finally:
+        await a.stop()
 
 
-async def test_users_do_not_leak_into_each_other(env, mi_conn):
-    a = await ready(env, "zhangsan")
-    b = await ready(env, "lisi")
-    seen = {}
-
-    def spy(who):
-        def h(messages, tools):
-            if not any(m["role"] == "tool" for m in messages):
-                return call("get_approval", approval_id="ap_1001")
-            seen[who] = [m["content"] for m in messages if m["role"] == "tool"][0]
-            return text(f"done-{who}")
-        return h
-
-    env.llm.script += [spy("a"), spy("a")]
-    await env.message("zhangsan", "A的请求")
-    await env.settle()
-    env.llm.script += [spy("b"), spy("b")]
-    await env.message("lisi", "B的请求")
-    await env.settle()
-    assert env.conn.texts(a) == ["done-a"] and env.conn.texts(b) == ["done-b"]
-    sess = {r["agent_user_id"] for r in await db.fetchall(env.core.conn, "SELECT agent_user_id FROM session_messages")}
-    assert sess == {a, b}
-    for who, uid_, name in (("a", a, "张三"), ("b", b, "李四")):
-        tool_calls = (await db.fetchone(
-            env.core.conn,
-            "SELECT COUNT(*) c FROM audit_log WHERE agent_user_id=? AND action='tool.call'", (uid_,)))["c"]
-        assert tool_calls == 1
+async def test_idempotency_key_replays_same_run(settings):
+    a = await Agent.create(settings, llm=MockLLM(script=[text("r1")]))
+    try:
+        s1, b1 = await a.runs.submit("s1", msg("你好", "same-key"))
+        s2, b2 = await a.runs.submit("s1", msg("你好", "same-key"))
+        assert (s1, s2) == (202, 202)
+        assert b1["run_id"] == b2["run_id"] and b2.get("replayed") is True
+        n = await db.fetchone(a.conn, "SELECT COUNT(*) AS c FROM runs")
+        assert n["c"] == 1
+        await a.runs.drain()
+    finally:
+        await a.stop()
 
 
-async def test_step_limit_and_timeout_end_run_with_notice(env):
-    uid = await ready(env)
-    env.core.s.run_max_steps = 3
-    env.llm.default = lambda m, t: call("list_pending_approvals")
-    await env.message("zhangsan", "loop")
-    await env.settle()
-    assert env.conn.texts(uid)[-1] == "处理时间过长，已中止"
-    assert (await db.fetchone(env.core.conn, "SELECT status FROM runs"))["status"] == "failed"
+async def test_step_limit_fails_run(settings):
+    s = Settings(db_path=settings.db_path, background=False, run_max_steps=3)
+    a = await Agent.create(s, llm=MockLLM(default=lambda m, t: call("get_current_time")))
+    try:
+        _, body = await a.runs.submit("s1", msg("几点", "k1"))
+        await a.runs.drain()
+        run = await db.fetchone(a.conn, "SELECT status,steps,error FROM runs WHERE run_id=?",
+                                (body["run_id"],))
+        assert run["status"] == "failed" and run["error"] == "step_limit" and run["steps"] == 3
+        evs = await events_of(a, body["run_id"])
+        failed = dict(evs)["run.failed"]
+        assert failed["error"]["code"] == "step_limit"
+        assert failed["error"]["message"] == "处理时间过长，已中止"
+    finally:
+        await a.stop()
 
-    env.core.s.run_timeout = 0.1
+
+async def test_timeout_fails_run(settings):
+    s = Settings(db_path=settings.db_path, background=False, run_timeout=0.3)
 
     async def slow(messages, tools):
         await asyncio.sleep(5)
+        return text("never")
 
-    env.llm.script.append(slow)
-    await env.message("zhangsan", "slow")
-    await env.settle()
-    assert env.conn.texts(uid).count("处理时间过长，已中止") == 2
-
-
-async def test_llm_failure_gives_generic_message_and_audit(env):
-    uid = await ready(env)
-
-    def boom(messages, tools):
-        raise LLMError("secret-detail")
-
-    env.llm.script.append(boom)
-    await env.message("zhangsan", "x")
-    await env.settle()
-    shown = env.conn.texts(uid)[-1]
-    assert "secret-detail" not in shown and "抱歉" in shown
-    assert (await db.fetchone(env.core.conn, "SELECT status FROM runs"))["status"] == "failed"
+    a = await Agent.create(s, llm=MockLLM(default=slow))
+    try:
+        _, body = await a.runs.submit("s1", msg("慢", "k1"))
+        await a.runs.drain()
+        run = await db.fetchone(a.conn, "SELECT status,error FROM runs WHERE run_id=?", (body["run_id"],))
+        assert run["status"] == "failed" and run["error"] == "timeout"
+        failed = dict(await events_of(a, body["run_id"]))["run.failed"]
+        assert failed["error"]["message"] == "处理时间过长，已中止"
+    finally:
+        await a.stop()
 
 
-async def test_slow_run_sends_placeholder_then_updates_it(env):
-    uid = await ready(env)
-    env.core.s.placeholder_delay = 0.05
+async def test_llm_failure_is_generic_to_user(settings):
+    async def boom(messages, tools):
+        raise LLMError("boom")
 
-    async def slow(messages, tools):
-        await asyncio.sleep(0.3)
-        return text("final")
-
-    env.llm.script.append(slow)
-    await env.message("zhangsan", "x")
-    await env.core.inbox.drain()
-    await asyncio.sleep(0.15)
-    await env.core.outbox.process_due()
-    assert env.conn.texts(uid) == ["正在处理…"]
-    await env.settle()
-    msgs = env.conn.to(uid)
-    assert len(msgs) == 1 and msgs[0]["current"]["text"] == "final"
-    assert env.conn.updates[0][1]["seq"] == 2
+    a = await Agent.create(settings, llm=MockLLM(default=boom))
+    try:
+        _, body = await a.runs.submit("s1", msg("你好", "k1"))
+        await a.runs.drain()
+        run = await db.fetchone(a.conn, "SELECT status,error FROM runs WHERE run_id=?", (body["run_id"],))
+        assert run["status"] == "failed" and run["error"].startswith("llm:")
+        failed = dict(await events_of(a, body["run_id"]))["run.failed"]
+        assert "boom" not in failed["error"]["message"]  # internals never leak to the user
+        assert failed["error"]["message"] == "抱歉，处理时出现问题，请稍后重试。"
+    finally:
+        await a.stop()
 
 
-async def test_fast_run_sends_only_final_reply(env):
-    uid = await ready(env)
-    env.llm.script.append(text("quick"))
-    await env.message("zhangsan", "x")
-    await env.settle()
-    assert env.conn.texts(uid) == ["quick"] and env.conn.updates == []
+async def test_stale_running_interrupted_at_startup(settings):
+    a1 = await Agent.create(settings, llm=MockLLM())
+    try:
+        await db.run(a1.conn, "INSERT INTO runs(run_id,session_id,status,input_text) "
+                              "VALUES('run_stale','s1','running','x')")
+    finally:
+        await a1.stop()
+
+    a2 = await Agent.create(settings, llm=MockLLM())
+    try:
+        await a2.start()
+        row = await db.fetchone(a2.conn, "SELECT status FROM runs WHERE run_id='run_stale'")
+        assert row["status"] == "interrupted"
+        assert dict(await events_of(a2, "run_stale")) == {"run.interrupted": {}}
+    finally:
+        await a2.stop()
 
 
-async def test_compaction_summarizes_old_history(env):
-    uid = await ready(env)
-    env.core.s.session_max_chars = 300
-    env.core.session.max_chars = 300
-    for i in range(6):
-        env.llm.script.append(text("答复" + "x" * 80))
-        await env.message("zhangsan", f"问题{i}" + "y" * 80)
-        await env.settle()
-        env.llm.script.clear()
-    assert await env.core.session.summary(uid) != ""
-    compacted = (await db.fetchone(
-        env.core.conn, "SELECT COUNT(*) c FROM session_messages WHERE compacted=1"))["c"]
-    live = (await db.fetchone(
-        env.core.conn, "SELECT COUNT(*) c FROM session_messages WHERE compacted=0"))["c"]
-    assert compacted > 0 and live > 0
+async def test_queued_runs_recover_on_restart(settings):
+    a1 = await Agent.create(settings, llm=MockLLM(script=[text("r1")]))
+    try:
+        await db.run(a1.conn, "INSERT INTO runs(run_id,session_id,status,input_text) "
+                              "VALUES('run_q','s9','queued','恢复的消息')")
+    finally:
+        await a1.stop()
+
+    a2 = await Agent.create(settings, llm=MockLLM(script=[text("recovered")]))
+    try:
+        await a2.start()
+        await a2.runs.drain()
+        row = await db.fetchone(a2.conn, "SELECT status FROM runs WHERE run_id='run_q'")
+        assert row["status"] == "succeeded"
+    finally:
+        await a2.stop()
 
 
-async def test_stale_running_runs_become_interrupted_on_start(env):
-    uid = await ready(env)
-    await db.run(env.core.conn,
-                 "INSERT INTO runs(run_id,agent_user_id,status,input_text,context_json,started_at) "
-                 "VALUES('run_old',?, 'running','x','{\"conversation_id\":\"c_zhangsan\",\"channel_metadata\":{}}',1)",
-                 (uid,))
-    await env.core.runs.interrupt_stale()
-    await env.settle()
-    assert (await db.fetchone(
-        env.core.conn, "SELECT status FROM runs WHERE run_id='run_old'"))["status"] == "interrupted"
-    assert "处理被中断，请重试" in env.conn.texts(uid)
+async def test_sessions_do_not_see_each_other(settings):
+    llm = MockLLM(script=[text("r-A"), text("r-B")])
+    a = await Agent.create(settings, llm=llm)
+    try:
+        await a.runs.submit("sA", msg("A的私密内容", "kA"))
+        await a.runs.submit("sB", msg("B的问题", "kB"))
+        await a.runs.drain()
+        b_calls = llm.calls[1][0]
+        assert all("A的私密内容" not in str(m) for m in b_calls)
+    finally:
+        await a.stop()
 
 
-async def test_session_has_no_cross_user_view(env):
-    a = await ready(env, "zhangsan")
-    b = await ready(env, "lisi")
-    await env.core.session.append(a, "user", "secret-of-a")
-    assert all("secret-of-a" not in m["content"] for m in await env.core.session.history(b, "n"))
+async def test_compaction_summarizes_old_history(settings):
+    s = Settings(db_path=settings.db_path, background=False, session_max_chars=5)
+    llm = MockLLM(script=[text("第一轮回复"), text("摘要：用户打了招呼"), text("第二轮回复")])
+    a = await Agent.create(s, llm=llm)
+    try:
+        await a.runs.submit("s1", msg("你好", "k1"))
+        await a.runs.drain()
+        assert await a.session.summary("s1") == "摘要：用户打了招呼"
+        # the summarized turn is replaced by the summary in later history
+        await a.runs.submit("s1", msg("继续", "k2"))
+        await a.runs.drain()
+        hist = [m for m in llm.calls[-1][0] if m["role"] == "user"]
+        assert any("摘要" in str(m["content"]) for m in hist)
+        assert not any(m["content"] == "你好" for m in hist)
+    finally:
+        await a.stop()

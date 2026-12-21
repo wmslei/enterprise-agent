@@ -6,14 +6,14 @@ descriptions are preserved there verbatim.
 
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from agent_core.tools.registry import Registry, Tool
 from common import clock
 
 
 class NoArgs(BaseModel):
-    pass
+    model_config = ConfigDict(extra="forbid")  # a zero-arg tool must reject hallucinated arguments
 
 
 async def get_current_time(ctx, args: NoArgs) -> dict:
