@@ -1,6 +1,7 @@
 """docs/00 §9 「签名与幂等」: webhook signature/timestamp rules, key
 interchangeability, event routing, event/msg/idempotency-key dedup — all at
-the wire level against the live services."""
+the wire level against the live services (control plane is the webhook target
+in the Phase A split)."""
 import json
 
 import httpx
@@ -18,42 +19,42 @@ APPROVAL = {"approval_id": "ap_9999", "version": 1,
 
 
 def _inbox(svc, event_id):
-    return read_rows(f"{svc.tmpdir}/agent_core.db",
+    return read_rows(f"{svc.tmpdir}/control_plane.db",
                      "SELECT * FROM inbox WHERE event_id=?", (event_id,))
 
 
 def test_bad_signature_and_stale_timestamp_never_enqueued(services):
-    r = post_event(services.core_url, "connection", "not-the-right-key",
+    r = post_event(services.hub_url, "connection", "not-the-right-key",
                    "message.received", MSG, event_id="evt_bad_sig")
     assert r.status_code == 401
     assert r.json()["error"]["code"] == "invalid_signature"
 
-    r = post_event_stale_ts(services.core_url, "connection",
-                            services.core.k_conn_to_core, "message.received", MSG)
+    r = post_event_stale_ts(services.hub_url, "connection",
+                            services.hub.k_conn_to_hub, "message.received", MSG)
     assert r.status_code == 401
 
     # nothing from the connection source made it into the inbox
-    rows = read_rows(f"{services.tmpdir}/agent_core.db",
+    rows = read_rows(f"{services.tmpdir}/control_plane.db",
                      "SELECT COUNT(*) c FROM inbox WHERE source='connection'")
     assert rows[0]["c"] == 0
 
 
 def test_keys_are_not_interchangeable(services):
-    # K_CONN->CORE key on the internal endpoint
-    r = post_event(services.core_url, "internal", services.core.k_conn_to_core,
+    # K_CONN->HUB key on the internal endpoint
+    r = post_event(services.hub_url, "internal", services.hub.k_conn_to_hub,
                    "approval.created", APPROVAL)
     assert r.status_code == 401
-    # K_INTERNAL->CORE key on the connection endpoint
-    r = post_event(services.core_url, "connection", services.core.k_internal_to_core,
+    # K_INTERNAL->HUB key on the connection endpoint
+    r = post_event(services.hub_url, "connection", services.hub.k_internal_to_hub,
                    "message.received", MSG)
     assert r.status_code == 401
 
 
 def test_event_type_must_match_endpoint(services):
-    r = post_event(services.core_url, "connection", services.core.k_conn_to_core,
+    r = post_event(services.hub_url, "connection", services.hub.k_conn_to_hub,
                    "approval.created", APPROVAL)
     assert r.status_code == 422 and r.json()["error"]["code"] == "unknown_event_type"
-    r = post_event(services.core_url, "internal", services.core.k_internal_to_core,
+    r = post_event(services.hub_url, "internal", services.hub.k_internal_to_hub,
                    "message.received", MSG)
     assert r.status_code == 422 and r.json()["error"]["code"] == "unknown_event_type"
 
@@ -61,7 +62,7 @@ def test_event_type_must_match_endpoint(services):
 def test_duplicate_event_id_returns_202_but_processes_once(services):
     eid = "evt_contract_dup"
     for _ in range(3):
-        r = post_event(services.core_url, "connection", services.core.k_conn_to_core,
+        r = post_event(services.hub_url, "connection", services.hub.k_conn_to_hub,
                        "message.received", MSG, event_id=eid)
         assert r.status_code == 202
     assert len(_inbox(services, eid)) == 1
@@ -72,13 +73,13 @@ def test_duplicate_msg_id_delivers_once(services):
     from tests.e2e.helpers import bind_user
     bind_user(services, "ct_msg_user", "zhangsan")
 
-    au = read_rows(f"{services.tmpdir}/agent_core.db",
+    au = read_rows(f"{services.tmpdir}/control_plane.db",
                    "SELECT agent_user_id FROM agent_users ORDER BY created_at DESC LIMIT 1"
                    )[0]["agent_user_id"]
     body = json.dumps({"msg_id": "m_dup_contract", "to": au,
                        "message": {"type": "text", "text": "契约消息"}}).encode()
     headers = {"Content-Type": "application/json",
-               **signing.make_headers(services.conn.k_core_to_conn, body)}
+               **signing.make_headers(services.conn.k_hub_to_conn, body)}
     url = f"{services.conn_url}/messages"
     r1 = httpx.post(url, content=body, headers=headers, timeout=10)
     assert r1.status_code == 200, r1.text

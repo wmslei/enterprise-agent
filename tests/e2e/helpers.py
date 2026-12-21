@@ -1,4 +1,4 @@
-"""Shared helpers for the live three-service e2e/contract tests.
+"""Shared helpers for the live four-service e2e/contract tests.
 
 Everything here is synchronous on purpose: the services run as real uvicorn
 servers in background threads, so tests talk to them over real HTTP/WS.
@@ -84,7 +84,7 @@ def browser_oauth_bind(link: str, username: str, password: str = PASSWORD) -> st
     """Simulate a browser through the OAuth bind flow; returns the final page text."""
     c = httpx.Client(follow_redirects=True, timeout=15)
     try:
-        # core /oauth/bind?state=... -> internal /oauth/authorize -> /login?next=...
+        # control plane /oauth/bind?state=... -> internal /oauth/authorize -> /login?next=...
         r = c.get(link)
         assert r.status_code == 200, f"login page failed: {r.status_code}"
         assert "/login" in str(r.url), f"unexpected redirect target: {r.url}"

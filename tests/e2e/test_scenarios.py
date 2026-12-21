@@ -1,8 +1,9 @@
 """End-to-end acceptance scenarios (docs/04 §6.6, docs/architecture §10.5 step 4).
 
-C-34 bind flow, C-35 permission-filtered RAG answers, C-36 approval card →
-internal status sync, plus the acceptance invariants: user isolation, disabled
-users rejected, injection samples rendered inert. C-37 (CLI + Web) is blocked
+C-34 bind flow, C-36 approval card → internal status sync, plus the
+acceptance invariants: disabled users rejected, injection samples rendered
+inert. C-35 (permission-filtered RAG) is Phase B — business tools only reach
+the agent through the control-plane MCP then. C-37 (CLI + Web) is blocked
 until the clients exist.
 """
 import pytest
@@ -36,6 +37,7 @@ def test_c34_new_user_binds_via_oauth(services):
 
 # --- C-35 ------------------------------------------------------------------------
 
+@pytest.mark.skip(reason="Phase B: RAG 工具经控制面 MCP 暴露后才可端到端验证")
 def test_c35_rag_answer_is_permission_filtered(services):
     ws, _ = h.bind_user(services, "e2e_c35", "zhangsan")
     try:
@@ -54,6 +56,7 @@ def test_c35_rag_answer_is_permission_filtered(services):
         ws.close()
 
 
+@pytest.mark.skip(reason="Phase B: RAG 工具经控制面 MCP 暴露后才可端到端验证")
 def test_c35_finance_user_sees_budget_doc(services):
     """Positive control: the filter is role-based, not a blanket exclusion."""
     ws, _ = h.bind_user(services, "e2e_c35b", "zhaoliu")

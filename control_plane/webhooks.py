@@ -49,13 +49,13 @@ async def _receive(request: Request, source: str, secret: str, registry: dict | 
     return {"accepted": True}
 
 
-async def _route(hub, source: str, env: Envelope, data: dict) -> None:
+async def _route(hub, source: str, env: Envelope, data: dict, session_id: str | None = None) -> None:
     async def put(uid, status="pending"):
         await hub.inbox.enqueue(source, env.event_id, env.type, uid, data, status)
 
     if source == "agent":
-        # agent events carry session_id; resolve to agent_user via user_sessions
-        session_id = data.get("session_id")
+        # agent events carry session_id on the envelope; resolve to agent_user via user_sessions
+        session_id = session_id or data.get("session_id")
         uid = await hub.sessions.by_session(session_id) if session_id else None
         if uid is None:
             await hub.audit.write(None, "webhook", "agent_event.ignored", env.type,
@@ -121,5 +121,5 @@ async def agent_webhook(request: Request):
     if await hub.inbox.seen("agent", event.event_id):
         return {"accepted": True}
     env = Envelope(event_id=event.event_id, type=event.type, ts=event.ts, data=event.payload)
-    await _route(hub, "agent", env, event.payload)
+    await _route(hub, "agent", env, event.payload, session_id=event.session_id)
     return {"accepted": True}

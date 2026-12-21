@@ -1,8 +1,9 @@
-"""Live three-service harness for contract and e2e tests.
+"""Live four-service harness for contract and e2e tests (Phase A split).
 
-Starts agent_core, mock_internal and the connection module as real uvicorn
-servers on ephemeral 127.0.0.1 ports, with fresh temp databases and seeded
-internal data. Services talk over real HTTP, exactly as in production.
+Starts agent_core (execution plane), control_plane (business layer),
+mock_internal and the connection module as real uvicorn servers on ephemeral
+127.0.0.1 ports, with fresh temp databases and seeded internal data.
+Services talk over real HTTP, exactly as in production.
 """
 import asyncio
 import socket
@@ -10,14 +11,15 @@ import threading
 import time
 from dataclasses import dataclass
 
-import httpx
 import uvicorn
 
-import agent_core.config as core_config
+import agent_core.config as agent_config
 import connection.config as conn_config
+import control_plane.config as hub_config
 import mock_internal.config as internal_config
-from agent_core.app import create_app as create_core_app
+from agent_core.app import create_app as create_agent_app
 from connection.app import create_app as create_conn_app
+from control_plane.app import create_app as create_hub_app
 from mock_internal.app import create_app as create_internal_app
 from mock_internal.seed import PASSWORD, seed
 
@@ -41,17 +43,19 @@ def _wait_ready(port: int, timeout: float = 10.0) -> None:
 
 @dataclass
 class Services:
-    core_url: str
-    internal_url: str
+    agent_url: str
+    hub_url: str
     conn_url: str
-    core: object  # agent_core.config.Settings
+    internal_url: str
+    agent: object   # agent_core.config.Settings
+    hub: object     # control_plane.config.Settings
+    conn: object    # connection.config.Settings
     internal: object  # mock_internal.config.Settings
-    conn: object  # connection.config.Settings
     tmpdir: str
 
 
-class ThreeServices:
-    """Context manager: spin up the three services, yield Services, tear down."""
+class FourServices:
+    """Context manager: spin up the four services, yield Services, tear down."""
 
     def __init__(self, tmpdir: str, *, seed_data: bool = True):
         self.tmpdir = tmpdir
@@ -61,44 +65,54 @@ class ThreeServices:
         self.services: Services | None = None
 
     def __enter__(self) -> Services:
-        ports = [_free_port(), _free_port(), _free_port()]
-        core_port, internal_port, conn_port = ports
-        core_url = f"http://127.0.0.1:{core_port}"
-        internal_url = f"http://127.0.0.1:{internal_port}"
+        agent_port, hub_port, conn_port, internal_port = (_free_port() for _ in range(4))
+        agent_url = f"http://127.0.0.1:{agent_port}"
+        hub_url = f"http://127.0.0.1:{hub_port}"
         conn_url = f"http://127.0.0.1:{conn_port}"
+        internal_url = f"http://127.0.0.1:{internal_port}"
 
         internal = internal_config.Settings(
             db_path=f"{self.tmpdir}/internal.db",
-            core_webhook_url=core_url,
-            oauth_redirect_uri=f"{core_url}/oauth/callback",
+            hub_webhook_url=hub_url,
+            oauth_redirect_uri=f"{hub_url}/oauth/callback",
         )
-        core = core_config.Settings(
-            db_path=f"{self.tmpdir}/agent_core.db",
+        hub = hub_config.Settings(
+            db_path=f"{self.tmpdir}/control_plane.db",
+            agent_api_url=agent_url,
             conn_api_url=conn_url,
             internal_api_url=internal_url,
-            internal_public_url=internal_url,
-            core_public_url=core_url,
+            hub_public_url=hub_url,
+        )
+        agent = agent_config.Settings(
+            db_path=f"{self.tmpdir}/agent_core.db",
+            control_plane_webhook=f"{hub_url}/webhooks/agent",
         )
         conn = conn_config.Settings(
             db_path=f"{self.tmpdir}/connection.db",
-            core_webhook_url=core_url,
-            core_public_url=core_url,
+            hub_api_url=hub_url,
+            hub_public_url=hub_url,
         )
-        # keep dev defaults consistent across services
-        assert core.k_conn_to_core == conn_config.DEV_K_CONN
-        assert core.k_internal_to_core == internal_config._DEV_KEY
-        assert core.oauth_client_secret == internal_config._DEV_SECRET
+        # keep dev defaults consistent across services (per-direction keys, docs/06 §6)
+        assert hub.k_to_agent == agent_config.DEV_K_TO_AGENT == agent.k_to_agent
+        assert hub.k_agent_to_hub == agent_config.DEV_K_AGENT_TO_HUB == agent.k_agent_to_hub
+        assert hub.k_conn_to_hub == conn_config.DEV_K_CONN_TO_HUB == conn.k_conn_to_hub
+        assert hub.k_hub_to_conn == conn_config.DEV_K_HUB_TO_CONN == conn.k_hub_to_conn
+        assert hub.k_internal_to_hub == internal_config._DEV_KEY == internal.k_internal_to_hub
+        assert hub.oauth_client_secret == internal_config._DEV_SECRET == internal.oauth_client_secret
+        assert hub.oauth_client_id == internal.oauth_client_id == "enterprise-agent-hub"
+        assert hub.oauth_redirect_uri == f"{hub_url}/oauth/callback" == internal.oauth_redirect_uri
 
         if self.seed_data:
             asyncio.run(seed(internal))
 
         self._start(internal_port, create_internal_app(internal))
-        self._start(core_port, create_core_app(core))
+        self._start(hub_port, create_hub_app(hub))
+        self._start(agent_port, create_agent_app(agent))
         self._start(conn_port, create_conn_app(conn))
 
-        self.services = Services(core_url=core_url, internal_url=internal_url,
-                                 conn_url=conn_url, core=core, internal=internal,
-                                 conn=conn, tmpdir=self.tmpdir)
+        self.services = Services(agent_url=agent_url, hub_url=hub_url, conn_url=conn_url,
+                                 internal_url=internal_url, agent=agent, hub=hub, conn=conn,
+                                 internal=internal, tmpdir=self.tmpdir)
         return self.services
 
     def _start(self, port: int, app) -> None:
@@ -118,3 +132,7 @@ class ThreeServices:
             t.join(timeout=10)
         self._servers.clear()
         self._threads.clear()
+
+
+# Backwards-compatible alias while tests migrate.
+ThreeServices = FourServices
