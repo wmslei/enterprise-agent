@@ -1,172 +1,188 @@
 import asyncio
 import json
+import logging
 
 from agent_core import db
-from agent_core.errors import AuthorizationLost
+from agent_core.events.store import EventStore
 from agent_core.llm.base import LLMError
 from agent_core.run.loop import STEP_LIMIT_TEXT, run_tools_loop
 from common import clock
 from common.ids import new_id
+from common.models import AgentMessageIn
+
+log = logging.getLogger("agent_core")
+
+FAIL_TEXT = {
+    "step_limit": STEP_LIMIT_TEXT,
+    "timeout": STEP_LIMIT_TEXT,
+    "authorization_lost": "授权已失效，请重新授权后再试",
+}
 
 
-class UserRuns:
+def _fail_text(error: str | None) -> str:
+    if not error:
+        return "处理失败，请稍后再试。"
+    return FAIL_TEXT.get(error) or "抱歉，处理时出现问题，请稍后重试。"
+
+
+class SessionRuns:
     def __init__(self):
-        self.queue: list[tuple[str, dict | None]] = []
+        self.queue: list[dict] = []  # [{"run_id", "text", "context"}], drained serially
         self.worker: asyncio.Task | None = None
         self.current: asyncio.Task | None = None
 
 
 class RunManager:
-    """At most one run per user; extra messages wait in a bounded in-memory queue and are merged."""
+    """At most one run per session; extra messages wait in a bounded queue.
 
-    def __init__(self, core):
-        self.core = core
-        self.users: dict[str, UserRuns] = {}
+    Phase A: queue lives in memory, run rows are created at POST time (run creation
+    authority stays in the agent). Phase B moves dequeue to claim-based run_queue rows.
+    """
 
-    def _u(self, uid: str) -> UserRuns:
-        return self.users.setdefault(uid, UserRuns())
+    def __init__(self, agent):
+        self.agent = agent
+        self.sessions: dict[str, SessionRuns] = {}
+        self.events = EventStore(agent.conn)
+
+    def _s(self, session_id: str) -> SessionRuns:
+        return self.sessions.setdefault(session_id, SessionRuns())
 
     # --- public -----------------------------------------------------------------
 
-    async def submit(self, uid: str, text: str, context: dict | None) -> None:
-        u = self._u(uid)
-        if len(u.queue) >= self.core.s.queue_max:
-            await self.core.reply(uid, "消息较多，请稍后再试", context)
-            return
-        u.queue.append((text, context))
-        if not u.worker or u.worker.done():
-            u.worker = asyncio.create_task(self._worker(uid))
+    async def submit(self, session_id: str, message: AgentMessageIn) -> tuple[int, dict]:
+        """Accept one message: allocate run_id, persist, queue, emit run.queued.
 
-    def cancel_user(self, uid: str) -> bool:
-        """Cancel the running run and clear the queue. Returns whether anything was active."""
-        u = self.users.get(uid)
-        if not u:
-            return False
-        active = bool(u.queue) or bool(u.current and not u.current.done())
-        u.queue.clear()
-        if u.current and not u.current.done():
-            u.current.cancel()
-        return active
-
-    def is_busy(self, uid: str) -> bool:
-        u = self.users.get(uid)
-        return bool(u and (u.queue or (u.worker and not u.worker.done())))
+        Returns (202, {run_id}) or (429, {error}) when the session queue is full.
+        Repeated idempotency_key replays the original run_id.
+        """
+        conn = self.agent.conn
+        row = await db.fetchone(conn, "SELECT run_id FROM runs WHERE idempotency_key=?",
+                                (message.idempotency_key,))
+        if row:
+            return 202, {"run_id": row["run_id"], "replayed": True}
+        cnt = await db.fetchone(conn, "SELECT COUNT(*) AS c FROM runs WHERE session_id=? AND status='queued'",
+                                (session_id,))
+        if cnt["c"] >= self.agent.s.queue_max:
+            return 429, {"error": {"code": "queue_full", "message": "会话排队已满，请稍后再试"}}
+        run_id = new_id("run")
+        async with db.tx(conn):
+            await db.run(
+                conn,
+                "INSERT INTO runs(run_id,session_id,status,input_text,context_json,idempotency_key) "
+                "VALUES(?,?,'queued',?,?,?)",
+                run_id, session_id, message.text,
+                json.dumps(message.context, ensure_ascii=False) if message.context else None,
+                message.idempotency_key)
+            await self.events.emit(run_id, session_id, "run.queued", {"position": cnt["c"] + 1})
+        s = self._s(session_id)
+        s.queue.append({"run_id": run_id, "text": message.text, "context": message.context})
+        if not s.worker or s.worker.done():
+            s.worker = asyncio.create_task(self._worker(session_id))
+        return 202, {"run_id": run_id}
 
     async def drain(self) -> None:
         """Wait until every run has finished (tests, shutdown)."""
         while True:
-            tasks = [u.worker for u in self.users.values() if u.worker and not u.worker.done()]
+            tasks = [s.worker for s in self.sessions.values() if s.worker and not s.worker.done()]
             if not tasks:
                 return
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def shutdown(self) -> None:
-        for u in self.users.values():
-            u.queue.clear()
-            for t in (u.current, u.worker):
+        for s in self.sessions.values():
+            s.queue.clear()
+            for t in (s.current, s.worker):
                 if t and not t.done():
                     t.cancel()
-        await asyncio.gather(*[t for u in self.users.values() for t in (u.current, u.worker) if t],
+        await asyncio.gather(*[t for s in self.sessions.values() for t in (s.current, s.worker) if t],
                              return_exceptions=True)
 
     async def interrupt_stale(self) -> None:
         """At startup, anything still `running` belonged to a dead process."""
-        rows = await db.fetchall(self.core.conn,
-                                 "SELECT run_id,agent_user_id,context_json FROM runs WHERE status='running'")
+        rows = await db.fetchall(self.agent.conn, "SELECT run_id,session_id FROM runs WHERE status='running'")
         for r in rows:
-            async with db.tx(self.core.conn):
-                await db.run(self.core.conn, "UPDATE runs SET status='interrupted', finished_at=? WHERE run_id=?",
+            async with db.tx(self.agent.conn):
+                await db.run(self.agent.conn, "UPDATE runs SET status='interrupted', finished_at=? WHERE run_id=?",
                              clock.now(), r["run_id"])
-                await self.core.audit.write(r["agent_user_id"], "core", "run.interrupted", r["run_id"])
-            ctx = json.loads(r["context_json"]) if r["context_json"] else None
-            if await self.core.identity.status(r["agent_user_id"]) == "active":
-                await self.core.reply(r["agent_user_id"], "处理被中断，请重试", ctx)
+                await self.events.emit(r["run_id"], r["session_id"], "run.interrupted", {})
+
+    async def recover_queued(self) -> None:
+        """Runs left `queued` by a previous process restart get their workers back."""
+        rows = await db.fetchall(self.agent.conn, "SELECT DISTINCT session_id FROM runs WHERE status='queued'")
+        for r in rows:
+            sid = r["session_id"]
+            qrows = await db.fetchall(
+                self.agent.conn,
+                "SELECT run_id,input_text,context_json FROM runs WHERE session_id=? AND status='queued' ORDER BY rowid",
+                (sid,))
+            s = self._s(sid)
+            s.queue = [{"run_id": q["run_id"], "text": q["input_text"],
+                        "context": json.loads(q["context_json"]) if q["context_json"] else None}
+                       for q in qrows]
+            if s.queue and (not s.worker or s.worker.done()):
+                s.worker = asyncio.create_task(self._worker(sid))
 
     # --- internals --------------------------------------------------------------
 
-    async def _worker(self, uid: str) -> None:
-        u = self._u(uid)
-        while u.queue:
-            items, u.queue = u.queue, []
-            text = "\n".join(t for t, _ in items)
-            context = items[-1][1]
-            u.current = asyncio.create_task(self._execute(uid, text, context))
+    async def _worker(self, session_id: str) -> None:
+        s = self._s(session_id)
+        while s.queue:
+            item = s.queue.pop(0)
+            run_id = item["run_id"]
+            async with db.tx(self.agent.conn):
+                claimed = await db.run(
+                    self.agent.conn, "UPDATE runs SET status='running', started_at=? WHERE run_id=? AND status='queued'",
+                    clock.now(), run_id)
+                if not claimed:
+                    continue
+                await self.events.emit(run_id, session_id, "run.started", {})
+            s.current = asyncio.create_task(self._execute(session_id, item))
             try:
-                await u.current
+                await s.current
             except asyncio.CancelledError:
                 if asyncio.current_task().cancelling():
                     raise
             except Exception:
-                pass
-            u.current = None
+                log.exception("run %s worker error", run_id)
+            s.current = None
 
-    async def _execute(self, uid: str, text: str, context: dict | None) -> None:
-        core = self.core
-        run_id = new_id("run")
-        async with db.tx(core.conn):
-            await db.run(
-                core.conn,
-                "INSERT INTO runs(run_id,agent_user_id,status,input_text,context_json,started_at) "
-                "VALUES(?,?,'running',?,?,?)",
-                run_id, uid, text, json.dumps(context) if context else None, clock.now())
-            await core.audit.write(uid, "core", "run.started", run_id)
-
-        placeholder: dict = {}
-
-        async def _placeholder():
-            await asyncio.sleep(core.s.placeholder_delay)
-            placeholder["msg_id"] = await core.outbox.send(uid, {"type": "text", "text": "正在处理…"}, context,
-                                                           mode="reply")
-
-        ph_task = asyncio.create_task(_placeholder())
+    async def _execute(self, session_id: str, item: dict) -> None:
+        agent = self.agent
+        run_id, text, context = item["run_id"], item["text"], item["context"]
         status, error, reply = "succeeded", None, None
         try:
-            async with asyncio.timeout(core.s.run_timeout):
-                reply = await run_tools_loop(core, uid, run_id, text, context)
+            async with asyncio.timeout(agent.s.run_timeout):
+                reply = await run_tools_loop(agent, session_id, run_id, text, context)
             if reply == STEP_LIMIT_TEXT:
                 status, error = "failed", "step_limit"
         except asyncio.CancelledError:
             status = "cancelled"
         except TimeoutError:
-            status, error, reply = "failed", "timeout", STEP_LIMIT_TEXT
-        except AuthorizationLost:
-            status, error = "failed", "authorization_lost"
-            await core.notify_reauth(uid)
+            status, error = "failed", "timeout"
         except LLMError as e:
-            status, error, reply = "failed", f"llm:{e}", "抱歉，处理时出现问题，请稍后重试。"
+            status, error = "failed", f"llm:{e}"
         except Exception as e:
-            status, error, reply = "failed", f"error:{type(e).__name__}", "抱歉，处理时出现问题，请稍后重试。"
-        finally:
-            ph_task.cancel()
+            status, error = "failed", f"error:{type(e).__name__}"
 
-        async with db.tx(core.conn):
-            await db.run(core.conn, "UPDATE runs SET status=?, finished_at=?, error=? WHERE run_id=?",
+        async with db.tx(agent.conn):
+            await db.run(agent.conn, "UPDATE runs SET status=?, finished_at=?, error=? WHERE run_id=?",
                          status, clock.now(), error, run_id)
-            await core.audit.write(uid, "core", f"run.{status}", run_id, {"error": error} if error else {})
+            if status == "succeeded" and reply is not None:
+                await self.events.emit(run_id, session_id, "message.completed",
+                                       {"message": {"type": "text", "text": reply}, "context": context})
+                await self.events.emit(run_id, session_id, "run.succeeded", {})
+            elif status == "failed":
+                await self.events.emit(run_id, session_id, "run.failed",
+                                       {"error": {"code": error, "message": _fail_text(error)},
+                                        "context": context})
+            elif status == "cancelled":
+                await self.events.emit(run_id, session_id, "run.cancelled", {})
 
-        if status == "cancelled":
-            if placeholder.get("msg_id"):
-                await core.outbox.update(uid, placeholder["msg_id"], {"type": "text", "text": "已停止"})
-            return
-        await core.session.append(uid, "user", text, run_id)
-        if reply is not None:
-            await core.session.append(uid, "assistant", reply, run_id)
-            card = await db.fetchone(core.conn, "SELECT COUNT(*) c FROM pending_actions WHERE origin=?",
-                                     (f"run:{run_id}",))
-            if status == "succeeded" and card and card["c"]:
-                # A confirm card issued during this run is the deliverable; a trailing
-                # text reply would only duplicate it, so retire the placeholder instead.
-                if placeholder.get("msg_id"):
-                    await core.outbox.update(uid, placeholder["msg_id"], {"type": "deleted"})
-            else:
-                message = {"type": "text", "text": reply}
-                if placeholder.get("msg_id"):
-                    await core.outbox.update(uid, placeholder["msg_id"], message)
-                else:
-                    await core.outbox.send(uid, message, context, mode="reply")
-        elif placeholder.get("msg_id"):
-            await core.outbox.update(uid, placeholder["msg_id"], {"type": "text", "text": "授权已失效，请重新授权后再试"})
-        try:
-            await core.session.maybe_compact(uid, core.llm)
-        except Exception:
-            pass
+        if status in ("succeeded", "failed"):
+            await agent.session.append(session_id, "user", text, run_id)
+            if reply is not None:
+                await agent.session.append(session_id, "assistant", reply, run_id)
+            try:
+                await agent.session.maybe_compact(session_id, agent.llm)
+            except Exception:
+                pass
