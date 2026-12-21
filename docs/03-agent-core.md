@@ -2,6 +2,11 @@
 
 > 对应架构文档 §3、§4、§6、§7。核心负责**理解与决策、工具调用、会话管理、身份与凭证、危险操作确认、审计**。
 > 对外接口以 [00-contracts.md](00-contracts.md) 为准；本文定义其内部实现。
+>
+> **v1 实现注**（2026-12）：本文是最初设计。v1 中身份/凭证 vault、
+> Pending Action、事件消费已迁至控制面（见 [08](08-control-plane-impl.md)），
+> agent_core 只保留 session、run 队列、tool loop 与事件发射
+> （见 [07](07-agent-impl.md)）。
 
 ## 1. 职责与边界
 

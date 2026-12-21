@@ -3,6 +3,13 @@
 > 本文定义三个模块（网关模块、Agent 核心、内部系统）之间的全部对接接口。
 > 总体设计见 [架构文档](architecture.md) §8；各模块内部实现见 `01`～`04` 文档。
 > 契约的代码形态是 `common/` 下的 pydantic 模型，本文是它们的规范来源。
+>
+> **v1 实现注**（2026-12）：事件消费方为控制面——三个 webhook 实际由
+> `control_plane`（:8003，`/webhooks/gateway`、`/webhooks/internal`、
+> `/webhooks/agent`）接收，本文 C1–C4 中的"核心"在 v1 拓扑中对应控制面
+> （密钥名相应为 `K_GATEWAY_TO_HUB` 等，见 [.env.example](../.env.example)）。
+> 信封与事件模型（`common/`）本身不变。详见
+> [05](05-target-architecture.md) §4 与 [08](08-control-plane-impl.md)。
 
 ## 1. 总览
 
