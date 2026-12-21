@@ -8,7 +8,7 @@ import pytest
 from agent_core import db
 from agent_core.config import Settings
 from agent_core.core import Agent
-from agent_core.llm.base import LLMError
+from agent_core.llm.base import LLMError, LLMResponse, LLMUsage, ToolCall
 from agent_core.llm.mock import MockLLM, call, text
 from common.models import AgentMessageIn
 
@@ -305,5 +305,58 @@ async def test_replay_returns_event_ids_and_pages(settings):
         row = await db.fetchone(a.conn, "SELECT event_id FROM event_outbox WHERE run_id=? AND seq=?",
                                  (run_id, seqs[0]))
         assert all_events[0]["event_id"] == row["event_id"]
+    finally:
+        await a.stop()
+
+
+async def test_terminal_event_carries_usage(settings):
+    llm = MockLLM(script=[LLMResponse(text="ok", usage=LLMUsage(input_tokens=12, output_tokens=5))])
+    a = await Agent.create(settings, llm=llm)
+    try:
+        _, body = await a.runs.submit("s1", msg("hi", "k_usage"))
+        await a.runs.drain()
+        evs = await events_of(a, body["run_id"])
+        usage = dict(evs)["run.succeeded"]["usage"]
+        assert usage == {"model": None, "input_tokens": 12, "output_tokens": 5,
+                         "llm_calls": 1, "tool_calls": 0}
+    finally:
+        await a.stop()
+
+
+async def test_usage_accumulates_across_tool_steps(settings):
+    llm = MockLLM(script=[
+        LLMResponse(tool_calls=[ToolCall(id="c1", name="get_current_time", arguments={})],
+                    usage=LLMUsage(input_tokens=10, output_tokens=2)),
+        LLMResponse(text="done", usage=LLMUsage(input_tokens=20, output_tokens=3)),
+    ])
+    a = await Agent.create(settings, llm=llm)
+    try:
+        _, body = await a.runs.submit("s1", msg("几点了", "k_usage2"))
+        await a.runs.drain()
+        evs = await events_of(a, body["run_id"])
+        usage = dict(evs)["run.succeeded"]["usage"]
+        assert usage["llm_calls"] == 2 and usage["tool_calls"] == 1
+        assert (usage["input_tokens"], usage["output_tokens"]) == (30, 5)
+    finally:
+        await a.stop()
+
+
+async def test_failed_run_still_reports_usage(settings):
+    def boom(messages, tools):
+        raise LLMError("provider down")
+
+    llm = MockLLM(script=[
+        LLMResponse(tool_calls=[ToolCall(id="c1", name="get_current_time", arguments={})],
+                    usage=LLMUsage(input_tokens=7, output_tokens=1)),
+        boom,
+    ])
+    a = await Agent.create(settings, llm=llm)
+    try:
+        _, body = await a.runs.submit("s1", msg("hi", "k_usage3"))
+        await a.runs.drain()
+        evs = await events_of(a, body["run_id"])
+        payload = dict(evs)["run.failed"]
+        assert payload["error"]["code"].startswith("llm:")
+        assert payload["usage"]["llm_calls"] == 1 and payload["usage"]["input_tokens"] == 7
     finally:
         await a.stop()

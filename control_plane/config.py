@@ -37,6 +37,7 @@ class Settings:
     vault_key: str = DEV_VAULT_KEY
     pending_ttl: int = 1800
     notice_interval: int = 600  # rate limit for "account unavailable" / reauth notices
+    daily_token_quota: int = 0  # per-user tokens per day; 0 = unlimited (docs/05 §12.4)
     executing_retry_after: int = 30
     bind_pending_ttl: int = 1800
     bind_session_ttl: int = 600
@@ -65,6 +66,7 @@ class Settings:
             "oauth_client_secret": "OAUTH_CLIENT_SECRET", "oauth_redirect_uri": "OAUTH_REDIRECT_URI",
             "oauth_scopes": "OAUTH_SCOPES", "vault_key": "VAULT_KEY",
             "reconcile_interval": "RECONCILE_INTERVAL",
+            "daily_token_quota": "DAILY_TOKEN_QUOTA",
         }
         types = {f.name: f.type for f in fields(cls)}
         kwargs = {}

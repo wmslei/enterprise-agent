@@ -32,6 +32,11 @@ async def on_message(hub, row, data: dict) -> None:
     if not text:
         return
 
+    if await hub.usage.exceeded(uid):  # quota fast path (docs/05 §5.4/§12.4): no run is started
+        if await hub.identity.should_notify(uid, "quota"):
+            await hub.reply(uid, "今日用量已达上限，请明天再试。", context)
+        return
+
     session_id = await hub.sessions.ensure(uid)
     message = AgentMessageIn(source="user", text=text, context=context, idempotency_key=row["event_id"])
     for attempt in range(3):

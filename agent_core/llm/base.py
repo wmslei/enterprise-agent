@@ -17,9 +17,17 @@ class ToolSpec:
 
 
 @dataclass
+class LLMUsage:
+    """Token usage reported by the model provider (docs/05 §12.4)."""
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+@dataclass
 class LLMResponse:
     text: str | None = None
     tool_calls: list[ToolCall] = field(default_factory=list)
+    usage: LLMUsage | None = None
 
 
 class LLMError(Exception):

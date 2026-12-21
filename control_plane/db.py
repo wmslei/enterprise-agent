@@ -59,6 +59,18 @@ CREATE TABLE IF NOT EXISTS audit_log(
   action TEXT NOT NULL, target TEXT, detail_json TEXT NOT NULL, prev_hash TEXT NOT NULL, hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS notices(agent_user_id TEXT NOT NULL, kind TEXT NOT NULL, last_at REAL NOT NULL,
   PRIMARY KEY(agent_user_id, kind));
+CREATE TABLE IF NOT EXISTS usage_records(
+  event_id TEXT PRIMARY KEY,
+  agent_user_id TEXT NOT NULL,
+  session_id TEXT NOT NULL DEFAULT '',
+  day TEXT NOT NULL,
+  model TEXT,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  llm_calls INTEGER NOT NULL DEFAULT 0,
+  tool_calls INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_usage_user_day ON usage_records(agent_user_id, day);
 """
 
 

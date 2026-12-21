@@ -22,6 +22,7 @@ from control_plane.outbox import Outbox
 from control_plane.pending import PendingService
 from control_plane.reconcile import Reconciler
 from control_plane.sessions import Sessions
+from control_plane.usage import UsageService
 
 log = logging.getLogger("control_plane")
 
@@ -45,6 +46,7 @@ class Hub:
         self.outbox = Outbox(self.conn, self.gateway_client, self.audit)
         self.pending = PendingService(self.conn, settings, self.audit)
         self.sessions = Sessions(self.conn, self)
+        self.usage = UsageService(self.conn, settings)
         self.mcp_resolver = Resolver(self)
         self.agent = AgentClient(settings, self.agent_http)
         self.inbox = Inbox(self.conn, self.audit, lambda row, data: self._dispatch(row, data))

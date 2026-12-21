@@ -13,6 +13,10 @@ log = logging.getLogger("control_plane")
 async def on_agent_event(hub, row, data: dict) -> None:
     uid = row["agent_user_id"]
     t = row["type"]
+    usage = data.get("usage")
+    if isinstance(usage, dict) and usage:
+        # terminal events carry per-run usage (docs/05 §12.4); ledger is event-keyed
+        await hub.usage.record(row["event_id"], uid, await hub.sessions.get(uid) or "", usage)
     if t == "message.completed":
         message = data.get("message") or {"type": "text", "text": ""}
         context = data.get("context")

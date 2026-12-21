@@ -111,6 +111,18 @@ async def test_tools_serialized_to_openai_shape():
     assert "tools" not in captured  # no tools -> field omitted entirely
 
 
+async def test_usage_parsed():
+    resp = _response(_choice(_msg(content="ok")))
+    resp.usage = SimpleNamespace(prompt_tokens=120, completion_tokens=30)
+    r = await _llm(response=resp).chat([], [])
+    assert r.usage is not None and (r.usage.input_tokens, r.usage.output_tokens) == (120, 30)
+
+
+async def test_usage_absent_is_none():
+    r = await _llm(response=_response(_choice(_msg(content="ok")))).chat([], [])
+    assert r.usage is None
+
+
 # --- provider wiring ---------------------------------------------------------------
 
 def test_make_llm_mock_default():

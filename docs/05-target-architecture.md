@@ -759,3 +759,10 @@ webhook）。MCP 工具调用是独立的**工具面**（§2），与前端契�
   确定性拒绝并提示，不起 run；
 - 可选演进：模型路由（简单会话走便宜模型）——v1 不做，单模型 +
   配额 + 台账即可。
+
+v1 落地：agent 在全部终态事件（run.succeeded/failed/cancelled/
+authorization_lost）payload 附 `usage`（model、input/output_tokens、
+llm_calls、tool_calls）；控制面 `usage_records` 台账按 event_id 记账
+（回放幂等），`daily_token_quota`（0=不限）在当日累计 ≥ 配额时走快速
+路径确定性拒绝（notices 限流提示），不起 run。成本价格换算与模型路由
+未实现。
