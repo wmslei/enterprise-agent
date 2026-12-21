@@ -13,7 +13,7 @@ DEV_K_HUB_TO_CONN = "dev-only-hub-to-conn-key"
 @dataclass
 class Settings:
     db_path: str = "data/connection.db"
-    hub_api_url: str = "http://localhost:8003"  # control plane webhook target
+    connection_webhook: str = "http://localhost:8003/webhooks/connection"  # full URL, posted as-is
     hub_public_url: str = "http://localhost:8003"  # browser-facing control plane URL, used in binding links
     k_conn_to_hub: str = DEV_K_CONN_TO_HUB  # outbound HMAC (connection -> control plane)
     k_hub_to_conn: str = DEV_K_HUB_TO_CONN   # inbound HMAC verify (control plane -> connection)
@@ -28,7 +28,7 @@ class Settings:
     background: bool = True  # start background loops (hub outbox worker)
 
     def __post_init__(self):
-        self.hub_api_url = self.hub_api_url.rstrip("/")
+        self.connection_webhook = self.connection_webhook.rstrip("/")
         self.hub_public_url = self.hub_public_url.rstrip("/")
 
     @classmethod
@@ -36,7 +36,7 @@ class Settings:
         from common.env import load_env
         load_env()
         env = {
-            "db_path": "DB_PATH", "hub_api_url": "HUB_API_URL",
+            "db_path": "DB_PATH", "connection_webhook": "CONNECTION_WEBHOOK",
             "hub_public_url": "HUB_PUBLIC_URL", "k_conn_to_hub": "K_CONN_TO_HUB",
             "k_hub_to_conn": "K_HUB_TO_CONN", "chat_allow_register": "CHAT_ALLOW_REGISTER",
             "chat_token_ttl": "CHAT_TOKEN_TTL", "bind_state_ttl": "BIND_STATE_TTL",

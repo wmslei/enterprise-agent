@@ -30,7 +30,7 @@
 
 `connection/core_client.py` 改名 `hub_client.py`（CoreOutbox → HubOutbox）：
 
-- 投递目标：`POST {HUB_API_URL}/webhooks/connection`，HMAC
+- 投递目标：`POST {CONNECTION_WEBHOOK}`，HMAC
   `K_CONN_TO_HUB`；
 - 事件与信封**不变**：`message.received` / `action.invoked` /
   `binding.removed`（common/models.py 现有模型直接复用，字段零改动）；
@@ -40,7 +40,7 @@
   复用 bind_throttle 风格的窗口表或内存限流），不静默丢消息。
 
 配置变更：`CORE_API_URL`/`K_CORE_TO_CONN`/`CORE_PUBLIC_URL` →
-`HUB_API_URL`/`K_CONN_TO_HUB`/`HUB_PUBLIC_URL`。
+`CONNECTION_WEBHOOK`/`K_CONN_TO_HUB`/`HUB_PUBLIC_URL`。
 
 ## 4. 变更二：绑定流对端切换
 
@@ -74,7 +74,7 @@ agent 回复/卡片 → 控制面 consumers → POST connection /messages（不�
 
 | 项 | 变更 |
 |---|---|
-| `hub_api_url` | 新增（原 core_api_url 改值 8003） |
+| `connection_webhook` | 新增（控制面 webhook 完整地址，原 core_api_url） |
 | `hub_public_url` | 新增（绑定链接用） |
 | `k_conn_to_hub` | 新增（出站 HMAC） |
 | `k_hub_to_conn` | 新增（验控制面调 confirm/unbind/messages 的方向密钥） |

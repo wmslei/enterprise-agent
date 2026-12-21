@@ -94,7 +94,7 @@ class HubOutbox:
         raw = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode()
         headers = {"Content-Type": "application/json",
                    **signing.make_headers(self.s.k_conn_to_hub, raw)}
-        url = f"{self.s.hub_api_url}/webhooks/connection"
+        url = self.s.connection_webhook
         try:
             r = await (await self._client()).post(url, content=raw, headers=headers)
         except httpx.HTTPError as e:

@@ -18,7 +18,7 @@ K_HUB = "dev-only-hub-to-conn-key"
 
 def make_client(tmp_path, **kw) -> TestClient:
     s = Settings(db_path=str(tmp_path / "ws.db"), background=False,
-                 hub_api_url="http://hub.test", hub_public_url="http://hub.test", **kw)
+                 connection_webhook="http://hub.test/webhooks/connection", hub_public_url="http://hub.test", **kw)
     return TestClient(create_app(s))
 
 

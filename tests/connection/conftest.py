@@ -19,7 +19,7 @@ def anyio_backend():
 @pytest.fixture
 def settings(tmp_path):
     return Settings(db_path=str(tmp_path / "conn.db"), background=False,
-                    hub_api_url="http://hub.test", hub_public_url="http://hub.test")
+                    connection_webhook="http://hub.test/webhooks/connection", hub_public_url="http://hub.test")
 
 
 @pytest.fixture

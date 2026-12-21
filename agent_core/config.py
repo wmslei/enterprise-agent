@@ -14,7 +14,7 @@ DEV_K_AGENT_MCP = "dev-only-agent-to-hub-mcp-key"
 @dataclass
 class Settings:
     db_path: str = "data/agent_core.db"
-    control_plane_webhook: str = "http://localhost:8003/webhooks/agent"
+    agent_webhook: str = "http://localhost:8003/webhooks/agent"  # full URL, posted as-is
     hub_mcp_url: str = "http://localhost:8003/mcp"  # Phase B
     k_to_agent: str = DEV_K_TO_AGENT          # inbound Bearer on the command plane
     k_agent_to_hub: str = DEV_K_AGENT_TO_HUB  # event webhook HMAC
@@ -30,7 +30,7 @@ class Settings:
     background: bool = True  # start background loops (event emitter)
 
     def __post_init__(self):
-        self.control_plane_webhook = self.control_plane_webhook.rstrip("/")
+        self.agent_webhook = self.agent_webhook.rstrip("/")
         self.hub_mcp_url = self.hub_mcp_url.rstrip("/")
 
     @classmethod
@@ -38,7 +38,7 @@ class Settings:
         from common.env import load_env
         load_env()
         env = {
-            "db_path": "DB_PATH", "control_plane_webhook": "CONTROL_PLANE_WEBHOOK",
+            "db_path": "DB_PATH", "agent_webhook": "AGENT_WEBHOOK",
             "hub_mcp_url": "HUB_MCP_URL", "k_to_agent": "K_TO_AGENT",
             "k_agent_to_hub": "K_AGENT_TO_HUB", "k_agent_mcp": "K_AGENT_MCP",
             "llm_provider": "LLM_PROVIDER", "llm_base_url": "LLM_BASE_URL",

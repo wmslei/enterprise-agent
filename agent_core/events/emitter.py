@@ -57,7 +57,7 @@ class Emitter:
         body = json.dumps(envelope, ensure_ascii=False, default=str).encode()
         headers = {"Content-Type": "application/json", **signing.make_headers(self.s.k_agent_to_hub, body)}
         try:
-            r = await self.http.post(self.s.control_plane_webhook, content=body, headers=headers)
+            r = await self.http.post(self.s.agent_webhook, content=body, headers=headers)
             status = r.status_code
         except httpx.HTTPError as e:
             return await self._retry(row, type(e).__name__)

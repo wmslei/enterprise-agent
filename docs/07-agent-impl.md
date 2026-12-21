@@ -150,7 +150,7 @@ run 内序号）。
 
 ### 4.2 emitter
 
-- 后台循环扫 `event_outbox`，`POST {CONTROL_PLANE_WEBHOOK}`，HMAC
+- 后台循环扫 `event_outbox`，`POST {AGENT_WEBHOOK}`，HMAC
   `K_AGENT_TO_HUB`（复用 `common/signing.py`）；
 - per-run 按 seq 升序推送；重试退避沿用现有 core_outbox 模式
   （BACKOFF 数组）；重试耗尽标 `dead` 并记日志——最终一致性由控制面
@@ -199,7 +199,7 @@ ToolContext，直接走 mcp/host。
 `session_max_chars`、`queue_max`（默认改 **3**）、`placeholder` 相关删除、
 `background`。
 
-新增：`control_plane_webhook`（默认 `http://localhost:8003/webhooks/agent`）、
+新增：`agent_webhook`（默认 `http://localhost:8003/webhooks/agent`）、
 `k_agent_to_hub`、`k_to_agent`（校验入站 Bearer）、`k_agent_mcp`、
 `hub_mcp_url`（默认 `http://localhost:8003/mcp`）。
 

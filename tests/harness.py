@@ -73,7 +73,7 @@ class FourServices:
 
         internal = internal_config.Settings(
             db_path=f"{self.tmpdir}/internal.db",
-            hub_webhook_url=hub_url,
+            internal_webhook=f"{hub_url}/webhooks/internal",
             oauth_redirect_uri=f"{hub_url}/oauth/callback",
         )
         hub = hub_config.Settings(
@@ -85,11 +85,11 @@ class FourServices:
         )
         agent = agent_config.Settings(
             db_path=f"{self.tmpdir}/agent_core.db",
-            control_plane_webhook=f"{hub_url}/webhooks/agent",
+            agent_webhook=f"{hub_url}/webhooks/agent",
         )
         conn = conn_config.Settings(
             db_path=f"{self.tmpdir}/connection.db",
-            hub_api_url=hub_url,
+            connection_webhook=f"{hub_url}/webhooks/connection",
             hub_public_url=hub_url,
         )
         # keep dev defaults consistent across services (per-direction keys, docs/06 §6)

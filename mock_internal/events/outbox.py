@@ -42,7 +42,7 @@ async def deliver_one(conn: aiosqlite.Connection, row: aiosqlite.Row, settings, 
     headers = {"Content-Type": "application/json", **signing.make_headers(settings.k_internal_to_hub, body)}
     status, error = None, None
     try:
-        resp = await client.post(f"{settings.hub_webhook_url}/webhooks/internal", content=body, headers=headers)
+        resp = await client.post(settings.internal_webhook, content=body, headers=headers)
         status = resp.status_code
     except httpx.HTTPError as e:
         error = f"{type(e).__name__}: {e}"

@@ -11,7 +11,7 @@ _DEV_SECRET = "dev-only-oauth-client-secret"
 @dataclass
 class Settings:
     db_path: str = "data/mock_internal.db"
-    hub_webhook_url: str = "http://localhost:8003"  # control plane webhook target
+    internal_webhook: str = "http://localhost:8003/webhooks/internal"  # full URL, posted as-is
     k_internal_to_hub: str = _DEV_KEY
     oauth_client_id: str = "enterprise-agent-hub"
     oauth_client_secret: str = _DEV_SECRET
@@ -25,7 +25,7 @@ class Settings:
         d = cls()
         s = cls(
             db_path=os.getenv("MOCK_DB_PATH", d.db_path),
-            hub_webhook_url=os.getenv("HUB_WEBHOOK_URL", d.hub_webhook_url).rstrip("/"),
+            internal_webhook=os.getenv("INTERNAL_WEBHOOK", d.internal_webhook).rstrip("/"),
             k_internal_to_hub=os.getenv("K_INTERNAL_TO_HUB", d.k_internal_to_hub),
             oauth_client_id=os.getenv("OAUTH_CLIENT_ID", d.oauth_client_id),
             oauth_client_secret=os.getenv("OAUTH_CLIENT_SECRET", d.oauth_client_secret),
