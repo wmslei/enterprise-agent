@@ -8,7 +8,7 @@ from common.models import TextMessage
 from connection import bindings, conversations, db
 from connection.adapters.base import ChannelInbound, ChannelTarget
 from connection.binding_flow import BindingFlow
-from connection.core_client import CoreOutbox
+from connection.hub_client import HubOutbox
 from connection.inbound import Inbound
 from connection.router import Router
 
@@ -21,7 +21,8 @@ class ConnectionHub:
         self.bindings = bindings
         self.conversations = conversations
         self.binding_flow = BindingFlow(settings, conn, self)
-        self.core_outbox = CoreOutbox(settings, conn)
+        self.hub_outbox = HubOutbox(settings, conn)
+        self.hub_outbox.hub = self  # dead-letter fallback needs adapter access
         self.inbound = Inbound(settings, conn, self)
         self.router = Router(settings, conn, self)
 
@@ -37,7 +38,7 @@ class ConnectionHub:
         await self.inbound.handle(ib)
 
     async def on_action(self, act) -> None:
-        """Button/card click: only forward bound identities to core (docs/02 §8)."""
+        """Button/card click: only forward bound identities to the control plane (docs/02 §8)."""
         binding = await bindings.get_active(self.conn, act.channel, act.channel_user_id)
         if binding is None:
             conv_ref = act.conversation_ref or ""
@@ -61,7 +62,7 @@ class ConnectionHub:
             conversation_id = await conversations.upsert(
                 self.conn, act.channel, act.channel_user_id, binding["agent_user_id"],
                 act.conversation_ref or f"{act.channel}:{act.channel_user_id}", scope, act.metadata)
-        await self.core_outbox.enqueue(binding["agent_user_id"], "action.invoked", {
+        await self.hub_outbox.enqueue(binding["agent_user_id"], "action.invoked", {
             "agent_user_id": binding["agent_user_id"],
             "action_token": act.action_token,
             "action_id": act.action_id,
@@ -90,7 +91,7 @@ class ConnectionHub:
                                                  conversation_ref=conversation_ref),
                                    TextMessage(type="text", text="已解除绑定，再次发送消息可重新绑定。"))
             remaining = await bindings.count_active(self.conn, binding["agent_user_id"])
-            await self.core_outbox.enqueue(binding["agent_user_id"], "binding.removed", {
+            await self.hub_outbox.enqueue(binding["agent_user_id"], "binding.removed", {
                 "agent_user_id": binding["agent_user_id"],
                 "channel": channel,
                 "reason": "user_request",
@@ -98,7 +99,7 @@ class ConnectionHub:
             })
             return
 
-        # Any other slash command: forward to core as a normal message.
+        # Any other slash command: forward to the control plane as a normal message.
         await self.on_inbound(ChannelInbound(
             channel=channel, channel_user_id=channel_user_id,
             channel_message_id=f"cmd:{command}:{clock.now()}",

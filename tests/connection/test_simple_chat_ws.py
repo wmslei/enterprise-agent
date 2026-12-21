@@ -13,18 +13,18 @@ from common import signing
 from connection.app import create_app
 from connection.config import Settings
 
-K_CORE = "dev-only-core-to-conn-key"
+K_HUB = "dev-only-hub-to-conn-key"
 
 
 def make_client(tmp_path, **kw) -> TestClient:
     s = Settings(db_path=str(tmp_path / "ws.db"), background=False,
-                 core_webhook_url="http://core.test", core_public_url="http://core.test", **kw)
+                 hub_api_url="http://hub.test", hub_public_url="http://hub.test", **kw)
     return TestClient(create_app(s))
 
 
 def signed_post(client, path: str, payload: dict):
     body = json.dumps(payload).encode()
-    headers = signing.make_headers(K_CORE, body)
+    headers = signing.make_headers(K_HUB, body)
     headers["Content-Type"] = "application/json"
     return client.post(path, content=body, headers=headers)
 
@@ -364,11 +364,11 @@ def test_card_rendering_and_update(tmp_path):
         assert card["message_ref"] == ref
         assert card["action_token"]  # client needs it to click (docs/00 §5)
 
-        # core updates the card to a result (docs/04 §2.4: buttons disappear).
+        # control plane updates the card to a result (docs/04 §2.4: buttons disappear).
         # initial send occupies last_seq=1, so the first update uses seq=2 (docs/00 §5.2).
         body = json.dumps({"seq": 2, "message": {"type": "action_result", "status": "success",
                                                  "text": "已同意"}}).encode()
-        headers = signing.make_headers(K_CORE, body)
+        headers = signing.make_headers(K_HUB, body)
         headers["Content-Type"] = "application/json"
         r = client.put(f"/messages/{ref}", content=body, headers=headers)
         assert r.status_code == 200 and r.json()["applied"] is True
@@ -406,7 +406,7 @@ def test_message_deleted_update_recalls_message(tmp_path):
         assert msg["text"] == "正在处理…"
 
         body = json.dumps({"seq": 2, "message": {"type": "deleted"}}).encode()
-        headers = signing.make_headers(K_CORE, body)
+        headers = signing.make_headers(K_HUB, body)
         headers["Content-Type"] = "application/json"
         r = client.put(f"/messages/{ref}", content=body, headers=headers)
         assert r.status_code == 200 and r.json()["applied"] is True

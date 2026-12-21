@@ -1,5 +1,5 @@
 """Mapping A: channel identity <-> agent_user_id. The connection module never
-stores internal uids; agent_user_id comes from the core via the binding flow."""
+stores internal uids; agent_user_id comes from the control plane via the binding flow."""
 
 import json
 

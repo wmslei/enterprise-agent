@@ -7,8 +7,8 @@ from connection.app import create_app
 from connection.config import Settings
 from connection.hub import ConnectionHub
 
-K_CORE = "dev-only-core-to-conn-key"
-K_CONN = "dev-only-conn-to-core-key"
+K_HUB = "dev-only-hub-to-conn-key"
+K_CONN = "dev-only-conn-to-hub-key"
 
 
 @pytest.fixture
@@ -19,7 +19,7 @@ def anyio_backend():
 @pytest.fixture
 def settings(tmp_path):
     return Settings(db_path=str(tmp_path / "conn.db"), background=False,
-                    core_webhook_url="http://core.test", core_public_url="http://core.test")
+                    hub_api_url="http://hub.test", hub_public_url="http://hub.test")
 
 
 @pytest.fixture

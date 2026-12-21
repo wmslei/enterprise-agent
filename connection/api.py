@@ -1,4 +1,4 @@
-"""C3 ops API called by agent_core: POST /messages, PUT /messages/{ref},
+"""C3 ops API called by the control plane: POST /messages, PUT /messages/{ref},
 POST /bindings/confirm, POST /bindings/unbind (contracts §5, docs/02 §11).
 
 Handlers read the hub from `request.app.state.hub`, which the lifespan sets."""
@@ -18,7 +18,7 @@ def create_api_router(settings) -> APIRouter:
         raw = await request.body()
         ts = request.headers.get("X-Timestamp", "")
         sig = request.headers.get("X-Signature", "")
-        if not signing.verify(settings.k_core_to_conn, ts, sig, raw):
+        if not signing.verify(settings.k_hub_to_conn, ts, sig, raw):
             raise ApiError(401, "invalid_signature", "signature check failed")
         return raw
 

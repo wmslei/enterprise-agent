@@ -1,5 +1,5 @@
 """Unbound flow: binding state generation, throttling, link reuse; plus the
-binding confirm / unbind operations called by the core (docs/02 §6, contracts §5.3-5.4)."""
+binding confirm / unbind operations called by the control plane (docs/02 §6, contracts §5.3-5.4)."""
 
 import hashlib
 import logging
@@ -57,7 +57,7 @@ class BindingFlow:
             return
 
         state = await self._state_for(channel, channel_user_id)
-        link = f"{self.s.core_public_url}/oauth/bind?state={state}"
+        link = f"{self.s.hub_public_url}/oauth/bind?state={state}"
         await db.run(
             self.conn, "UPDATE bind_throttle SET link_count=1 WHERE channel=? AND channel_user_id=?",
             (channel, channel_user_id))

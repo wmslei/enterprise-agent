@@ -21,8 +21,8 @@ async def test_unbound_inbound_sends_guide(hub, conn):
     await hub.on_inbound(_ib())
     assert len(fake.sent) == 1
     assert "绑定" in fake.texts()[0]
-    # nothing was enqueued for the core
-    rows = await db.fetchall(conn, "SELECT * FROM core_outbox")
+    # nothing was enqueued for the control plane
+    rows = await db.fetchall(conn, "SELECT * FROM hub_outbox")
     assert rows == []
 
 
@@ -32,7 +32,7 @@ async def test_bound_inbound_enqueues_message_received(hub, conn):
     await bindings.create(conn, "simple_chat", "alice", "au_1", "Alice")
 
     await hub.on_inbound(_ib())
-    rows = await db.fetchall(conn, "SELECT * FROM core_outbox")
+    rows = await db.fetchall(conn, "SELECT * FROM hub_outbox")
     assert len(rows) == 1
     import json
     data = json.loads(rows[0]["data_json"])
@@ -48,7 +48,7 @@ async def test_bound_inbound_enqueues_message_received(hub, conn):
     await hub.on_inbound(_ib(cmid="cm2"))
     conv2 = await conversations.get_by_ref(conn, "simple_chat", "alice", "chat:alice")
     assert conv2["conversation_id"] == conv["conversation_id"]
-    assert len(await db.fetchall(conn, "SELECT * FROM core_outbox")) == 2
+    assert len(await db.fetchall(conn, "SELECT * FROM hub_outbox")) == 2
 
 
 async def test_duplicate_channel_message_id_dropped(hub, conn):
@@ -57,7 +57,7 @@ async def test_duplicate_channel_message_id_dropped(hub, conn):
     await bindings.create(conn, "simple_chat", "alice", "au_1")
     await hub.on_inbound(_ib(cmid="cm_dup"))
     await hub.on_inbound(_ib(cmid="cm_dup"))
-    rows = await db.fetchall(conn, "SELECT * FROM core_outbox")
+    rows = await db.fetchall(conn, "SELECT * FROM hub_outbox")
     assert len(rows) == 1
 
 
@@ -68,7 +68,7 @@ async def test_rate_limit_drops_and_notices_once(hub, conn, settings):
     # burst=5: the first 5 pass, the 6th is dropped with a notice; further drops are silent
     for i in range(8):
         await hub.on_inbound(_ib(cmid=f"cm{i}"))
-    rows = await db.fetchall(conn, "SELECT * FROM core_outbox")
+    rows = await db.fetchall(conn, "SELECT * FROM hub_outbox")
     assert len(rows) == settings.rate_burst
     notices = [t for t in fake.texts() if "频繁" in t]
     assert len(notices) == 1

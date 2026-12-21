@@ -38,7 +38,7 @@ def create_app(settings: Settings | None = None, hub: ConnectionHub | None = Non
 
         worker = None
         if settings.background:
-            worker = asyncio.create_task(hub.core_outbox.run_forever())
+            worker = asyncio.create_task(hub.hub_outbox.run_forever())
         try:
             yield
         finally:
@@ -48,7 +48,7 @@ def create_app(settings: Settings | None = None, hub: ConnectionHub | None = Non
                     await worker
                 except asyncio.CancelledError:
                     pass
-            await hub.core_outbox.close()
+            await hub.hub_outbox.close()
             if owns_conn:
                 await hub.conn.close()
 

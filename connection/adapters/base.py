@@ -1,7 +1,7 @@
 """ChannelAdapter protocol and the value objects shared between adapters and the hub.
 
 Adapters only convert "channel protocol <-> unified messages". They never do
-identity mapping, channel selection, or talk to the core directly.
+identity mapping, channel selection, or talk to the control plane directly.
 """
 
 from dataclasses import dataclass, field

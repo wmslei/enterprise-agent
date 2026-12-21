@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS bind_throttle(
   link_count INTEGER NOT NULL DEFAULT 0, notice_sent INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(channel, channel_user_id));
 
--- Conversation routing table: conversation_id is handed to the core and returned on replies.
+-- Conversation routing table: conversation_id is handed to the control plane and returned on replies.
 CREATE TABLE IF NOT EXISTS conversations(
   conversation_id TEXT PRIMARY KEY, channel TEXT NOT NULL, channel_user_id TEXT NOT NULL,
   agent_user_id TEXT NOT NULL, conversation_ref TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'direct',
@@ -53,13 +53,13 @@ CREATE TABLE IF NOT EXISTS message_deliveries(
 CREATE TABLE IF NOT EXISTS outbound_log(
   msg_id TEXT PRIMARY KEY, response_json TEXT NOT NULL, created_at REAL NOT NULL);
 
--- Events queued for the core webhook; per agent_user strict FIFO (head-of-line blocking).
-CREATE TABLE IF NOT EXISTS core_outbox(
+-- Events queued for the control-plane webhook; per agent_user strict FIFO (head-of-line blocking).
+CREATE TABLE IF NOT EXISTS hub_outbox(
   seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE, agent_user_id TEXT NOT NULL,
   type TEXT NOT NULL, data_json TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','sent','dead')),
   attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at REAL NOT NULL, last_error TEXT, created_at REAL NOT NULL);
-CREATE INDEX IF NOT EXISTS idx_core_outbox_user ON core_outbox(agent_user_id, status, seq);
+CREATE INDEX IF NOT EXISTS idx_hub_outbox_user ON hub_outbox(agent_user_id, status, seq);
 
 -- simple_chat adapter tables (docs/02 §9.2). `delivered` tracks whether an outbound
 -- message was ever pushed to a live connection, so reconnecting without last_seen_id

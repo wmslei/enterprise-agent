@@ -74,7 +74,7 @@ class Inbound:
             self.conn, "SELECT message_id FROM inbound_dedupe WHERE channel=? AND channel_message_id=?",
             (ib.channel, ib.channel_message_id)))["message_id"]
 
-        await self.hub.core_outbox.enqueue(binding["agent_user_id"], "message.received", {
+        await self.hub.hub_outbox.enqueue(binding["agent_user_id"], "message.received", {
             "agent_user_id": binding["agent_user_id"],
             "message_id": message_id,
             "context": {

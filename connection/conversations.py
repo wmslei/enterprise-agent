@@ -1,5 +1,5 @@
 """Conversation routing table: maps a channel conversation to a channel-agnostic
-conversation_id that the core echoes back on replies."""
+conversation_id that the control plane echoes back on replies."""
 
 import json
 
