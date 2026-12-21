@@ -1,0 +1,224 @@
+# 07 · Agent 实现文档（v1）
+
+> 对应 [05-target-architecture.md](05-target-architecture.md) §3/§4.3/§5/§6/§7
+> 与 [06-implementation-plan.md](06-implementation-plan.md) Phase A/B/C 中
+> agent 侧的任务。包名沿用 `agent_core`（服务角色 = agent，端口 8000）。
+> 整理日期：2026-12-21。
+
+---
+
+## 1. 目标形态
+
+纯执行面：**session store + per-session run 队列 + run 循环 + MCP host +
+事件流**。无用户概念（接口/事件/日志中不出现 `agent_user`）、不持任何
+用户凭证、不直接联系 connection 与内部系统。
+
+### 包布局（保留 / 新增 / 删除）
+
+```
+agent_core/
+  app.py             # FastAPI 入口（现 main 拆出）
+  config.py          # 瘦身：见 §6
+  db.py              # schema 重写（§2），tx/锁机制保留
+  core.py            # Agent 容器：装配下列组件（重写）
+  session.py         # 改键：agent_user_id → session_id
+  run/
+    queue.py         # 重写：DB 持久化队列、认领式出队（§3）
+    loop.py          # 保留工具循环，工具改走 MCP host（§5）
+    wrap.py          # 保留：<<DATA>> 低信任包装
+    system_prompt.txt # 保留通用规则；业务规则移控制面 MCP 工具描述（05 §3.2）
+  llm/               # 保留：mock / openai_compat
+  tools/
+    registry.py      # 保留；ToolContext 改造（§5）
+    builtin.py       # 删除业务工具，仅留 GENERAL（§5.3）
+  mcp/
+    host.py          # 新增：MCP 客户端连接管理（§5）
+    config.py        # 新增：注册表（v1 硬编码，§5.1）
+  events/
+    store.py         # 新增：run_events 写入 + 回放查询（§4）
+    emitter.py       # 新增：webhook 推送（outbox + 重试 + 心跳）（§4）
+  errors.py          # 保留
+  # —— 删除 ——
+  # identity/  handlers/  clients/  inbox.py  outbox.py  pending.py  audit.py  webhooks.py
+```
+
+删除理由：identity/vault/OAuth → 控制面；handlers（审批工作流、dispatch）
+→ 控制面；clients（internal、connection）→ 控制面；inbox（connection
+webhook 入站）→ 控制面收消息后经命令面 API 进入；outbox（直发
+connection）→ 被事件流取代；pending/audit → 控制面。
+
+## 2. 数据库 schema（agent.db）
+
+```sql
+-- session 与消息（键从 agent_user_id 换成 session_id；agent 不解释其含义）
+CREATE TABLE sessions(
+  session_id TEXT PRIMARY KEY, summary TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL, updated_at REAL NOT NULL);
+CREATE TABLE session_messages(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+  role TEXT NOT NULL CHECK(role IN ('user','assistant','tool','event')),
+  content_json TEXT NOT NULL, run_id TEXT, compacted INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL);
+CREATE INDEX idx_sm_session ON session_messages(session_id, compacted, id);
+
+-- 入站消息队列（05 §4.3：DB 持久化、认领式出队、深度上限 3）
+CREATE TABLE run_queue(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL, run_id TEXT NOT NULL UNIQUE,
+  source TEXT NOT NULL CHECK(source IN ('user','workflow','system')),
+  text TEXT NOT NULL, context_json TEXT,
+  idempotency_key TEXT UNIQUE,
+  status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued','done','dropped')),
+  enqueued_at REAL NOT NULL, claimed_at REAL);
+CREATE INDEX idx_rq_session ON run_queue(session_id, status, id);
+
+-- run 状态（runs 表改键：agent_user_id → session_id；无 user 列）
+CREATE TABLE runs(
+  run_id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('queued','running','succeeded',
+    'failed','cancelled','interrupted')),
+  input_text TEXT, context_json TEXT, steps INTEGER NOT NULL DEFAULT 0,
+  error TEXT, started_at REAL, finished_at REAL);
+
+-- 事件持久化（05 §5.2：回放对账的数据基础；seq 按 run 内单调）
+CREATE TABLE run_events(
+  run_id TEXT NOT NULL, seq INTEGER NOT NULL,
+  type TEXT NOT NULL, payload_json TEXT NOT NULL, ts REAL NOT NULL,
+  PRIMARY KEY(run_id, seq));
+-- webhook 投递队列（emitter 消费；per-run 按 seq 有序）
+CREATE TABLE event_outbox(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_id TEXT NOT NULL UNIQUE, run_id TEXT NOT NULL, seq INTEGER NOT NULL,
+  type TEXT NOT NULL, payload_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','sent','dead')),
+  attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at REAL NOT NULL,
+  last_error TEXT, created_at REAL NOT NULL);
+CREATE INDEX idx_eo_status ON event_outbox(status, id);
+```
+
+不再有：agent_users、identity_map_b、vault_tokens、bind_sessions、inbox、
+pending_actions、message_records、outbox、audit_log、notices（全部归控制面）。
+
+## 3. 命令面 API 与 run 队列
+
+### 3.1 端点（鉴权：Bearer `K_TO_AGENT`，控制面持有）
+
+| 端点 | 语义 |
+|---|---|
+| `POST /sessions/{session_id}/messages` | 递一条消息；body `{source, text, context, idempotency_key}`；**run 创建权在 agent**：受理即分配 run_id 并入队，返回 `202 {run_id}`；队满 `429 queue_full`；`idempotency_key` 重复 → 返回原 run_id（幂等） |
+| `GET /sessions/{session_id}` | session 概要（消息数、最近 run） |
+| `DELETE /sessions/{session_id}` | 删除全部历史；有 queued/running run 时 `409` |
+| `GET /runs/{run_id}` | run 状态 |
+| `GET /runs/{run_id}/events?after_seq=N` | 事件回放（对账主路径，05 §5.5） |
+| `GET /healthz` | 健康检查 |
+
+### 3.2 队列实现（run/queue.py 重写）
+
+替代现有内存队列（`RunManager` 的 per-user list + merge 语义作废）：
+
+- **入队**：`POST messages` 在一个事务里 `INSERT run_queue` + 分配 run_id +
+  写 `run_events(run.queued, {position})` + 写 `event_outbox`；
+  position = 该 session `status='queued'` 的行数（含本条）；
+- **深度上限**：入队前计数，`>= 3` → 429，不落库；
+- **出队（认领式）**：每 session 一个 worker；`UPDATE run_queue SET
+  status='done', claimed_at=? WHERE id=(SELECT id FROM run_queue WHERE
+  session_id=? AND status='queued' ORDER BY id LIMIT 1) AND status='queued'`
+  ——受影响行数为 0 表示被别的 worker 抢走；
+- **单 run 不变量**：worker 循环串行执行，前一个 run 终态后才出队下一条；
+  进程重启时 `interrupt_stale`（保留现有逻辑，改按 session 处理）；
+- **409 仅竞态兜底**：正常路径入队永不冲突，DELETE 与入队竞态时 DELETE 返回 409。
+
+## 4. 事件面（events/）
+
+### 4.1 事件类型（v1 最小集，05 §5.2 定稿）
+
+信封：`{event_id, run_id, session_id, seq, type, payload, ts}`（seq 为
+run 内序号）。
+
+| type | 时机 | payload 要点 |
+|---|---|---|
+| `run.queued` | 入队 | `{position}` |
+| `run.started` | 出队开始执行 | `{}` |
+| `run.heartbeat` | 执行中空闲 ≥25s | `{}`（05 §5.2：≥30s 间隔） |
+| `message.completed` | run 产出回复 | `{message}`（复用 common.models.Message union） |
+| `run.succeeded` / `run.failed` / `run.cancelled` | 终态 | `{error?}` |
+| `run.authorization_lost` | 授权失效 | `{stage: "tools_list" \| "tool_call"}`；**可能无前置 run.started**（MCP 连接阶段即发现，05 §5.4） |
+| `run.interrupted` | 重启清扫 | `{}` |
+
+写入规则：状态变更与 `run_events`/`event_outbox` 写入在**同一事务**，
+杜绝"run 终态了事件却没落库"。
+
+### 4.2 emitter
+
+- 后台循环扫 `event_outbox`，`POST {CONTROL_PLANE_WEBHOOK}`，HMAC
+  `K_AGENT_TO_HUB`（复用 `common/signing.py`）；
+- per-run 按 seq 升序推送；重试退避沿用现有 core_outbox 模式
+  （BACKOFF 数组）；重试耗尽标 `dead` 并记日志——最终一致性由控制面
+  回放对账兜底（`GET /runs/{id}/events?after_seq=N`）；
+- 心跳：run 执行期间由 run loop 在 LLM 调用/长工具调用间隙触发。
+
+## 5. 工具面：MCP host
+
+### 5.1 注册表（mcp/config.py，v1 硬编码）
+
+```python
+MCP_SERVERS = [
+  {"name": "hub", "url": "http://localhost:8003/mcp", "auth": "session"},
+]
+```
+
+`auth: session` 的连接固定携带三件套：
+`Authorization: Bearer ${K_AGENT_MCP}` + `X-Session-Id` + `X-Run-Id`
+（05 §7.1；agent 的全部职责就是"带上并透传"，不解析不存储）。
+
+### 5.2 运行时流程（run 开始时）
+
+1. 对每个注册的 server 建 MCP 连接（streamable HTTP），带三件套；
+2. `tools/list` → 工具名加前缀 `hub__`（05 §6.3 双下划线）；结果按解析
+   用户过滤（过滤发生在控制面侧，agent 只管透传）；
+3. 若此阶段收到 `{"error": "authorization_lost"}` → run 以
+   `run.authorization_lost` 失败，**不发 run.started**，错误不进模型；
+4. 工具循环中 `tools/call` 结果统一 `<<DATA>>` 包装（复用 wrap.py）；
+   同样的 authorization_lost 结构化错误 → run 失败 + 事件，不喂模型。
+
+### 5.3 builtin GENERAL（tools/builtin.py）
+
+现有 9 个工具全部是业务工具（search_docs/get_doc/审批五件套等），
+**全部迁控制面 MCP**。builtin 仅保留一个通用工具：
+
+- `get_current_time`（无参，返回服务器时间）——满足"内置工具只剩通用
+  能力"的验收标准；不强制，删空也可运行。
+
+ToolContext（tools/registry.py）改造：删除 `internal`、`core`、
+`agent_user_id` 字段，仅保留 `run_id`、`context`；MCP 工具不经
+ToolContext，直接走 mcp/host。
+
+## 6. 配置（config.py 瘦身）
+
+保留：`db_path`、`llm_*`、`run_max_steps`、`run_timeout`、
+`session_max_chars`、`queue_max`（默认改 **3**）、`placeholder` 相关删除、
+`background`。
+
+新增：`control_plane_webhook`（默认 `http://localhost:8003/webhooks/agent`）、
+`k_agent_to_hub`、`k_to_agent`（校验入站 Bearer）、`k_agent_mcp`、
+`hub_mcp_url`（默认 `http://localhost:8003/mcp`）。
+
+删除：conn/internal 相关全部、oauth/vault、pending/notice、
+`approval_ai_summary`。开发默认密钥沿用 dev-only 前缀风格。
+
+## 7. system_prompt（run/system_prompt.txt）
+
+保留通用 9 条中与技术行为相关的部分；**删除业务规则**（审批前复述确认、
+不要编造字段等）——这些随工具描述迁到控制面 MCP 的 tool description
+（现有 builtin.py 中各工具的 description 原文迁移）。用户/时间 meta
+注入保留，但"当前用户"改为不注入（agent 无用户概念；展示名由控制面
+渲染时使用）。
+
+## 8. 测试要点（tests/agent_core 改造）
+
+- 队列：并发入队、深度 3、429、认领竞争、重启 interrupt_stale（按 session）；
+- 事件：终态与事件同事务；回放 `after_seq` 分页正确；seq 按 run 单调；
+- 命令面：幂等键重放返回原 run_id；DELETE 409 竞态；
+- MCP host：三件套 header 正确；authorization_lost 两时点（tools_list /
+  tool_call）；`<<DATA>>` 包装回归；
+- 用 fake MCP server（tests 内 stub）替代原 internal mock。

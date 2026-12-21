@@ -110,12 +110,13 @@ control_plane/
 
 ## 4. 文档产出节奏
 
-| 时机 | 文档 | 内容 |
+| 文档 | 内容 | 状态 |
 |---|---|---|
-| 现在 | 本文（06） | v1 切片 + 阶段任务 + 验收 |
-| Phase A 开工前 | 07-control-plane-impl.md | 控制面内部设计：表结构（映射/vault/pending_actions）、API、事件消费流程 |
-| Phase B 开工前 | 08-agent-impl.md | agent 内部设计：session store schema、队列实现（认领式出队）、MCP host、事件 emitter |
-| 随做随写 | connection / 契约变更 | 直接更新 02/00 对应章节，不另开文档 |
+| 本文（06） | v1 切片 + 阶段任务 + 验收 | ✅ |
+| [07-agent-impl.md](07-agent-impl.md) | agent 内部设计：schema、DB 队列、事件 emitter、MCP host | ✅（按 v1 切片一次出齐） |
+| [08-control-plane-impl.md](08-control-plane-impl.md) | 控制面内部设计：搬表、入站路由、事件消费、MCP server、HITL | ✅ |
+| [09-connection-impl.md](09-connection-impl.md) | connection 改造：hub_outbox、绑定流对端切换、兜底 | ✅ |
+| 契约变更 | connection/契约的小改动直接更新 02/00 对应章节，不另开文档 | 随做随写 |
 
 ## 5. 测试与灰度策略
 
