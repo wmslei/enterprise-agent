@@ -57,9 +57,12 @@ class Services:
 class FourServices:
     """Context manager: spin up the four services, yield Services, tear down."""
 
-    def __init__(self, tmpdir: str, *, seed_data: bool = True):
+    def __init__(self, tmpdir: str, *, seed_data: bool = True,
+                 agent_overrides: dict | None = None, hub_overrides: dict | None = None):
         self.tmpdir = tmpdir
         self.seed_data = seed_data
+        self.agent_overrides = agent_overrides or {}
+        self.hub_overrides = hub_overrides or {}
         self._servers: list[uvicorn.Server] = []
         self._threads: list[threading.Thread] = []
         self.services: Services | None = None
@@ -76,18 +79,20 @@ class FourServices:
             internal_webhook=f"{hub_url}/webhooks/internal",
             oauth_redirect_uri=f"{hub_url}/oauth/callback",
         )
-        hub = hub_config.Settings(
-            db_path=f"{self.tmpdir}/control_plane.db",
-            agent_api_url=agent_url,
-            conn_api_url=conn_url,
-            internal_api_url=internal_url,
-            hub_public_url=hub_url,
-        )
-        agent = agent_config.Settings(
-            db_path=f"{self.tmpdir}/agent_core.db",
-            agent_webhook=f"{hub_url}/webhooks/agent",
-            hub_mcp_url=f"{hub_url}/mcp",
-        )
+        hub = hub_config.Settings(**{
+            "db_path": f"{self.tmpdir}/control_plane.db",
+            "agent_api_url": agent_url,
+            "conn_api_url": conn_url,
+            "internal_api_url": internal_url,
+            "hub_public_url": hub_url,
+            **self.hub_overrides,
+        })
+        agent = agent_config.Settings(**{
+            "db_path": f"{self.tmpdir}/agent_core.db",
+            "agent_webhook": f"{hub_url}/webhooks/agent",
+            "hub_mcp_url": f"{hub_url}/mcp",
+            **self.agent_overrides,
+        })
         conn = conn_config.Settings(
             db_path=f"{self.tmpdir}/connection.db",
             connection_webhook=f"{hub_url}/webhooks/connection",

@@ -1,7 +1,8 @@
 """Agent event consumption: render events into user-facing messages (docs/08 §4.3).
 
 Idempotent via inbox (source="agent", event_id dedupe). v1 renders only
-message.completed / run.failed; the rest are bookkeeping for reconciliation (Phase C).
+message.completed / run.failed / run.authorization_lost; the rest are
+bookkeeping (run.heartbeat feeds the reconciliation patrol, docs/05 §5.5).
 """
 
 import logging
@@ -17,10 +18,15 @@ async def on_agent_event(hub, row, data: dict) -> None:
         context = data.get("context")
         if message.get("text") or message.get("type") != "text":
             await hub.outbox.send(uid, message, context, mode="reply" if context else "push")
+    elif t == "run.authorization_lost":
+        # dedicated event (docs/07 §4.1): the user must re-authorize; notify_reauth
+        # is throttled, so replays and duplicate deliveries are safe.
+        await hub.notify_reauth(uid)
     elif t == "run.failed":
         error = data.get("error") or {}
         context = data.get("context")
         if error.get("code") == "authorization_lost":
+            # defensive: older emitters may still send run.failed for auth loss
             await hub.notify_reauth(uid)
         else:
             text = error.get("message") or "处理失败，请稍后再试。"

@@ -40,6 +40,7 @@ class Settings:
     executing_retry_after: int = 30
     bind_pending_ttl: int = 1800
     bind_session_ttl: int = 600
+    reconcile_interval: float = 30.0  # webhook-loss patrol cadence (docs/05 §5.5); 0 disables
     background: bool = True  # start background loops (outbox, inbox consumers, maintenance)
 
     def __post_init__(self):
@@ -63,6 +64,7 @@ class Settings:
             "k_hub_to_conn": "K_HUB_TO_CONN", "oauth_client_id": "OAUTH_CLIENT_ID",
             "oauth_client_secret": "OAUTH_CLIENT_SECRET", "oauth_redirect_uri": "OAUTH_REDIRECT_URI",
             "oauth_scopes": "OAUTH_SCOPES", "vault_key": "VAULT_KEY",
+            "reconcile_interval": "RECONCILE_INTERVAL",
         }
         types = {f.name: f.type for f in fields(cls)}
         kwargs = {}

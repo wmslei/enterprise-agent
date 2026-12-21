@@ -43,11 +43,15 @@ async def open_mcp(agent, session_id: str, run_id: str) -> tuple[MCPConnection |
 
 
 async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
-                         context: dict | None) -> str:
+                         context: dict | None, on_start=None) -> str:
     nonce = new_nonce()
     messages = await build_messages(agent, session_id, nonce, user_text)
     registry = agent.tools
     mcp, mcp_specs, remote_names = await open_mcp(agent, session_id, run_id)
+    # run.started is emitted only after the tool plane answered (docs/07 §5.2):
+    # auth lost during tools_list fails the run with no preceding run.started.
+    if on_start is not None:
+        await on_start()
     specs = registry.specs() + mcp_specs
     ctx = ToolContext(run_id=run_id, context=context)
 

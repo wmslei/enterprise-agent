@@ -27,6 +27,10 @@ class MCPError(Exception):
 class MCPAuthorizationLost(Exception):
     """The resolved user lost authorization; the run must fail without model feedback."""
 
+    def __init__(self, stage: str = "tool_call"):
+        super().__init__(f"authorization lost during {stage}")
+        self.stage = stage  # "tools_list" (open/initialize) or "tool_call" (docs/07 §4.1)
+
 
 class MCPConnection:
     def __init__(self, http: httpx.AsyncClient, url: str, token: str, session_id: str, run_id: str):
@@ -39,6 +43,7 @@ class MCPConnection:
             "Content-Type": "application/json",
         }
         self._id = 0
+        self._stage = "tools_list"  # until the first tools/call switches it to "tool_call"
 
     async def _rpc(self, method: str, params: dict | None = None, *, notify: bool = False) -> dict:
         payload: dict = {"jsonrpc": "2.0", "method": method}
@@ -64,7 +69,7 @@ class MCPConnection:
         err = body.get("error")
         if err:
             if err.get("code") == AUTH_LOST_CODE:
-                raise MCPAuthorizationLost()
+                raise MCPAuthorizationLost(self._stage)
             raise MCPError(f"mcp error {err.get('code')}: {err.get('message')}")
         return body.get("result") or {}
 
@@ -83,6 +88,7 @@ class MCPConnection:
         return out
 
     async def call(self, remote_name: str, arguments: dict, context: dict | None) -> dict:
+        self._stage = "tool_call"
         params: dict = {"name": remote_name, "arguments": arguments}
         if context:
             params["_meta"] = {"context": context}  # routing metadata; the server never shows it to the model

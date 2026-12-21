@@ -244,3 +244,66 @@ async def test_compaction_summarizes_old_history(settings):
         assert not any(m["content"] == "你好" for m in hist)
     finally:
         await a.stop()
+
+
+async def test_heartbeat_emitted_during_long_run(settings):
+    settings.heartbeat_interval = 0.05
+
+    async def slow(messages, tools):
+        await asyncio.sleep(0.3)  # long enough for several heartbeats to fire
+        return text("done")
+
+    a = await Agent.create(settings, llm=MockLLM(script=[slow]))
+    try:
+        _, body = await a.runs.submit("s1", msg("慢活", "k1"))
+        await a.runs.drain()
+        evs = [t for t, _ in await events_of(a, body["run_id"])]
+        assert "run.heartbeat" in evs
+        # heartbeats only appear between run.started and the terminal events
+        i_start, i_done = evs.index("run.started"), evs.index("message.completed")
+        hb = [i for i, t in enumerate(evs) if t == "run.heartbeat"]
+        assert hb and all(i_start < i < i_done for i in hb)
+        assert evs[-1] == "run.succeeded"
+    finally:
+        await a.stop()
+
+
+async def test_no_heartbeat_when_interval_zero(settings):
+    settings.heartbeat_interval = 0  # heartbeat disabled
+
+    async def slow(messages, tools):
+        await asyncio.sleep(0.2)
+        return text("done")
+
+    a = await Agent.create(settings, llm=MockLLM(script=[slow]))
+    try:
+        _, body = await a.runs.submit("s1", msg("慢活", "k1"))
+        await a.runs.drain()
+        evs = [t for t, _ in await events_of(a, body["run_id"])]
+        assert "run.heartbeat" not in evs
+        assert evs == ["run.queued", "run.started", "message.completed", "run.succeeded"]
+    finally:
+        await a.stop()
+
+
+async def test_replay_returns_event_ids_and_pages(settings):
+    a = await Agent.create(settings, llm=MockLLM(script=[text("r")]))
+    try:
+        _, body = await a.runs.submit("s1", msg("hi", "k1"))
+        await a.runs.drain()
+        run_id = body["run_id"]
+        all_events = await a.runs.events.replay(run_id, 0)
+        assert all_events
+        # event_id is present (inbox dedupe key) and unique per event
+        assert all(e["event_id"] for e in all_events)
+        seqs = [e["seq"] for e in all_events]
+        assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs)
+        # after_seq pagination skips already-delivered events
+        rest = await a.runs.events.replay(run_id, seqs[0])
+        assert [e["seq"] for e in rest] == seqs[1:]
+        # replayed event_id matches the outbox row for the same (run, seq)
+        row = await db.fetchone(a.conn, "SELECT event_id FROM event_outbox WHERE run_id=? AND seq=?",
+                                 (run_id, seqs[0]))
+        assert all_events[0]["event_id"] == row["event_id"]
+    finally:
+        await a.stop()

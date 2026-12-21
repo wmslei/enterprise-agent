@@ -20,6 +20,7 @@ from control_plane.lifecycle import on_binding_removed, on_disabled, on_enabled
 from control_plane.mcp_server.resolve import Resolver
 from control_plane.outbox import Outbox
 from control_plane.pending import PendingService
+from control_plane.reconcile import Reconciler
 from control_plane.sessions import Sessions
 
 log = logging.getLogger("control_plane")
@@ -47,6 +48,7 @@ class Hub:
         self.mcp_resolver = Resolver(self)
         self.agent = AgentClient(settings, self.agent_http)
         self.inbox = Inbox(self.conn, self.audit, lambda row, data: self._dispatch(row, data))
+        self.reconciler = Reconciler(self)
         self._bg: list[asyncio.Task] = []
 
     @classmethod
@@ -113,8 +115,10 @@ class Hub:
         if self.s.background:
             self._bg = [asyncio.create_task(self.outbox.run_forever()),
                         asyncio.create_task(self._maintenance_loop())]
+            await self.reconciler.start()
 
     async def stop(self) -> None:
+        await self.reconciler.stop()
         for t in self._bg:
             t.cancel()
         await asyncio.gather(*self._bg, return_exceptions=True)

@@ -30,9 +30,13 @@ class EventStore:
         return seq
 
     async def replay(self, run_id: str, after_seq: int = 0) -> list[dict]:
+        # event_id comes from event_outbox (run_events has no id column); both are
+        # written 1:1 in the same tx by emit(), so the join is total for our rows.
         rows = await db.fetchall(
             self.conn,
-            "SELECT run_id,seq,type,payload_json,ts FROM run_events WHERE run_id=? AND seq>? ORDER BY seq",
+            "SELECT o.event_id, e.seq, e.type, e.payload_json, e.ts FROM run_events e "
+            "JOIN event_outbox o ON o.run_id = e.run_id AND o.seq = e.seq "
+            "WHERE e.run_id=? AND e.seq>? ORDER BY e.seq",
             (run_id, after_seq))
-        return [{"run_id": r["run_id"], "seq": r["seq"], "type": r["type"],
+        return [{"event_id": r["event_id"], "run_id": run_id, "seq": r["seq"], "type": r["type"],
                  "payload": json.loads(r["payload_json"]), "ts": r["ts"]} for r in rows]

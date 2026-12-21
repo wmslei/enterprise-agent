@@ -25,6 +25,7 @@ class Settings:
     llm_model: str = ""
     run_max_steps: int = 8
     run_timeout: float = 120.0
+    heartbeat_interval: float = 25.0  # run.heartbeat cadence during a run (docs/07 §4.1: idle >=25s)
     queue_max: int = 3
     session_max_chars: int = 30000
     background: bool = True  # start background loops (event emitter)
@@ -45,6 +46,7 @@ class Settings:
             "llm_api_key": "LLM_API_KEY", "llm_model": "LLM_MODEL",
             "run_max_steps": "RUN_MAX_STEPS", "run_timeout": "RUN_TIMEOUT",
             "queue_max": "QUEUE_MAX", "session_max_chars": "SESSION_MAX_CHARS",
+            "heartbeat_interval": "HEARTBEAT_INTERVAL",
         }
         types = {f.name: f.type for f in fields(cls)}
         kwargs = {}

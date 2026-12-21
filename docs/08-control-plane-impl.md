@@ -113,14 +113,19 @@ CREATE TABLE reconcile_cursors(
 |---|---|
 | `run.queued` | 忽略（v1 不提示排队位置） |
 | `run.started` | 更新占位（可选：outbox 发"正在处理…"） |
-| `run.heartbeat` | 仅记录活跃时间（对账巡检用） |
+| `run.heartbeat` | 忽略（仅活性/观测用；对账不依赖它，见下） |
 | `message.completed` | outbox 发渠道消息（带原 context 回复） |
-| `run.failed` | 按 error 渲染兜底文案；`authorization_lost` → reauth 卡（限流） |
+| `run.authorization_lost` | → reauth 卡（`notify_reauth` 限流）；授权丢失专用事件（07 §4.1） |
+| `run.failed` | 按 error 渲染兜底文案（`authorization_lost` 已走专用事件，此为旧发射器兜底） |
 | `run.succeeded` / `run.cancelled` / `run.interrupted` | 收尾占位/忽略 |
 
-**对账**（05 §5.5）：消费失败或长时间无心跳 → 主动
-`GET /runs/{run_id}/events?after_seq=游标` 拉补齐；游标存
-`reconcile_cursors`。
+**对账**（05 §5.5）：`reconcile.py` 每 `RECONCILE_INTERVAL` 巡检一次——扫描
+`user_sessions`，对每个 session 查最近一个 run（`GET /sessions/{id}`），处于终态的
+run 主动 `GET /runs/{id}/events?after_seq=游标` 拉补齐，并走**正常 inbox 路径**路由
+（inbox 按 `(source,event_id)` 幂等去重，webhook/回放重叠不会双发）；游标存
+`reconcile_cursors`，部分回放从断点续传。心跳仅作活性/观测，**不作为对账依据**——
+扫描式巡检可覆盖控制面重启导致的整段丢失。限制（v1）：每 session 只巡检**最近一个**
+run，更早 run 丢失的事件不在对账范围内。
 
 ## 5. MCP server（工具面）
 

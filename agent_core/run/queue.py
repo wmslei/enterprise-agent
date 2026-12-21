@@ -135,9 +135,11 @@ class RunManager:
                 claimed = await db.run(
                     self.agent.conn, "UPDATE runs SET status='running', started_at=? WHERE run_id=? AND status='queued'",
                     clock.now(), run_id)
-                if not claimed:
-                    continue
-                await self.events.emit(run_id, session_id, "run.started", {})
+                # run.started is emitted later, from _execute's on_start, only after
+                # the tool plane handshake succeeds (docs/07 §5.2: auth lost at
+                # tools_list => run.authorization_lost with no run.started).
+            if not claimed:
+                continue
             s.current = asyncio.create_task(self._execute(session_id, item))
             try:
                 await s.current
@@ -148,22 +150,46 @@ class RunManager:
                 log.exception("run %s worker error", run_id)
             s.current = None
 
+    async def _heartbeat(self, run_id: str, session_id: str) -> None:
+        """Liveness beacon while the run executes (docs/07 §4.1/§4.2)."""
+        interval = self.agent.s.heartbeat_interval
+        while interval > 0:
+            await asyncio.sleep(interval)
+            # status check + emit share one tx so a terminal event can never be
+            # followed by a late heartbeat for the same run.
+            async with db.tx(self.agent.conn):
+                row = await db.fetchone(self.agent.conn,
+                                        "SELECT status FROM runs WHERE run_id=?", (run_id,))
+                if not row or row["status"] != "running":
+                    return
+                await self.events.emit(run_id, session_id, "run.heartbeat", {})
+
     async def _execute(self, session_id: str, item: dict) -> None:
         agent = self.agent
         run_id, text, context = item["run_id"], item["text"], item["context"]
         status, error, reply = "succeeded", None, None
+        auth_stage = "tool_call"
+        hb: asyncio.Task | None = None
+
+        async def on_start() -> None:
+            nonlocal hb
+            async with db.tx(agent.conn):
+                await self.events.emit(run_id, session_id, "run.started", {})
+            hb = asyncio.create_task(self._heartbeat(run_id, session_id))
+
         try:
             async with asyncio.timeout(agent.s.run_timeout):
-                reply = await run_tools_loop(agent, session_id, run_id, text, context)
+                reply = await run_tools_loop(agent, session_id, run_id, text, context, on_start=on_start)
             if reply == STEP_LIMIT_TEXT:
                 status, error = "failed", "step_limit"
         except asyncio.CancelledError:
             status = "cancelled"
         except TimeoutError:
             status, error = "failed", "timeout"
-        except MCPAuthorizationLost:
+        except MCPAuthorizationLost as e:
             # deterministic path: no raw error to the model; the control plane
-            # turns run.failed(authorization_lost) into a reauth prompt
+            # turns run.authorization_lost into a reauth prompt (docs/05 §5.4)
+            auth_stage = getattr(e, "stage", "tool_call")
             status, error = "failed", "authorization_lost"
         except MCPError:
             status, error = "failed", "mcp_unavailable"
@@ -171,6 +197,9 @@ class RunManager:
             status, error = "failed", f"llm:{e}"
         except Exception as e:
             status, error = "failed", f"error:{type(e).__name__}"
+        finally:
+            if hb is not None:
+                hb.cancel()
 
         async with db.tx(agent.conn):
             await db.run(agent.conn, "UPDATE runs SET status=?, finished_at=?, error=? WHERE run_id=?",
@@ -180,9 +209,13 @@ class RunManager:
                                        {"message": {"type": "text", "text": reply}, "context": context})
                 await self.events.emit(run_id, session_id, "run.succeeded", {})
             elif status == "failed":
-                await self.events.emit(run_id, session_id, "run.failed",
-                                       {"error": {"code": error, "message": _fail_text(error)},
-                                        "context": context})
+                if error == "authorization_lost":
+                    await self.events.emit(run_id, session_id, "run.authorization_lost",
+                                           {"stage": auth_stage, "context": context})
+                else:
+                    await self.events.emit(run_id, session_id, "run.failed",
+                                           {"error": {"code": error, "message": _fail_text(error)},
+                                            "context": context})
             elif status == "cancelled":
                 await self.events.emit(run_id, session_id, "run.cancelled", {})
 

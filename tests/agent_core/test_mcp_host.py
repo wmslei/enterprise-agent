@@ -161,9 +161,17 @@ async def test_auth_lost_at_tools_list_fails_run_without_model(mcp_settings):
     llm = MockLLM(script=[text("不该被调用")])
     agent = await make_agent(mcp_settings, llm, fake)
     try:
-        run = await run_once(agent)
+        status, body = await agent.runs.submit("s_mcp", msg("查一下采购制度", "k1"))
+        await agent.runs.drain()
+        run = await db.fetchone(agent.conn, "SELECT status, error FROM runs WHERE run_id=?", (body["run_id"],))
         assert run["status"] == "failed" and run["error"] == "authorization_lost"
         assert llm.calls == []  # the error is never fed to the model
+        # docs/05 §5.4 / docs/07 §5.2: auth lost during the handshake fails the run
+        # with run.authorization_lost(stage=tools_list) and NO preceding run.started.
+        evs = [t for t, _ in await events_of(agent, body["run_id"])]
+        assert evs == ["run.queued", "run.authorization_lost"]
+        lost = dict(await events_of(agent, body["run_id"]))["run.authorization_lost"]
+        assert lost["stage"] == "tools_list"
     finally:
         await agent.stop()
 
@@ -178,9 +186,12 @@ async def test_auth_lost_mid_loop_fails_run(mcp_settings):
         run = await db.fetchone(agent.conn, "SELECT status, error FROM runs WHERE run_id=?", (body["run_id"],))
         assert run["status"] == "failed" and run["error"] == "authorization_lost"
         assert len(llm.calls) == 1  # second turn never happened
-        evs = dict(await events_of(agent, body["run_id"]))
-        assert evs["run.failed"]["error"]["code"] == "authorization_lost"
-        assert evs["run.failed"]["error"]["message"] == "授权已失效，请重新授权后再试"
+        ev_list = await events_of(agent, body["run_id"])
+        evs = dict(ev_list)
+        # handshake succeeded, so run.started is present; the failure is the
+        # dedicated run.authorization_lost(stage=tool_call), not run.failed.
+        assert [t for t, _ in ev_list] == ["run.queued", "run.started", "run.authorization_lost"]
+        assert evs["run.authorization_lost"]["stage"] == "tool_call"
     finally:
         await agent.stop()
 

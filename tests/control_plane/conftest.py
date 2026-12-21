@@ -111,21 +111,35 @@ class FakeAgent:
         self.delete_status = 200
         self.post_status = 202
         self.gate: asyncio.Event | None = None  # set to block POSTs (tests that need a slow agent)
+        # Reconciliation support (docs/05 §5.5): session -> last_run, run -> events/run info.
+        self.last_runs: dict[str, dict | None] = {}   # session_id -> {"run_id","status"} | None
+        self.run_events: dict[str, list[dict]] = {}   # run_id -> replay event dicts
+        self.runs: dict[str, dict] = {}               # run_id -> GET /runs/{id} body
 
     async def handler(self, request: httpx.Request) -> httpx.Response:
         if self.gate is not None and request.method == "POST":
             await self.gate.wait()
         if request.headers.get("Authorization") != f"Bearer {self.key}":
             return httpx.Response(401, json={"error": {"code": "unauthorized"}})
-        parts = request.url.path.strip("/").split("/")  # sessions/{sid}[/messages] or runs/{rid}
+        parts = request.url.path.strip("/").split("/")  # sessions/{sid}[/messages] or runs/{rid}[/events]
         if request.method == "POST" and len(parts) == 3 and parts[2] == "messages":
             self.messages.append((parts[1], json.loads(request.content)))
             return httpx.Response(self.post_status, json={"run_id": f"run_{len(self.messages)}"})
         if request.method == "DELETE" and len(parts) == 2:
             self.deleted.append(parts[1])
             return httpx.Response(self.delete_status, json={})
-        if request.method == "GET" and len(parts) == 2:
-            return httpx.Response(200, json={"session_id": parts[1]})
+        if request.method == "GET":
+            if parts[0] == "sessions" and len(parts) == 2:
+                return httpx.Response(200, json={"session_id": parts[1],
+                                                 "last_run": self.last_runs.get(parts[1])})
+            if parts[0] == "runs" and len(parts) == 2:
+                if parts[1] in self.runs:
+                    return httpx.Response(200, json=self.runs[parts[1]])
+                return httpx.Response(404, json={})
+            if parts[0] == "runs" and len(parts) == 3 and parts[2] == "events":
+                after_seq = int(request.url.params.get("after_seq", "0"))
+                events = [e for e in self.run_events.get(parts[1], []) if e["seq"] > after_seq]
+                return httpx.Response(200, json={"events": events})
         return httpx.Response(404, json={})
 
 
