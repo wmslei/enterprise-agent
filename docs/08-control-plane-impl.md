@@ -166,6 +166,12 @@ v1 只计 token，不做成本价格换算、不做模型路由（05 §12.4 可�
 已知限制：`run.interrupted`（重启清扫）不带 usage，该 run 已消耗的
 token 不入账。
 
+演进方向（未实现）：**配额细化**。当前 `daily_token_quota` 是全局单
+值；按用户差异化限额可加 `quota_overrides(agent_user_id, daily_quota)`
+表，`exceeded()` 先查用户级、无则回落全局默认。台账侧无需改动——
+`usage_records` 已按用户/日留明细，任意维度（周/月、按模型、按
+session）的聚合口径都可直接查；按成本限额则在聚合上乘单价即可。
+
 ## 5. MCP server（工具面）
 
 ### 5.1 传输与鉴权
