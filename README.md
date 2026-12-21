@@ -23,6 +23,7 @@
 - [docs/02-connection.md](docs/02-connection.md)：连接模块（映射 A、绑定流程、渠道选择、simple_chat adapter）
 - [docs/03-agent-core.md](docs/03-agent-core.md)：Agent 核心（身份与 vault、session 与 run、工具、Pending Action、确定性工作流、审计）
 - [docs/04-clients.md](docs/04-clients.md)：CLI 与 Web 客户端（重连补发、确认卡片渲染、纯文本安全、验收清单）
+- [docs/05-target-architecture.md](docs/05-target-architecture.md)：目标架构（中台化演进：纯服务端 Agent、前端契约、MCP 配置与 run 级委托 token）
 
 ## 环境要求
 
