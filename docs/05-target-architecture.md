@@ -5,6 +5,11 @@
 > 两者之间、以及 Agent 与 MCP 工具面之间的契约设计。
 > 整理日期：2026-12-21。现状实现见 `architecture.md` 与 `00`～`04` 文档；
 > 本文是演进方向，落地节奏见 §10。
+>
+> 修订二（2026-12-21）：整体性评审后补全异常路径与生命周期契约——
+> 授权失效处理（§5.4）、对账与超时（§5.5）、事件顺序（§5.2）、
+> session 生命周期与删除（§3.1/§5.1）、入站路由（§4.2）、
+> prompt 归属（§3.2）、第三方 MCP 用户解析（§6.5）、数据敏感级（§3.1）。
 
 ---
 
@@ -69,7 +74,7 @@ agent 是一个完整的、自包含的服务端 agent，职责恰好五样：
 明确**不做**的事：不认识用户、不做授权判断、不存用户凭证、不发渠道消息、
 不碰业务状态。
 
-### 3.1 session 归属
+### 3.1 session 归属与生命周期
 
 - session 的内容（历史、压缩、恢复）完全归 agent；
 - `channel_user ↔ session_id` 的映射、会话归一（跨渠道是否同一 session）
@@ -79,6 +84,32 @@ agent 是一个完整的、自包含的服务端 agent，职责恰好五样：
 这也顺带解决了早期讨论的问题：session 必须保存与 LLM 交互的完整历史
 （含 tool_use/result 配对），否则跨 run 就是丢上下文。在"agent 自管
 session"的形态下这天然成立。
+
+**session_id 由中台生成**，agent 首见自动创建（无需单独的创建接口，
+避免两阶段状态不一致）；配套生命周期接口见 §5.1。
+
+**数据敏感级**：session 库保存完整 tool_result，其中含审批内容等业务
+数据——agent DB 的数据敏感级因此上升，必须配套保留/清理策略；且
+**用户解绑或注销时，中台必须调用 session 删除接口**（§5.1），否则
+残留历史即是合规漏洞。
+
+### 3.2 prompt 归属与业务约束
+
+agent 的 system prompt **通用化**：只含对话风格、工具使用总则、
+安全规则（如 `<<DATA>>` 低信任包装、不泄露凭证）。
+
+现有 system prompt 中的业务性约束（"当前状态查询必须当轮实际调用工具"、
+"未成功调用不得声称已发卡"、提交/修改/撤回需先文本确认等）**逐条迁出**，
+承载方式：
+
+| 约束类型 | 迁移目标 |
+|---------|---------|
+| "必须当轮调用工具、不得复用历史结果" | agent 通用 prompt 保留（这其实是通用规则） |
+| "不得假称已发卡" | MCP 工具返回值本身承载（"已发送确认卡片，等待用户确认"）+ 通用 prompt 的"只陈述工具实际结果"规则 |
+| 提交/修改/撤回先确认 | MCP 工具的 description + 返回值文案 |
+
+迁移时逐条核对，防止约束在重构中丢失（这类约束对应的是已修复的线上
+bug，回归成本高）。
 
 ## 4. 中台模块定义
 
@@ -111,24 +142,60 @@ webhook 重试、run 失败/超时的兜底展示。
 4. 执行结果作为新一轮事件/消息进 agent（或直接确定性文本回用户，
    不经 LLM——与现有审批通知做法一致）。
 
+### 4.2 入站路由：connection 彻底哑网关
+
+connection 不再本地持有绑定状态。入站链路：
+
+```
+渠道消息 → connection（验签、协议归一化，不查任何绑定表）
+        → 全部转发中台 webhook
+        → 中台判断：
+            未绑定   → 触发绑定引导（经 connection 发送，含限流）
+            已绑定   → 解析 channel_user → session_id → POST /runs
+```
+
+绑定引导（state 生成、引导文案、限流）全部归中台——因为绑定流程的
+另一半（OAuth）本来就在中台。connection 只剩三样：渠道凭证、协议适配、
+收发消息 API。
+
+> 注意：这改变了现状"connection 本地查 channel_bindings"的入站模型，
+> 代价是每条消息多一跳内网调用；收益是绑定状态单一事实来源在中台，
+> connection 无状态、可随意水平扩展。
+
 ## 5. 前端契约（中台 ↔ agent）
 
-### 5.1 消息投递：中台 → agent
+### 5.1 消息投递与 session 生命周期：中台 → agent
 
-同步 API，返回"受理"即可（run 是异步的）：
+消息投递为同步 API，返回"受理"即可（run 是异步的）：
 
 ```
 POST /runs
 {
-  "session_id": "sess_xxx",        // 不透明，中台负责映射
+  "session_id": "sess_xxx",        // 不透明，中台生成并负责映射；agent 首见自动创建
+  "source": "user",                // user | workflow | system（见下）
   "text": "帮我查一下我有哪些审批",
+  "context": { ... },              // 可选：来源事件的上下文（source=workflow 时必带）
   "tokens": {                      // run token 包（见 §7）
     "midplatform": "<opaque>"
   },
-  "idempotency_key": "..."
+  "idempotency_key": "..."         // 中台重试去重
 }
 → 202 { "run_id": "run_xxx" }
 ```
+
+**`source` 的语义**：真人消息（`user`）与系统/工作流事件（`workflow`、
+`system`）区别对待——工作流事件（如 approval.created）可以选择进 agent
+会话让模型组织成自然语言通知（`context` 内容按 `<<DATA>>` 低信任包装，
+与真人输入区分），也可以由中台不经 agent 直接确定性直发。两条路都允许，
+由中台按事件类型决定；进 agent 的那条路保证工作流信息不丢失上下文。
+
+**session 生命周期接口**：
+
+| 接口 | 语义 |
+|------|------|
+| `POST /runs`（session_id 首见） | 隐式创建 session |
+| `DELETE /sessions/{session_id}` | 删除全部历史。**用户解绑/注销时必须调用**（§3.1 合规要求） |
+| `GET /sessions/{session_id}` | 存在性与元信息（可选，用于对账） |
 
 ### 5.2 事件流：agent → 中台
 
@@ -138,10 +205,28 @@ POST /runs
 
 | 事件族 | 示例 | 中台的典型处理 |
 |--------|------|---------------|
-| run 生命周期 | run.started / run.completed / run.failed | 失败兜底文案、超时处理 |
+| run 生命周期 | run.started / run.completed / run.failed / **run.authorization_lost** / run.timed_out | 失败兜底文案、超时处理、触发 reauth（§5.4） |
 | 文本 | message.delta / message.completed | 透传（或聚合后发） |
 | 工具调用 | tool.call_started / tool.call_completed | 默认忽略或转"正在处理…"状态行 |
 | 状态 | status / progress | 按需 |
+
+**事件信封与顺序保证**（webhook 重试会导致乱序到达，必须显式解决）：
+
+```json
+{
+  "event_id": "evt_xxx",     // 全局唯一：消费方据此幂等去重
+  "run_id": "run_xxx",
+  "session_id": "sess_xxx",
+  "seq": 7,                  // 每 run 单调递增：据此排序、丢弃重复/过期投递
+  "type": "message.completed",
+  "payload": { ... },
+  "ts": "..."
+}
+```
+
+消费方规则：先按 `event_id` 去重，再按 `seq` 排序；`seq` 回退的事件
+说明是重试的旧投递，丢弃。run 终止事件（completed/failed/authorization_lost/
+timed_out）是终态，收到后该 run 的事件通道关闭，迟到的非终态事件一律丢弃。
 
 > 调研结论（§9）：主流产品一致采用"agent 发全量类型化事件、渲染策略归
 > 调用方"的模型，因此契约按全量事件设计，即使 IM 渠道 v1 只消费文本。
@@ -158,6 +243,45 @@ SSE 更简单且 HTTP 原生；只有"run 中途还要从调用方往里塞消�
 - **每对服务、每个方向独立密钥**：中台调 agent API 用 bearer token
   （中台持有），agent 回调中台 webhook 用 HMAC secret（agent 持有）；
 - 严禁一把全局 key 跨服务对共用——一处泄露全线失守。
+
+### 5.4 授权失效处理
+
+run 执行中 MCP 调用可能因用户 OAuth 授权失效而失败。若不显式约定，
+会出现"模型自己组织一句'需要重新授权' + 中台又发一张 reauth 卡片"的
+双消息冲突。契约定为**确定性路径，不经模型**：
+
+```
+1. MCP server（中台）发现用户授权失效（vault 空/刷新失败/内部系统 401）
+2. MCP 返回结构化错误：{"error": "authorization_lost", "detail": "..."}
+   ——这是协议级错误码，不是普通工具失败
+3. agent 收到该错误码 → 立即终止 run：
+   - 不把错误喂回模型（避免模型生成与中台重复/矛盾的文案）
+   - 发出终态事件 run.authorization_lost
+4. 中台收到该事件 → 经 connection 向用户发 reauth 提示（复用现有限流
+   防轰炸，避免多 session 并发失效时重复推送）
+5. 用户完成 reauth 后，后续消息正常路由，无需补偿动作
+```
+
+对照：MCP 的**普通失败**（超时、业务错误、参数错）仍按常规工具错误
+喂回模型，由模型决定解释或重试——只有 `authorization_lost` 这一个错误码
+走确定性通道。
+
+### 5.5 对账、超时与故障降级
+
+webhook 推送可能丢（中台长时间宕机、重试耗尽），必须有对账兜底：
+
+| 机制 | 约定 |
+|------|------|
+| 状态查询 API | `GET /runs/{run_id}` → `{state: queued|running|completed|failed|authorization_lost|timed_out, ...}`。A2A 的 Get Task 即此模式，作为 webhook 丢失的兜底 |
+| 中台侧巡检 | run 已发出但 N 秒（建议 30–60s）未收到任何事件 → 主动查询状态 API；仍无果 → 按 failed 兜底展示 |
+| run 级超时 | agent 侧强制（建议默认 5 分钟，可配）；超时发 `run.timed_out` 终态事件 |
+| MCP 调用超时 | 每 server 独立配置（§6.1）+ 重试上限；防止中台宕机时 run 卡死 |
+| 队列释放 | run 失败/超时**必须释放 session 队列**——session 一次只跑一个 run，卡死的 run 会阻塞该用户全部后续消息 |
+
+连带风险明确记录：**中台宕机 = 全体 agent 的 MCP 调用不可用**。run 会因
+MCP 超时快速失败（而不是挂起），用户消息得到失败反馈而非无限等待；中台
+恢复后消息可重发（幂等键保证不重复执行）。agent 侧不为此做特殊容错——
+中台是依赖项，失败语义按上表收敛即可。
 
 ## 6. MCP 配置机制
 
@@ -219,6 +343,12 @@ header 取 token → 验签/解析 → 用 vault 真凭证执行。模型无法�
 连接生命周期 = run 生命周期：run 开始取 token 包 → 建 MCP 会话 →
 `tools/list`（**带 token**，server 按用户权限动态过滤工具——"未绑定用户
 不给审批工具"在 server 侧落地）→ 工具循环 → run 结束关连接。
+`tools/list` 可按 token 对应的用户缓存（同一用户连续 run 不必每 run 重拉）。
+
+**工具结果的防注入包装**：MCP 工具返回值会进入 session 历史、在后续 run
+中再次喂给 LLM——因此中台 MCP server 返回的业务数据必须保留 `<<DATA>>`
+低信任包装（与现状 internal client 的处理一致），包装责任在 MCP server 侧，
+agent 只透传。
 
 ### 6.3 工具命名
 
@@ -243,6 +373,20 @@ header 取 token → 验签/解析 → 用 vault 真凭证执行。模型无法�
 
 现有 ToolContext 机制不用推翻，只是从"函数参数注入"变成"连接鉴权注入"，
 凭证物理上不可能出现在模型可见的任何字段里。
+
+### 6.5 第三方 MCP 的用户解析
+
+per_run token 里的 `user_ref` 是**不透明引用**，只有签发方（中台）能解析
+回真实用户。中台自己的 MCP server 直接查库解析，没有这个问题；但第三方
+MCP server 拿到 token 后无法自行定位用户，必须二选一：
+
+| 方案 | 做法 | 取舍 |
+|------|------|------|
+| **(a) introspection（默认）** | 中台提供 `POST /token/introspect`：token → `{uid, 权限, exp}`。第三方 server 验签通过后再调一次 introspection 确认有效性 | 多一次内网调用；中台是唯一解析方，语义最干净 |
+| (b) 共享 uid 体系 | 约定第三方与中台共享同一 uid 编码，token 里直接带 | 省一次调用，但 user_ref 不再是"不透明"的，签发格式变更影响所有 server |
+
+默认 (a)；只有当某个第三方对延迟极敏感、且愿意接受 uid 编码耦合时才用 (b)。
+新增 per_run 类型的第三方 MCP 前，先确认它接入了 introspection。
 
 ## 7. 身份与凭证：run 级委托 token
 
@@ -347,11 +491,18 @@ header 取 token → 验签/解析 → 用 vault 真凭证执行。模型无法�
 
 ## 11. 开放问题
 
-- 工具清单的配置归属：全局一份，还是 per-user/per-session 可不同？
-  （倾向后者：`tools/list` 按 token 动态返回，agent 每 run 拉取而非启动
-  时静态注册——§6.2 已按此设计，待实现验证。）
+修订二已把异常路径与生命周期契约（§3.1/§3.2/§4.2/§5.1/§5.2/§5.4/§5.5/
+§6.2/§6.5）定稿，以下为剩余待办：
+
+- **待实现验证**：`tools/list` 按 token 动态返回 + 每 run 拉取（§6.2 已按
+  此设计）；需实测 MCP 会话建立 + 拉清单对 run 首延迟的影响，决定缓存
+  粒度（按用户缓存的失效时机）。
 - session 压缩策略与跨渠道会话归一规则（归中台，待细化）。
-- 审计的完整归属：业务动作审计在中台，对话审计在 agent，跨系统对账
-  依赖 run_id 贯穿——run_id 的生成与传递规范待写入契约。
+- 审计的完整归属：业务动作审计在中台，对话审计在 agent，跨系统对账依赖
+  run_id 贯穿——**trace 传播规范**（run_id/trace_id 在
+  中台→agent→MCP 各跳的传递与日志格式）待写入契约。
+- 契约版本化：事件信封与 MCP 配置的 schema 演进规则（加字段易、改语义难，
+  需要版本号或能力协商机制）。
 - 多 agent 实例水平扩展时 run 的调度（粘性 vs 抢占重试）——与 token 设计
   无关（run_id 全局可解析），但队列语义需定义。
+- 队列深度的用户提示（"前面还有消息在处理"）：中台可选能力，优先级低。
