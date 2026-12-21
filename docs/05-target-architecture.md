@@ -183,6 +183,12 @@ bug，回归成本高）。
 控制面作为"前端"要承担前端应尽的可靠性责任：事件消费幂等（event_id 去重）、
 webhook 重试、run 失败/超时的兜底展示。
 
+> **命名说明**：`agent_user` = "agent 产品的用户"（终端用户），**不是**
+> "agent 模块内部的实体"——agent 侧无用户概念（§3）。该 ID 只出现在
+> connection 与控制面之间（connection 持 open_id↔agent_user 映射，控制面
+> 持 agent_user↔session 映射与 vault），不出现在 agent 的任何接口、
+> 事件或日志中（§4.2 身份边界）。
+
 ### 4.1 HITL（决策卡）归控制面
 
 确认卡片由**控制面自己的 pending_actions 业务状态**驱动，不走"解析 agent
