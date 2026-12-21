@@ -4,9 +4,9 @@ import secrets
 
 import aiosqlite
 
-from agent_core import db
-from agent_core.audit import Audit
-from agent_core.config import Settings
+from control_plane import db
+from control_plane.audit import Audit
+from control_plane.config import Settings
 from common import clock
 
 TERMINAL = ("executed", "failed", "expired", "cancelled", "superseded")

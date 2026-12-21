@@ -3,10 +3,10 @@ import json
 
 import aiosqlite
 
-from agent_core import db
-from agent_core.audit import Audit
-from agent_core.clients.connection import ConnectionClient
-from agent_core.errors import Unavailable
+from control_plane import db
+from control_plane.audit import Audit
+from control_plane.conn_client import ConnClient
+from control_plane.errors import Unavailable
 from common import clock
 from common.ids import new_id
 from common.models import SendMessageRequest, UpdateMessageRequest
@@ -18,7 +18,7 @@ MAX_ATTEMPTS = 8
 class Outbox:
     """Every user-facing message is written here first, then delivered per user in order."""
 
-    def __init__(self, conn: aiosqlite.Connection, connection: ConnectionClient, audit: Audit):
+    def __init__(self, conn: aiosqlite.Connection, connection: ConnClient, audit: Audit):
         self.conn = conn
         self.connection = connection
         self.audit = audit

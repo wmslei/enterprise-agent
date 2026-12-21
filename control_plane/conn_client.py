@@ -2,13 +2,13 @@ import json
 
 import httpx
 
-from agent_core.config import Settings
-from agent_core.errors import Unavailable
+from control_plane.config import Settings
+from control_plane.errors import Unavailable
 from common import signing
 
 
-class ConnectionClient:
-    """Calls the connection module's operation API (C3), signed with K_CORE->CONN."""
+class ConnClient:
+    """Calls the connection module's operation API (C3), signed with K_HUB->CONN."""
 
     def __init__(self, settings: Settings, http: httpx.AsyncClient):
         self.s = settings
@@ -16,7 +16,7 @@ class ConnectionClient:
 
     async def _call(self, method: str, path: str, body: dict) -> tuple[int, dict]:
         raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
-        headers = {"Content-Type": "application/json", **signing.make_headers(self.s.k_core_to_conn, raw)}
+        headers = {"Content-Type": "application/json", **signing.make_headers(self.s.k_hub_to_conn, raw)}
         try:
             r = await self.http.request(method, f"{self.s.conn_api_url}{path}", content=raw, headers=headers)
         except httpx.HTTPError as e:

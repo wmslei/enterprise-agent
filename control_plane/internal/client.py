@@ -1,7 +1,7 @@
 import httpx
 
-from agent_core.errors import InternalError, OAuthRejected, Unavailable
-from agent_core.config import Settings
+from control_plane.errors import InternalError, OAuthRejected, Unavailable
+from control_plane.config import Settings
 
 
 class OAuthClient:
@@ -83,7 +83,7 @@ class UserInternal:
         self.agent_user_id = agent_user_id
 
     async def request(self, method: str, path: str, **kw):
-        from agent_core.errors import AuthorizationLost
+        from control_plane.errors import AuthorizationLost
 
         uid = self.agent_user_id
         token = await self.c.vault.get_access_token(uid)

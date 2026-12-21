@@ -11,7 +11,7 @@ import sys
 
 import aiosqlite
 
-from agent_core import db
+from control_plane import db
 from common import clock
 
 GENESIS = "0" * 64
@@ -55,7 +55,7 @@ class Audit:
 
 
 if __name__ == "__main__":
-    from agent_core.config import Settings
+    from control_plane.config import Settings
 
     async def _verify():
         conn = await db.connect(Settings.from_env().db_path)

@@ -3,11 +3,11 @@ import asyncio
 import aiosqlite
 from cryptography.fernet import Fernet
 
-from agent_core import db
-from agent_core.audit import Audit
-from agent_core.clients.internal import OAuthClient
-from agent_core.config import Settings
-from agent_core.errors import AuthorizationLost, OAuthRejected
+from control_plane import db
+from control_plane.audit import Audit
+from control_plane.internal.client import OAuthClient
+from control_plane.config import Settings
+from control_plane.errors import AuthorizationLost, OAuthRejected
 from common import clock
 
 SYSTEM = "internal"
@@ -90,7 +90,7 @@ class Vault:
                 self.conn,
                 "UPDATE vault_tokens SET status='revoked', access_token_enc=NULL, refresh_token_enc=NULL, "
                 "updated_at=? WHERE agent_user_id=? AND system=?", (clock.now(), uid, SYSTEM))
-            await self.audit.write(uid, "core", "vault.revoked", None, {"reason": reason})
+            await self.audit.write(uid, "hub", "vault.revoked", None, {"reason": reason})
 
     async def revoke(self, uid: str, reason: str = "authorization_lost") -> None:
         """Revoke remotely (best effort) and locally."""
@@ -130,5 +130,5 @@ class Vault:
                 except Exception:
                     pass
             await self.delete(r["agent_user_id"])
-            await self.audit.write(r["agent_user_id"], "core", "vault.pending_expired")
+            await self.audit.write(r["agent_user_id"], "hub", "vault.pending_expired")
         return len(rows)

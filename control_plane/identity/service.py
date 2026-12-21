@@ -3,10 +3,10 @@ import secrets
 
 import aiosqlite
 
-from agent_core import db
-from agent_core.audit import Audit
-from agent_core.config import Settings
-from agent_core.identity.vault import SYSTEM
+from control_plane import db
+from control_plane.audit import Audit
+from control_plane.config import Settings
+from control_plane.identity.vault import SYSTEM
 from common import clock
 from common.ids import new_id
 
@@ -63,7 +63,7 @@ class IdentityService:
                 self.conn,
                 "INSERT INTO identity_map_b(agent_user_id,system,external_uid,created_at) VALUES(?,?,?,?)",
                 agent_user_id, SYSTEM, external_uid, now)
-            await self.audit.write(agent_user_id, "core", "agent_user.created")
+            await self.audit.write(agent_user_id, "hub", "agent_user.created")
         return agent_user_id, True
 
     async def delete_new(self, agent_user_id: str) -> None:
