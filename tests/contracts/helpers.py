@@ -14,9 +14,9 @@ from common import signing
 from mock_internal.seed import PASSWORD
 
 
-def post_event(core_url: str, endpoint: str, key: str, event_type: str, data: dict,
+def post_event(hub_url: str, endpoint: str, key: str, event_type: str, data: dict,
                event_id: str | None = None, ts: str | None = None) -> httpx.Response:
-    """POST a signed event envelope to core /webhooks/{endpoint}."""
+    """POST a signed event envelope to the control plane /webhooks/{endpoint}."""
     body = json.dumps({
         "event_id": event_id or f"evt_{uuid.uuid4().hex}",
         "type": event_type,
@@ -27,10 +27,10 @@ def post_event(core_url: str, endpoint: str, key: str, event_type: str, data: di
     headers = {"Content-Type": "application/json",
                "X-Timestamp": ts_header,
                "X-Signature": signing.sign(key, ts_header, body)}
-    return httpx.post(f"{core_url}/webhooks/{endpoint}", content=body, headers=headers, timeout=10)
+    return httpx.post(f"{hub_url}/webhooks/{endpoint}", content=body, headers=headers, timeout=10)
 
 
-def post_event_stale_ts(core_url: str, endpoint: str, key: str, event_type: str,
+def post_event_stale_ts(hub_url: str, endpoint: str, key: str, event_type: str,
                         data: dict, age_seconds: int = 400) -> httpx.Response:
     """POST a correctly-signed event whose timestamp is too old (-> 401)."""
     ts_header = str(int(time.time()) - age_seconds)
@@ -41,7 +41,7 @@ def post_event_stale_ts(core_url: str, endpoint: str, key: str, event_type: str,
     headers = {"Content-Type": "application/json",
                "X-Timestamp": ts_header,
                "X-Signature": signing.sign(key, ts_header, body)}
-    return httpx.post(f"{core_url}/webhooks/{endpoint}", content=body, headers=headers, timeout=10)
+    return httpx.post(f"{hub_url}/webhooks/{endpoint}", content=body, headers=headers, timeout=10)
 
 
 def read_rows(db_path: str, sql: str, args=()) -> list[dict]:

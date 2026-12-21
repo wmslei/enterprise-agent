@@ -8,11 +8,9 @@ from agent_core.llm.base import ToolSpec
 
 @dataclass
 class ToolContext:
-    """Built per run for a single user; never reused across runs or users."""
-    agent_user_id: str
+    """Built per run; carries only what GENERAL tools may see. Business tools (Phase B)
+    go through the MCP host and never touch ToolContext."""
     run_id: str
-    internal: Any  # UserInternal: tokens are injected inside, tools never see them
-    core: Any
     context: dict | None  # inbound context, passed back verbatim when replying
 
 

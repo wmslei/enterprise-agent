@@ -8,21 +8,30 @@
 | 目录 | 说明 |
 |------|------|
 | `mock_internal/` | 模拟内部系统：用户与 OAuth 认证、审批、文档库与 RAG |
-| `agent_core/` | Agent 核心：身份服务、凭证 vault、session、run 队列、tool loop |
-| `connection/` | 连接模块：外部身份映射、绑定流程、渠道选择；`adapters/simple_chat/` 为简单聊天 adapter |
+| `control_plane/` | 控制面（业务层，:8003）：身份绑定、凭证 vault、入站路由、agent 事件消费、审批卡、出站投递 |
+| `agent_core/` | Agent 执行面（:8000）：session、run 队列、tool loop（身份/vault 已迁至控制面） |
+| `gateway/` | 网关模块：外部身份映射、绑定流程、渠道选择；`adapters/simple_chat/` 为简单聊天 adapter |
 | `clients/cli/`、`clients/web/` | 命令行与 Web 聊天客户端（连 simple_chat adapter） |
 | `common/` | 共享契约（webhook 事件、操作 API 数据结构） |
 
-> 各模块按实施计划（架构文档 §10）逐步补充，当前处于起步阶段。
+> 实现状态：目标架构（控制面化）已全部落地——四服务与 CLI/Web 客户端均可用，
+> 端到端验收在 `tests/e2e/`；实施规划与阶段验收见
+> [docs/06-implementation-plan.md](docs/06-implementation-plan.md)，模块实现细节见
+> docs/07–09。
 
 ## 文档
 
 - [架构设计](docs/architecture.md)：总体架构与设计原则
 - [docs/00-contracts.md](docs/00-contracts.md)：模块间契约（webhook、操作 API、OAuth 绑定）
 - [docs/01-mock-internal.md](docs/01-mock-internal.md)：模拟内部系统（认证、审批、文档检索、事件推送）
-- [docs/02-connection.md](docs/02-connection.md)：连接模块（映射 A、绑定流程、渠道选择、simple_chat adapter）
+- [docs/02-gateway.md](docs/02-gateway.md)：网关模块（映射 A、绑定流程、渠道选择、simple_chat adapter）
 - [docs/03-agent-core.md](docs/03-agent-core.md)：Agent 核心（身份与 vault、session 与 run、工具、Pending Action、确定性工作流、审计）
 - [docs/04-clients.md](docs/04-clients.md)：CLI 与 Web 客户端（重连补发、确认卡片渲染、纯文本安全、验收清单）
+- [docs/05-target-architecture.md](docs/05-target-architecture.md)：目标架构（控制面化演进：纯服务端 Agent、前端契约、MCP 配置与 session_id 实时解析）
+- [docs/06-implementation-plan.md](docs/06-implementation-plan.md)：实现规划（v1 范围切片、模块拓扑、阶段任务与验收标准）
+- [docs/07-agent-impl.md](docs/07-agent-impl.md)：Agent 实现（v1）——schema、DB run 队列、事件 emitter、MCP host
+- [docs/08-control-plane-impl.md](docs/08-control-plane-impl.md)：控制面实现（v1）——搬表、入站路由、事件消费、MCP server、HITL
+- [docs/09-gateway-impl.md](docs/09-gateway-impl.md)：Gateway 改造（v1）——纯渠道网关、hub_outbox、绑定流切换
 
 ## 环境要求
 
@@ -39,11 +48,14 @@ cp .env.example .env         # 配置 LLM（见下）
 uv run python -m mock_internal.seed                                  # 重置并载入演示数据
 uv run uvicorn mock_internal.app:app_factory --factory --port 8001   # 管理页 http://localhost:8001/admin（admin / ChangeMe123!）
 
-# Agent 核心（默认 LLM_PROVIDER=mock 可无 key 演示；配置 .env 中 LLM_PROVIDER=openai_compat + key 后使用真实模型）
+# 控制面（业务层：身份绑定、vault、事件路由；默认 LLM 无关）
+uv run uvicorn control_plane.app:app_factory --factory --port 8003
+
+# Agent 执行面（默认 LLM_PROVIDER=mock 可无 key 演示；配置 .env 中 LLM_PROVIDER=openai_compat + key 后使用真实模型）
 uv run uvicorn agent_core.app:app_factory --factory --port 8000
 
-# 连接模块（simple_chat 渠道；核心与客户端都通过它收发消息）
-uv run uvicorn connection.app:app_factory --factory --port 8002
+# 网关模块（simple_chat 渠道；核心与客户端都通过它收发消息）
+uv run uvicorn gateway.app:app_factory --factory --port 8002
 
 uv run pytest                # 运行测试
 ```
@@ -63,7 +75,7 @@ npm run dev                  # 开发模式，/chat 代理到 localhost:8002（�
 
 ```bash
 cd clients/web && npm run build
-CHAT_STATIC_DIR=$PWD/clients/web/dist uv run uvicorn connection.app:app_factory --factory --port 8002
+CHAT_STATIC_DIR=$PWD/clients/web/dist uv run uvicorn gateway.app:app_factory --factory --port 8002
 # 访问 http://localhost:8002/
 ```
 

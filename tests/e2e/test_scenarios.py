@@ -1,9 +1,9 @@
 """End-to-end acceptance scenarios (docs/04 §6.6, docs/architecture §10.5 step 4).
 
-C-34 bind flow, C-35 permission-filtered RAG answers, C-36 approval card →
-internal status sync, plus the acceptance invariants: user isolation, disabled
-users rejected, injection samples rendered inert. C-37 (CLI + Web) is blocked
-until the clients exist.
+C-34 bind flow, C-35 permission-filtered RAG over the control-plane MCP tool
+plane, C-36 approval card → internal status sync, C-37 two clients on one
+account stay in sync, plus the acceptance invariants: disabled users rejected,
+injection samples rendered inert.
 """
 import pytest
 
@@ -13,9 +13,9 @@ from tests.e2e import helpers as h
 # --- C-34 ------------------------------------------------------------------------
 
 def test_c34_new_user_binds_via_oauth(services):
-    h.register_chat(services.conn_url, "e2e_c34")
-    token = h.login_chat(services.conn_url, "e2e_c34")
-    ws = h.ChatWS(services.conn_url, token)
+    h.register_chat(services.gateway_url, "e2e_c34")
+    token = h.login_chat(services.gateway_url, "e2e_c34")
+    ws = h.ChatWS(services.gateway_url, token)
     try:
         assert ws.ready["bound"] is False
         ws.send("你好")
@@ -113,13 +113,53 @@ def test_c36_injection_reason_is_inert(services):
         admin.close()
 
 
+# --- C-37 ------------------------------------------------------------------------
+
+def test_c37_two_clients_same_account_sync(services):
+    """Two live clients on one chat account (CLI + Web both speak the simple_chat
+    wire protocol): every outbound message reaches both ends, and a card handled
+    on one end syncs to the other (docs/04 §6.6 C-37, §6.5 C-33)."""
+    ws_a, _ = h.bind_user(services, "e2e_c37", "lisi")
+    ws_b = h.ChatWS(services.gateway_url, h.login_chat(services.gateway_url, "e2e_c37"))
+    try:
+        assert ws_b.ready["bound"] is True
+
+        # message fan-out: one outbound row, same id on both connections
+        ws_a.send("你好")
+        reply_a = ws_a.recv_message(timeout=60, pred=lambda f: "演示模式" in f.get("text", ""))
+        reply_b = ws_b.recv_message(timeout=60, pred=lambda f: "演示模式" in f.get("text", ""))
+        assert reply_a["id"] == reply_b["id"]
+
+        # card arrives at both ends; handled on A, synced to B
+        admin = h.admin_login(services.internal_url)
+        try:
+            h.admin_create_approval(admin, services.internal_url, "zhangsan", "purchase",
+                                    "e2e C-37 双端同步单", "测试理由", 100)
+            card_a = ws_a.recv_kind("card", timeout=60)
+            card_b = ws_b.recv_kind("card", timeout=60)
+            assert card_a["id"] == card_b["id"]
+            assert card_a["message_ref"] == card_b["message_ref"]
+
+            ws_a.send_frame({"kind": "action", "message_ref": card_a["message_ref"],
+                             "action_token": card_a["action_token"], "action_id": "approve"})
+            upd_a = ws_a.recv_kind("card_update", timeout=60)
+            upd_b = ws_b.recv_kind("card_update", timeout=60)
+            assert upd_a["status"] == "success"
+            assert upd_a["id"] == upd_b["id"] and upd_b["status"] == "success"
+        finally:
+            admin.close()
+    finally:
+        ws_a.close()
+        ws_b.close()
+
+
 # --- acceptance invariants ---------------------------------------------------------
 
 def test_disabled_internal_user_cannot_bind(services):
     """qianqi is disabled internally: the OAuth login fails, so no bind can complete."""
-    h.register_chat(services.conn_url, "e2e_disabled")
-    token = h.login_chat(services.conn_url, "e2e_disabled")
-    ws = h.ChatWS(services.conn_url, token)
+    h.register_chat(services.gateway_url, "e2e_disabled")
+    token = h.login_chat(services.gateway_url, "e2e_disabled")
+    ws = h.ChatWS(services.gateway_url, token)
     try:
         ws.send("你好")
         guide = ws.recv_message(pred=lambda f: "绑定" in f.get("text", ""))

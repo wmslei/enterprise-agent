@@ -31,7 +31,7 @@ class Context(Strict):
     channel_metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-# --- C1: connection -> core events (§3.3) ------------------------------------
+# --- C1: gateway -> core events (§3.3) ------------------------------------
 
 
 class MessageReceived(Strict):
@@ -145,7 +145,7 @@ class DeletedMessage(Strict):
 Message = Annotated[TextMessage | ConfirmRequest | ActionResult | DeletedMessage, Field(discriminator="type")]
 
 
-# --- C3: connection operation API (§5) ----------------------------------------
+# --- C3: gateway operation API (§5) ----------------------------------------
 
 
 class SendContext(Strict):
@@ -200,3 +200,29 @@ class UnbindRequest(Strict):
     agent_user_id: str
     channel: str | None = None
     reason: Literal["user_request", "admin", "offboarding"]
+
+
+# --- C4: agent events (agent -> control plane, docs/05 §5.2, docs/07 §4) -------
+
+
+class AgentEvent(Strict):
+    """Event envelope pushed by the agent's event emitter. `seq` is monotonic
+    within a run; replay uses GET /runs/{run_id}/events?after_seq=N instead."""
+    event_id: str = Field(min_length=1, max_length=128)
+    run_id: str
+    session_id: str
+    seq: int = Field(ge=1)
+    type: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+    ts: datetime
+
+
+# --- C5: command plane (control plane -> agent, docs/07 §3) --------------------
+
+
+class AgentMessageIn(Strict):
+    """POST /sessions/{session_id}/messages body. `session_id` is opaque to the agent."""
+    source: Literal["user", "workflow", "system"] = "user"
+    text: str = Field(max_length=16 * 1024)
+    context: dict[str, Any] | None = None
+    idempotency_key: str = Field(min_length=1, max_length=128)

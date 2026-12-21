@@ -1,15 +1,15 @@
-"""Live CLI session against the three-service harness (docs/04 §6.6 subset)."""
+"""Live CLI session against the four-service harness (docs/04 §6.6 subset)."""
 import asyncio
 import tempfile
 
 from clients.cli.core import CardBoard
 from clients.cli.net import Api, Session
-from tests.harness import ThreeServices
+from tests.harness import FourServices
 
 
 def test_cli_session_round_trip():
-    with ThreeServices(tempfile.mkdtemp()) as svc:
-        api = Api(svc.conn_url)
+    with FourServices(tempfile.mkdtemp()) as svc:
+        api = Api(svc.gateway_url)
         api.register("cliuser", "Passw0rd!xyz")
         token = api.login("cliuser", "Passw0rd!xyz")["token"]
 

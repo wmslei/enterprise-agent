@@ -39,7 +39,7 @@ async def test_delivery_is_signed_with_internal_key(conn, settings):
     await run(conn, settings, rcv)
     req = rcv.calls[0]
     assert req.url.path == "/webhooks/internal"
-    assert signing.verify(settings.k_internal_to_core, req.headers["X-Timestamp"], req.headers["X-Signature"], req.content)
+    assert signing.verify(settings.k_internal_to_hub, req.headers["X-Timestamp"], req.headers["X-Signature"], req.content)
     assert not signing.verify("some-other-key", req.headers["X-Timestamp"], req.headers["X-Signature"], req.content)
     env = json.loads(req.content)
     assert env["type"] == "user.disabled" and env["data"] == {"uid": "zhangsan"} and env["event_id"].startswith("evt_")
