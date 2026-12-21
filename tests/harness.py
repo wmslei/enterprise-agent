@@ -86,6 +86,7 @@ class FourServices:
         agent = agent_config.Settings(
             db_path=f"{self.tmpdir}/agent_core.db",
             agent_webhook=f"{hub_url}/webhooks/agent",
+            hub_mcp_url=f"{hub_url}/mcp",
         )
         conn = conn_config.Settings(
             db_path=f"{self.tmpdir}/connection.db",
@@ -95,6 +96,7 @@ class FourServices:
         # keep dev defaults consistent across services (per-direction keys, docs/06 §6)
         assert hub.k_to_agent == agent_config.DEV_K_TO_AGENT == agent.k_to_agent
         assert hub.k_agent_to_hub == agent_config.DEV_K_AGENT_TO_HUB == agent.k_agent_to_hub
+        assert hub.k_agent_mcp == agent_config.DEV_K_AGENT_MCP == agent.k_agent_mcp
         assert hub.k_conn_to_hub == conn_config.DEV_K_CONN_TO_HUB == conn.k_conn_to_hub
         assert hub.k_hub_to_conn == conn_config.DEV_K_HUB_TO_CONN == conn.k_hub_to_conn
         assert hub.k_internal_to_hub == internal_config._DEV_KEY == internal.k_internal_to_hub

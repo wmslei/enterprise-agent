@@ -5,6 +5,7 @@ import logging
 from agent_core import db
 from agent_core.events.store import EventStore
 from agent_core.llm.base import LLMError
+from agent_core.mcp.host import MCPAuthorizationLost, MCPError
 from agent_core.run.loop import STEP_LIMIT_TEXT, run_tools_loop
 from common import clock
 from common.ids import new_id
@@ -16,6 +17,7 @@ FAIL_TEXT = {
     "step_limit": STEP_LIMIT_TEXT,
     "timeout": STEP_LIMIT_TEXT,
     "authorization_lost": "授权已失效，请重新授权后再试",
+    "mcp_unavailable": "工具服务暂不可用，请稍后重试",
 }
 
 
@@ -35,8 +37,8 @@ class SessionRuns:
 class RunManager:
     """At most one run per session; extra messages wait in a bounded queue.
 
-    Phase A: queue lives in memory, run rows are created at POST time (run creation
-    authority stays in the agent). Phase B moves dequeue to claim-based run_queue rows.
+    Runs are DB-persisted from creation and dequeue is claim-based
+    (status queued→running), so a restart recovers via recover_queued().
     """
 
     def __init__(self, agent):
@@ -159,6 +161,12 @@ class RunManager:
             status = "cancelled"
         except TimeoutError:
             status, error = "failed", "timeout"
+        except MCPAuthorizationLost:
+            # deterministic path: no raw error to the model; the control plane
+            # turns run.failed(authorization_lost) into a reauth prompt
+            status, error = "failed", "authorization_lost"
+        except MCPError:
+            status, error = "failed", "mcp_unavailable"
         except LLMError as e:
             status, error = "failed", f"llm:{e}"
         except Exception as e:

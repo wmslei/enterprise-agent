@@ -1,0 +1,94 @@
+"""MCP host client (docs/07 §5).
+
+One connection per run: initialize with the triple headers, tools/list
+(names prefixed for the model), tools/call pass-through. Minimal JSON-RPC 2.0
+over HTTP POST — the mirror of the control plane's v1 server.
+"""
+
+import json
+import logging
+
+import httpx
+
+from agent_core.llm.base import ToolSpec
+from agent_core.mcp.config import TOOL_PREFIX
+
+log = logging.getLogger("agent_core")
+
+AUTH_LOST_CODE = -32001
+CLIENT_INFO = {"name": "agent-core", "version": "0.2.0"}
+PROTOCOL_VERSION = "2025-03-26"
+
+
+class MCPError(Exception):
+    """Transport/protocol failure talking to the tool plane."""
+
+
+class MCPAuthorizationLost(Exception):
+    """The resolved user lost authorization; the run must fail without model feedback."""
+
+
+class MCPConnection:
+    def __init__(self, http: httpx.AsyncClient, url: str, token: str, session_id: str, run_id: str):
+        self.http = http
+        self.url = url
+        self._headers = {
+            "Authorization": f"Bearer {token}",
+            "X-Session-Id": session_id,
+            "X-Run-Id": run_id,
+            "Content-Type": "application/json",
+        }
+        self._id = 0
+
+    async def _rpc(self, method: str, params: dict | None = None, *, notify: bool = False) -> dict:
+        payload: dict = {"jsonrpc": "2.0", "method": method}
+        if not notify:
+            self._id += 1
+            payload["id"] = self._id
+        if params is not None:
+            payload["params"] = params
+        try:
+            r = await self.http.post(self.url, json=payload, headers=self._headers)
+        except httpx.HTTPError as e:
+            raise MCPError(f"mcp transport: {type(e).__name__}") from e
+        if r.status_code == 401:
+            raise MCPError("mcp unauthorized (check K_AGENT_MCP)")
+        if r.status_code >= 400:
+            raise MCPError(f"mcp http {r.status_code}")
+        if r.status_code == 202 or not r.content:
+            return {}
+        try:
+            body = r.json()
+        except ValueError as e:
+            raise MCPError("mcp invalid json") from e
+        err = body.get("error")
+        if err:
+            if err.get("code") == AUTH_LOST_CODE:
+                raise MCPAuthorizationLost()
+            raise MCPError(f"mcp error {err.get('code')}: {err.get('message')}")
+        return body.get("result") or {}
+
+    async def initialize(self) -> None:
+        await self._rpc("initialize", {"protocolVersion": PROTOCOL_VERSION,
+                                       "capabilities": {}, "clientInfo": CLIENT_INFO})
+        await self._rpc("notifications/initialized", notify=True)
+
+    async def list_tools(self) -> list[tuple[ToolSpec, str]]:
+        """Returns (prefixed spec, remote name) pairs for the model-facing registry."""
+        res = await self._rpc("tools/list", {})
+        out = []
+        for t in res.get("tools", []):
+            spec = ToolSpec(TOOL_PREFIX + t["name"], t.get("description", ""), t.get("inputSchema") or {})
+            out.append((spec, t["name"]))
+        return out
+
+    async def call(self, remote_name: str, arguments: dict, context: dict | None) -> dict:
+        params: dict = {"name": remote_name, "arguments": arguments}
+        if context:
+            params["_meta"] = {"context": context}  # routing metadata; the server never shows it to the model
+        res = await self._rpc("tools/call", params)
+        text = "".join(c.get("text", "") for c in res.get("content", []) if c.get("type") == "text")
+        try:
+            return json.loads(text)
+        except ValueError:
+            return {"result": text}

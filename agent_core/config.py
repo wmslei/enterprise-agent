@@ -15,10 +15,10 @@ DEV_K_AGENT_MCP = "dev-only-agent-to-hub-mcp-key"
 class Settings:
     db_path: str = "data/agent_core.db"
     agent_webhook: str = "http://localhost:8003/webhooks/agent"  # full URL, posted as-is
-    hub_mcp_url: str = "http://localhost:8003/mcp"  # Phase B
+    hub_mcp_url: str = "http://localhost:8003/mcp"  # control-plane MCP server
     k_to_agent: str = DEV_K_TO_AGENT          # inbound Bearer on the command plane
     k_agent_to_hub: str = DEV_K_AGENT_TO_HUB  # event webhook HMAC
-    k_agent_mcp: str = DEV_K_AGENT_MCP        # Phase B: MCP tool plane
+    k_agent_mcp: str = DEV_K_AGENT_MCP        # agent -> control plane MCP (Bearer)
     llm_provider: str = "mock"
     llm_base_url: str = ""
     llm_api_key: str = ""

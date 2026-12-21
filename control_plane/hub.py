@@ -17,6 +17,7 @@ from control_plane.identity.vault import Vault
 from control_plane.inbox import Inbox
 from control_plane.internal.client import InternalClient, OAuthClient
 from control_plane.lifecycle import on_binding_removed, on_disabled, on_enabled
+from control_plane.mcp_server.resolve import Resolver
 from control_plane.outbox import Outbox
 from control_plane.pending import PendingService
 from control_plane.sessions import Sessions
@@ -43,6 +44,7 @@ class Hub:
         self.outbox = Outbox(self.conn, self.conn_client, self.audit)
         self.pending = PendingService(self.conn, settings, self.audit)
         self.sessions = Sessions(self.conn, self)
+        self.mcp_resolver = Resolver(self)
         self.agent = AgentClient(settings, self.agent_http)
         self.inbox = Inbox(self.conn, self.audit, lambda row, data: self._dispatch(row, data))
         self._bg: list[asyncio.Task] = []

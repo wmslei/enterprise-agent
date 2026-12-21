@@ -22,7 +22,9 @@ def anyio_backend():
 
 @pytest.fixture
 def settings(tmp_path):
-    return Settings(db_path=str(tmp_path / "agent.db"), background=False)
+    # hub_mcp_url="" disables the tool plane: these tests exercise the execution
+    # plane alone; MCP behavior has its own tests (test_mcp_host.py).
+    return Settings(db_path=str(tmp_path / "agent.db"), background=False, hub_mcp_url="")
 
 
 @pytest.fixture

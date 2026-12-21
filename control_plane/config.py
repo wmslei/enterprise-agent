@@ -28,7 +28,7 @@ class Settings:
     k_agent_to_hub: str = DEV_K_AGENT_TO_HUB  # agent -> control plane (webhook HMAC)
     k_conn_to_hub: str = DEV_K_CONN_TO_HUB    # connection -> control plane (webhook HMAC)
     k_internal_to_hub: str = DEV_K_INTERNAL_TO_HUB  # mock_internal -> control plane (webhook HMAC)
-    k_agent_mcp: str = DEV_K_AGENT_MCP        # agent -> control plane MCP (Phase B)
+    k_agent_mcp: str = DEV_K_AGENT_MCP        # agent -> control plane MCP (Bearer)
     k_hub_to_conn: str = DEV_K_HUB_TO_CONN    # control plane -> connection (ops API HMAC)
     oauth_client_id: str = "enterprise-agent-hub"
     oauth_client_secret: str = DEV_OAUTH_SECRET

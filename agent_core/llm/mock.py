@@ -41,14 +41,22 @@ def demo_handler(messages: list[dict], tools: list[ToolSpec]) -> LLMResponse:
     """Tiny keyword heuristic so the system is usable without an LLM key."""
     last = messages[-1]
     names = {t.name for t in tools}
+
+    def find(suffix: str) -> str | None:
+        """Resolve a builtin/MCP tool name regardless of the hub__ prefix."""
+        for n in names:
+            if n == suffix or n.endswith("__" + suffix):
+                return n
+        return None
+
+    q = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
     if last["role"] == "tool":
         return LLMResponse(text="（演示模式）已获取结果：\n" + last["content"][:600])
-    q = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
-    if "待办" in q and "list_pending_approvals" in names:
-        return call("list_pending_approvals")
+    if "待办" in q and find("list_pending_approvals"):
+        return call(find("list_pending_approvals"))
     m = re.search(r"ap_\d+", q)
-    if m and "get_approval" in names:
-        return call("get_approval", approval_id=m.group(0))
-    if names and "search_docs" in names:
-        return call("search_docs", query=q)
+    if m and find("get_approval"):
+        return call(find("get_approval"), approval_id=m.group(0))
+    if find("search_docs"):
+        return call(find("search_docs"), query=q)
     return text("（演示模式）我收到了：" + q)

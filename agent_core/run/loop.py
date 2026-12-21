@@ -5,6 +5,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from agent_core import db
+from agent_core.mcp.host import MCPConnection
 from agent_core.run.wrap import new_nonce, wrap_data
 from agent_core.tools.registry import ToolContext
 from common import clock
@@ -23,14 +24,35 @@ async def build_messages(agent, session_id: str, nonce: str, user_text: str) -> 
     ]
 
 
+async def open_mcp(agent, session_id: str, run_id: str) -> tuple[MCPConnection | None, list, dict]:
+    """Connect to the tool plane at run start (docs/07 §5.2).
+
+    Returns (connection, prefixed specs, remote-name map). Raises
+    MCPAuthorizationLost / MCPError — the run fails deterministically,
+    neither error is fed to the model.
+    """
+    if not agent.s.hub_mcp_url:
+        return None, [], {}
+    conn = MCPConnection(agent.http, agent.s.hub_mcp_url, agent.s.k_agent_mcp, session_id, run_id)
+    await conn.initialize()
+    specs, remote = [], {}
+    for spec, name in await conn.list_tools():
+        specs.append(spec)
+        remote[spec.name] = name
+    return conn, specs, remote
+
+
 async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
                          context: dict | None) -> str:
     nonce = new_nonce()
     messages = await build_messages(agent, session_id, nonce, user_text)
     registry = agent.tools
-    specs = registry.specs()
+    mcp, mcp_specs, remote_names = await open_mcp(agent, session_id, run_id)
+    specs = registry.specs() + mcp_specs
     ctx = ToolContext(run_id=run_id, context=context)
 
+    # The tool-plane connection is stateless HTTP (the triple headers carry all
+    # state), so there is nothing to tear down after the loop.
     for step in range(agent.s.run_max_steps):
         await db.run(agent.conn, "UPDATE runs SET steps=? WHERE run_id=?", (step + 1, run_id))
         resp = await agent.llm.chat(messages, specs)
@@ -43,7 +65,10 @@ async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
                            for c in resp.tool_calls],
         })
         for c in resp.tool_calls:
-            result, _status = await _call_tool(registry, ctx, c)
+            if c.name in remote_names:
+                result = await mcp.call(remote_names[c.name], c.arguments, context)
+            else:
+                result, _status = await _call_tool(registry, ctx, c)
             messages.append({"role": "tool", "tool_call_id": c.id,
                              "content": wrap_data(nonce, f"tool.{c.name}", json.dumps(result, ensure_ascii=False))})
     return STEP_LIMIT_TEXT

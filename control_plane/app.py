@@ -6,6 +6,7 @@ from control_plane import webhooks
 from control_plane.config import Settings
 from control_plane.hub import Hub
 from control_plane.identity import bind_oauth
+from control_plane.mcp_server.router import router as mcp_router
 from common.errors import install_error_handlers
 
 
@@ -24,6 +25,7 @@ def create_app(settings: Settings | None = None, hub: Hub | None = None) -> Fast
     install_error_handlers(app)
     app.include_router(webhooks.router)
     app.include_router(bind_oauth.router)
+    app.include_router(mcp_router)
 
     @app.get("/healthz")
     def healthz():
