@@ -90,7 +90,6 @@ agent 回复/卡片 → 控制面 consumers → POST connection /messages（不�
 
 ## 8. 迁移顺序（配合 06 的 Phase）
 
-1. Phase A：hub_client 目标切换可与控制面骨架同步上（灰度开关
-   `HUB_MODE=old|new`，old = 原 core 路径）；
-2. Phase C：删除 core 路径代码与配置，`HUB_MODE` 开关退役；
+1. Phase A：hub_client 目标已切换到控制面（随骨架拆分完成）；
+2. 旧 core 路径代码与配置已删除，不设灰度开关；
 3. Web 客户端与 simple_chat 页面全程零改动。
