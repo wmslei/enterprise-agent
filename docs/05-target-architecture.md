@@ -36,6 +36,14 @@
 > 出队时向中台 fetch（仅配置 per_run MCP 时），取失败语义 = run 不启动、
 > 消息留队重试；方向规则改述为命令面/事件面/凭证面三平面（§8）。
 > 本修订取代修订四"队列归中台"的决策。
+>
+> 修订七（2026-12-21）：**run token 机制整体退役，改 session_id 实时解析**——
+> agent 调中台 MCP 只携带 {agent 服务凭证, X-Session-Id, X-Run-Id}，
+> 中台 MCP 验服务凭证后按 session_id → agent_user → vault 实时解析并
+> 校验授权（§7）；签发时机/TTL/多机存储/凭证 fetch 接口/凭证面全部
+> 取消，方向规则回到命令面/事件面两平面 + 独立的工具面（§8）。
+> 队列仍归 agent 侧（保留修订六）。修订三～六围绕 token 的机制演进
+> 至此终结。
 
 ---
 
@@ -60,19 +68,19 @@
 connection（渠道网关：协议适配、渠道身份映射 open_id↔agent_user、投递）
         │  webhook（agent_user_id + 归一化消息）/ 操作 API
 中台（业务层 + agent 的"前端"）
-        │  ① 无状态转发：直接 POST /runs（不带 token）──► agent
+        │  ① 无状态转发：直接 POST /runs（不带任何凭证）──► agent
         │  ② 消费 agent 事件流，决定发/忽略/渲染成卡片
         │  ③ 自身业务：OAuth/vault、agent_user↔session 映射、
         │     internal 通信、pending_actions（HITL 决策卡）
-        │     + 凭证 fetch 接口（供 agent 出队时取 token）
+        │     + session_id→用户解析（承载中台 MCP，§7）
         │
 agent（纯服务端 Agent，Codex 服务端模式）
         │  自管 session（完整历史）、per-session run 队列（深度上限 3）、
-        │  出队时按需取凭证 → run 循环、内置工具 + MCP 工具、
+        │  run 循环、内置工具 + MCP 工具（调用带 session_id）、
         │  对外吐类型化事件流
         │
 MCP server 们（独立工具面，可由任意服务提供）
-        ├─ 中台 MCP：审批、RAG（代用户行动，per_run 鉴权）
+        ├─ 中台 MCP：审批、RAG（代用户行动，session_id 解析，§7）
         ├─ 其他业务服务 MCP（static 或无鉴权）
         └─ …
 ```
@@ -90,8 +98,8 @@ MCP server 们（独立工具面，可由任意服务提供）
   connection（§4.2）——原有"连接模块持外部身份、业务侧持内部身份"
   的边界原则完整保留。
 - **中台不排队**：直接转发，agent 受理即入队（per-session 队列，
-  §4.3）；token 由 agent 出队时向中台 fetch（§7.1），中台不持有任何
-  队列或 busy 状态。
+  §4.3）；用户凭证不经过队列也不经过消息——agent 调 MCP 时携带
+  session_id，中台实时解析用户（§7），中台不持有任何队列或 busy 状态。
 
 ## 3. Agent 模块定义
 
@@ -101,15 +109,15 @@ agent 是一个完整的、自包含的服务端 agent，职责恰好六样：
 |------|------|
 | session 存储 | **完整对话历史**：user / assistant / tool_use / tool_result 成对落库，跨 run 恢复无丢失 |
 | run 队列 | per-session 待处理消息队列：DB 持久化、认领式出队、深度上限 3（§4.3） |
-| run 循环 | 出队 → 按需取凭证 → 组 prompt → LLM → 工具循环 → 产出事件流 |
+| run 循环 | 出队 → 组 prompt → LLM → 工具循环 → 产出事件流 |
 | 内置工具 | 仅限通用能力（时间、计算器等），**不含任何业务知识** |
 | MCP host | 按配置连接 MCP server，合并工具清单（见 §6） |
 | 事件流输出 | 对一切调用方吐同一套类型化事件（见 §5.2） |
 
-明确**不做**的事：不认识用户、不做授权判断、不存用户凭证（run 期间
-内存持有除外，§7）、不发渠道消息、不碰业务状态。session 单 run
-不变量仍然保持——队列就是它的实现形态（§4.3）；409 只留作竞态
-防御兜底。
+明确**不做**的事：不认识用户、不做授权判断、不存任何用户凭证
+（§7——MCP 调用只携带 session_id 与服务凭证）、不发渠道消息、不碰
+业务状态。session 单 run 不变量仍然保持——队列就是它的实现形态
+（§4.3）；409 只留作竞态防御兜底。
 
 ### 3.1 session 归属与生命周期
 
@@ -156,7 +164,7 @@ bug，回归成本高）。
 |------|----------------|
 | agent_user ↔ session 映射 | agent_core 的 session 归属逻辑（渠道身份映射本身留在 connection，§4.2） |
 | OAuth 绑定/重授权、vault 凭证保管 | agent_core identity/（bind_oauth、vault、映射表） |
-| run 凭证签发（fetch 端点，§7.1） | 新增（原 vault 直查路径的对外形态） |
+| session_id→用户解析 + 授权校验（承载中台 MCP，§7） | 原 vault 直查路径的对外形态 |
 | 内部系统通信（用户令牌调用） | agent_core internal client |
 | 审批业务：查询、提交、pending_actions、决策卡 | agent_core handlers/approvals |
 | RAG / 文档服务 | mock_internal docs + agent_core 检索工具 |
@@ -227,10 +235,9 @@ agent 自己管（修订六，取代修订四"队列归中台"）。中台退化
   DB 认领队列本身就是调度器；
 - **深度上限**：单 session 待处理消息 ≤ 3（可配）。超限 `POST /runs`
   返回 **429 queue_full**，中台确定性提示用户"系统繁忙，请稍后再试"；
-- **出队时按需取凭证**（§7.1）：配置了 per_run MCP → 先向中台 fetch
-  token 包再启动 run；fetch 失败（中台不可用/授权失效）= **run 不
-  启动**、消息留队退避重试，零 LLM 成本浪费；纯聊天 run（无 per_run）
-  不取、直接跑；
+- **出队时无凭证环节**（修订七）：消息在队列里等待不携带任何凭证，
+  等待时长与凭证新鲜度彻底解耦；用户凭证由中台 MCP 在工具调用时
+  按 session_id 实时解析（§7）；
 - **run.queued 事件**：受理即发 `run.queued`（带队列位置），中台从
   事件流直接渲染"前面还有 N 条消息在处理"——队列可观测性走事件面，
   中台不需要查 agent 的队列状态；
@@ -238,7 +245,7 @@ agent 自己管（修订六，取代修订四"队列归中台"）。中台退化
   场景（幂等键失效导致重复入队等）；中台收到后退避重试；
 - **幂等**：`idempotency_key` 去重中台重试，防止同一消息重复入队。
 
-附带收益：中台极薄（纯转发 + 事件消费 + 凭证 fetch 接口）；agent
+附带收益：中台极薄（纯转发 + 事件消费 + session 解析）；agent
 多机扩展不需要额外调度层。
 
 代价：agent 侧必须持久化队列（DB 表）——不持久化则 agent 重启会丢
@@ -264,10 +271,11 @@ POST /runs
 → 409 busy                         // 竞态兜底，正常路径不出现（§4.3）
 ```
 
-**队列在 agent 侧，消息不携带 token**（修订六）：中台直接 POST、
-agent 受理即入队（202）。token 由 agent **出队时、run 启动前**向中台
-fetch（§7.1）——消息可以在队列里等很久，token 永远新鲜；中台不排队、
-不维护 busy 台账，方向规则改述为三平面（§8）。
+**队列在 agent 侧，消息不携带任何凭证**（修订七）：中台直接 POST、
+agent 受理即入队（202）。消息可以在队列里等很久，与凭证新鲜度零
+耦合——用户凭证由中台 MCP 在工具调用时按 session_id 实时解析
+（§7）。中台不排队、不维护 busy 台账；方向规则保持命令面/事件面
+两平面（§8）。
 
 **`source` 的语义**：真人消息（`user`）与系统/工作流事件（`workflow`、
 `system`）区别对待——工作流事件（如 approval.created）可以选择进 agent
@@ -317,8 +325,8 @@ fetch（§7.1）——消息可以在队列里等很久，token 永远新鲜；�
 消费方规则：先按 `event_id` 去重，再按 `seq` 排序；`seq` 回退的事件
 说明是重试的旧投递，丢弃。run 终止事件（completed/failed/authorization_lost/
 timed_out）是终态，收到后该 run 的事件通道关闭，迟到的非终态事件一律丢弃。
-注意 `run.authorization_lost` 可能**没有前置的 run.started**——出队取
-凭证失败时 run 未启动即终止（§5.4）。
+注意 `run.authorization_lost` 可能**没有前置的 run.started**——中台 MCP
+在 `tools/list` 阶段即发现授权失效时，run 未产出业务事件即终止（§5.4）。
 
 **心跳**：run 执行期间 agent 至少每 30 秒发一条 `status` 事件（覆盖
 LLM 长思考、长工具调用等无业务事件的时段）。中台的对账巡检以"**心跳
@@ -344,44 +352,39 @@ SSE 更简单且 HTTP 原生；只有"run 中途还要从调用方往里塞消�
   （GitHub/Slack 标准做法；只签 body 不够）；
 - **每对服务、每个方向独立密钥**：中台调 agent API 用 bearer token
   （中台持有），agent 回调中台 webhook 用 HMAC secret（agent 持有），
-  agent 调中台**凭证 fetch 接口**（§7.1）另用一把 agent 服务凭证
-  （agent 持有）——服务间信任，与用户 token 无关，fetch 请求本身
-  不携带任何用户凭证；
+  agent 连中台 MCP 用一把 agent 服务凭证（agent 持有，§7）——
+  服务间信任，与用户凭证无关；
 - 严禁一把全局 key 跨服务对共用——一处泄露全线失守。
 
 ### 5.4 授权失效处理
 
-授权校验收敛为三个时点，**快速路径为主、出队 fetch 为第二道闸、
-run 内路径为竞态兜底**：
+授权校验收敛为两个时点，**快速路径为主、run 内实时解析为兜底**
+（修订七：出队 fetch 闸随 token 机制一并退役）：
 
 **快速路径（收到消息即校验）**：中台收到用户消息后、POST /runs 之前，
 先校验该 agent_user 的授权状态（vault/binding）。已失效 → 直接经
 connection 发 reauth 提示，**不启动 run**——省 LLM 成本、避免空跑、
 用户响应更快。这是绝大多数"授权失效"场景的处理路径。
 
-**出队 fetch 路径（第二道闸）**：消息在 agent 队列等待期间授权失效
-（如用户在另一渠道解绑）→ agent 出队取凭证时，中台 fetch 环节重校验
-授权，失效则返回结构化错误；agent **丢弃该消息、不启动 run**，发终态
-事件 `run.authorization_lost`（可能无前置 run.started，§5.2）。中台
-收到后经 connection 发 reauth 提示；用户完成 reauth 后**需重发消息**
-（排队中的消息不自动补偿重放——避免"用户 reauth 后面对一条过期指令"
-的歧义，v1 从简）。
-
-**run 内路径（竞态兜底）**：run 执行中授权被吊销（出队 fetch 已挡住
-绝大多数启动前失效），走确定性路径，**不经模型**——若不显式约定，会
-出现"模型自己组织一句'需要重新授权' + 中台又发一张 reauth 卡片"的
-双消息冲突：
+**run 内实时解析路径（兜底）**：中台 MCP 对每次工具调用都实时解析
+session_id 并校验授权（§7），授权失效**一触即查**——无论失效发生在
+排队等待期间（用户在另一渠道解绑）还是 run 执行中。走确定性路径，
+**不经模型**——若不显式约定，会出现"模型自己组织一句'需要重新授权'
++ 中台又发一张 reauth 卡片"的双消息冲突：
 
 ```
-1. MCP server（中台）发现用户授权失效（vault 空/刷新失败/内部系统 401）
+1. 中台 MCP 解析 session_id → 用户并校验授权，发现失效
+   （vault 空/刷新失败/内部系统 401）
 2. MCP 返回结构化错误：{"error": "authorization_lost", "detail": "..."}
    ——这是协议级错误码，不是普通工具失败
 3. agent 收到该错误码 → 立即终止 run：
    - 不把错误喂回模型（避免模型生成与中台重复/矛盾的文案）
-   - 发出终态事件 run.authorization_lost
+   - 发出终态事件 run.authorization_lost（tools/list 阶段即发现时
+     可能无前置 run.started，§5.2）
 4. 中台收到该事件 → 经 connection 向用户发 reauth 提示（复用现有限流
    防轰炸，避免多 session 并发失效时重复推送）
-5. 用户完成 reauth 后，后续消息正常路由，无需补偿动作
+5. 用户完成 reauth 后，后续消息正常路由；触发本 run 的消息不自动
+   重放，用户如需再执行须重发（v1 从简）
 ```
 
 对照：MCP 的**普通失败**（超时、业务错误、参数错）仍按常规工具错误
@@ -410,8 +413,9 @@ connection 转发中台失败直接提示用户。agent 侧不为此做特殊容
 
 ## 6. MCP 配置机制
 
-agent 的 MCP 层 = **静态注册表（部署配置）+ 动态凭证（run token 包）+
-每连接 tools/list 过滤**，三层正交。新增业务 MCP 只改配置，不改 agent 代码。
+agent 的 MCP 层 = **静态注册表（部署配置）+ session 引用（服务凭证 +
+X-Session-Id）+ 每连接 tools/list 过滤**，三层正交。新增业务 MCP 只改
+配置，不改 agent 代码。
 
 ### 6.1 注册表
 
@@ -427,11 +431,10 @@ mcp_servers:
       type: static
       token_env: HR_MCP_TOKEN     # 引用环境变量/密钥源，绝不写明文
 
-  - name: midplatform       # ③ 动态鉴权：代用户行动
+  - name: midplatform       # ③ session 解析：代用户行动
     url: http://mid.internal/mcp
     auth:
-      type: per_run
-      token_key: midplatform      # run token 包里的键
+      type: session           # 连接带服务凭证 + X-Session-Id，server 端解析用户（§7）
 ```
 
 三种鉴权类型的判定标准：
@@ -440,35 +443,34 @@ mcp_servers:
 |------|------|------|
 | `none` | 工具不代表任何用户，只读/低敏感 | 内部 wiki 搜索、公共日历 |
 | `static` | 服务级凭证，代表"这个 agent 服务"而非用户 | 共享知识库、HR 服务账号 |
-| `per_run` | **代用户行动**，必须用户级委托 | 审批、提单、含权限过滤的 RAG |
+| `session` | **代用户行动**，按 session_id 实时解析用户 | 审批、提单、含权限过滤的 RAG |
 
-规则一句话：**只要工具会"以用户身份"读写数据，就必须 per_run**。
+规则一句话：**只要工具会"以用户身份"读写数据，就必须 session 型**。
 
 字段职责：
 
 - `name`：agent 侧标识，注册表内唯一，工具前缀来源（见 §6.3）；
-- `token_key`：从 run token 包取凭证的键，与 `name` **解耦**
-  （允许包键 `mp`、server 名 `midplatform` 这类不一致）；
-- **`audience` 不进 agent 配置**：它是签发方（中台）与 MCP server
-  （校验方）之间的约定。agent 对 token 全部职责只有两条：
-  **按 token_key 取、放进 `Authorization` header**。agent 把 token 当
-  完全的不透明字符串——不解码、不校验，token 内部形态（JWT/不透明引用）
-  随便签发方与消费方约定，agent 代码零感知。
+- **`session` 型的连接凭证是固定契约**：agent 在连接上携带
+  `X-Session-Id`（当次 run 的 session_id）+ agent 服务凭证（§5.3/§7）。
+  agent 对 session_id 的全部职责只有两条：**带上、放进连接
+  header**——agent 不解析 session_id 对应的用户、不校验授权，
+  那是 server 侧（中台）的事（§7）。
 
 配置还应覆盖：工具 allowlist/denylist、每 server 超时/重试、`enabled`
 开关（灰度）。
 
-### 6.2 token 走连接层，绝不进 tool 参数
+### 6.2 session 引用走连接层，绝不进 tool 参数
 
 LLM 可见的 `inputSchema` 只有业务字段（`approval_id`、`comment`…）；
-用户身份隐含在连接的 `Authorization: Bearer <token>` 里。MCP server 从
-header 取 token → 验签/解析 → 用 vault 真凭证执行。模型无法注入、
-无法篡改、也看不到凭证。
+用户身份隐含在连接的 `X-Session-Id` + 服务凭证里。MCP server 从
+header 取 session_id → 验服务凭证 → 解析用户并实时校验授权 → 用
+vault 真凭证执行（§7）。模型无法注入、无法篡改、也看不到凭证。
 
-连接生命周期 = run 生命周期：出队后、run 启动前取 token 包（§7.1）→
-建 MCP 会话 → `tools/list`（**带 token**，server 按用户权限动态过滤工具——"未绑定用户
-不给审批工具"在 server 侧落地）→ 工具循环 → run 结束关连接。
-`tools/list` 可按 token 对应的用户缓存（同一用户连续 run 不必每 run 重拉）。
+连接生命周期 = run 生命周期：出队后建 MCP 会话（带服务凭证 +
+X-Session-Id）→ `tools/list`（server 按解析出的用户权限动态过滤工具——
+"未绑定用户不给审批工具"在 server 侧落地）→ 工具循环 → run 结束关
+连接。`tools/list` 可按解析出的用户缓存（同一用户连续 run 不必每 run
+重拉）。
 
 **工具结果的防注入包装**：MCP 工具返回值会进入 session 历史、在后续 run
 中再次喂给 LLM——包装责任与 §5.1 一致，**在 agent 构造 prompt 的统一
@@ -493,107 +495,95 @@ header 取 token → 验签/解析 → 用 vault 真凭证执行。模型无法�
 
 | 现在（进程内） | MCP 化后 |
 |----------------|----------|
-| `ToolContext(agent_user_id, run_id, internal)` 由 harness 注入 | run token 由 harness 放进连接 header |
+| `ToolContext(agent_user_id, run_id, internal)` 由 harness 注入 | session_id + 服务凭证由 harness 放进连接 header |
 | `tool.handler(ctx, args)` | `tools/call(name, arguments)` → server 端从连接取上下文 |
 | 模型只见 `Args` schema | 不变，模型只见 `inputSchema` |
 
 现有 ToolContext 机制不用推翻，只是从"函数参数注入"变成"连接鉴权注入"，
 凭证物理上不可能出现在模型可见的任何字段里。
 
-### 6.5 第三方 MCP 的用户解析
+### 6.5 第三方 MCP 的用户解析（v1 不适用）
 
-per_run token 里的 `user_ref` 是**不透明引用**，只有签发方（中台）能解析
-回真实用户。中台自己的 MCP server 直接查库解析，没有这个问题；但第三方
-MCP server 拿到 token 后无法自行定位用户，必须二选一：
+修订七退役 run token 后，agent 的 MCP 调用只携带 session_id + 服务
+凭证，而 **session_id 只有中台能解析回用户**（映射表在中台手里，
+§4）。第三方 MCP server 无法自行解析——因此 `session` 鉴权型在 v1
+**不适用于第三方 MCP**，第三方只能用 `none`/`static`。
+
+将来若需要第三方"代用户行动"的工具，演进选项：
 
 | 方案 | 做法 | 取舍 |
 |------|------|------|
-| **(a) introspection（默认）** | 中台提供 `POST /token/introspect`：token → `{uid, 权限, exp}`。第三方 server 验签通过后再调一次 introspection 确认有效性 | 多一次内网调用；中台是唯一解析方，语义最干净 |
-| (b) 共享 uid 体系 | 约定第三方与中台共享同一 uid 编码，token 里直接带 | 省一次调用，但 user_ref 不再是"不透明"的，签发格式变更影响所有 server |
+| **(a) resolve 端点（默认）** | 中台提供 `POST /session/resolve`：服务凭证 + session_id → `{agent_user_ref, 授权状态}`。第三方 server 每 run 调一次、run 内缓存 | 多一次内网调用；中台是唯一解析方，语义最干净 |
+| (b) 恢复签名委托票据 | 为第三方场景重新引入短 TTL 签名断言 | 把签发/TTL/吊销窗口整套机制带回来（§7 修订历史），确有需求才值得 |
 
-默认 (a)；只有当某个第三方对延迟极敏感、且愿意接受 uid 编码耦合时才用 (b)。
-新增 per_run 类型的第三方 MCP 前，先确认它接入了 introspection。
+新增"代用户行动"的第三方 MCP 前，先落地 (a)。
 
-## 7. 身份与凭证：run 级委托 token
+## 7. 身份与凭证：session_id 实时解析（修订七）
 
-### 7.1 粒度与签发时机：run 级、出队时 fetch
+修订七**整体退役 run 级委托 token 机制**（修订三惰性签发 → 修订四随
+dispatch 签发 → 修订六出队 fetch 的演进至此终结），替换为等价但更简单
+的机制：**agent 调 MCP 只携带 session_id，中台实时解析用户**。
 
-run 级而非 session 级。签发时机为 **agent 出队时 fetch**：队列归
-agent（§4.3），消息可能在队列里等很久，token 只在轮到执行时才取：
+### 7.1 机制
 
 ```
-agent：出队 → 配置了 per_run MCP？
-       是 → POST 中台 /credentials/fetch {run_id, token_keys: [...]}
-            → 中台此刻重校验授权、签发 token 包返回
-       否 → 不取，直接跑
-       → run 启动：带 token 做 tools/list → 工具循环 → run 结束即弃
+agent → 中台 MCP 连接携带：
+  {agent 服务凭证, X-Session-Id, X-Run-Id}
+
+中台 MCP 处理（每连接、每工具调用）：
+  验 agent 服务凭证（§5.3）
+  → session_id → agent_user（查自己的映射表，§4）
+  → 实时校验授权（vault/binding 表）
+  → 用 vault 真凭证执行 → 调内部系统
 ```
 
-为什么这个时机成立：**fetch 时刻 ≈ 执行开始时刻**，不存在"排队时长
-vs token TTL"的缝隙——TTL 只需覆盖"run 超时 + 余量"（约 10 分钟），
-短 TTL 原则不受损；排队中的消息不携带任何 token（队列 DB 里只有
-消息，没有凭证）。fetch 失败语义干净：**run 不启动、消息留队重试**，
-零 LLM 成本浪费。
+为什么这个机制成立：
 
-方向规则改述为三平面（§8）：这个 fetch 是唯一的 agent→中台同步调用，
-是窄的"凭证面"接口；用 agent 服务凭证鉴权（§5.3），请求不携带用户凭证。
+- **session_id 是 agent 自己的 key**：agent 没有用户概念，但有
+  session_id——不需要发明任何新的"身份传递"概念；
+- **解析不需要跨系统协作**：agent_user↔session 映射与 vault 都在中台
+  手里（§4），解析就是一次进程内 DB 查询；
+- **队列零凭证**：消息在队列里等多久都与凭证新鲜度彻底解耦——修订四～六
+  围绕"签发时机 vs 排队时长 vs TTL"的问题类从根上消失；
+- **无 TTL、无存储、无多机问题**：不存在任何签发物，"token 存哪里、
+  多机怎么同步、何时过期"这些问题不存在（旧 §7.2 整体作废）。
 
-授权竞态：排队期间失效 → 出队 fetch 时发现（§5.4 第二道闸）；run
-执行中被吊销 → `run.authorization_lost`（§5.4 run 内路径）。
+纯聊天 run（未配置 session 型 MCP）不发起任何 MCP 调用，天然零凭证
+开销。
 
-修订沿革：修订三为此时机引入过惰性签发（当时队列在 agent 侧，因破坏
-方向纯性被否）；修订四把队列移到中台、token 改随 POST 携带；修订六
-队列回归 agent 侧、恢复惰性签发，但收敛为窄凭证面接口，并增加
-"按需 fetch"（纯聊天 run 不取）。
+### 7.2 安全前提
 
-run 级而非 session 级的理由：
+**session_id 是标识符，不是凭证**——它本身不证明任何事。因此：
 
-1. **agent 不持久化任何凭证**：token 只活在 run 期间；
-2. **爆炸半径与审计对齐 run**：泄露只影响一个 run；token ↔ run ↔ 工具
-   调用三方可对账；
-3. **吊销天然成立**：run 结束/失败即失效。
+- **agent 服务凭证是硬前提**：没有服务凭证校验，泄露的 session_id 就是
+  裸冒充。服务凭证与 session_id 必须成对出现，缺一不可；
+- session_id 由中台生成（§3.1）、不透明随机、不可猜测；
+- agent 服务凭证是服务间信任（§5.3），与用户凭证无关；中台对两层
+  分别校验：服务凭证验"是不是我们家的 agent"，session 解析验"这个
+  run 服务的是哪个用户"。
 
-### 7.2 存储与多机：签发方为唯一事实来源
+### 7.3 解析成本与缓存
 
-中台多机部署时，token 不能只存在签发它的那台机器内存里。结论：
+- 每次工具调用一次映射表查询（DB 主键查，微秒级），可接受；
+- 中台 MCP 可在单个 run 内缓存 session→user（以 X-Run-Id 为缓存键、
+  run 结束即弃）；**授权校验不缓存**——实时查 vault/binding 表，
+  敏感操作本来就要实时校验；
+- 授权吊销**立即生效**：每次调用都解析并校验，不存在任何 TTL 窗口
+  （强于旧 token 机制的"短 TTL + 实时查兜底"）。
 
-- **agent 侧**：run 内存持有、用完即弃。一次 run 只在一台 agent 机器上
-  执行，这没有多机问题；
-- **中台（签发/校验方）侧**：token 做成**自包含签名断言（JWT 形态）+
-  短 TTL（10–15 分钟）**。签名密钥是部署配置（所有机器相同，或非对称
-  私钥签、各机器持公钥验），任何机器离线验签，**不需要共享存储、不需要
-  回源签发机**；
-- 吊销用短 TTL 兜底 + **敏感操作前实时查授权**（查中台自己的
-  vault/绑定表——DB 天然多机一致）；
-- `jti` 留作防重放钩子，内网 v1 可不做；若将来出现秒级吊销的合规要求，
-  叠加 `jti` 黑名单即可，架构不变。
+### 7.4 边界、对比与修订沿革
 
-备选方案"不透明 token + 共享 Redis"也可行（可即时吊销、多一次读依赖），
-作为演进选项记录，v1 不采用。
-
-### 7.3 token 是委托票据，不是 OAuth token
-
-中台 vault 存真正的长期 OAuth token；run token 只是"本次 run 代表该用户
-行动"的短期凭证，MCP server 拿它向中台解析回真实授权。**agent 全程见不到
-真凭证**。
-
-边界情况：
-
-- run 重试/重放：每次尝试新 token，旧的随旧 run 作废；
-- run 结束后的动作（点卡片、审批编辑重发）：走中台业务路径 + 中台自己的
-  vault，不经过 agent，不存在"run 结束后还要用 token"的场景；
-- 将来若出现"run 之外 agent 还要活动"（定时跟进 run），那也是新 run
-  新 token。
-
-### 7.4 签发约束
-
-- aud 严格限定为当次 run 真正需要的 server（即 fetch 请求里 `token_keys`
-  对应的目标），**不签万能 token**；
-- fetch 接口只返回该 run **实际可用**的 server 凭证：缺失的 server 对
-  本 run 直接不可用（`tools/list` 跳过），而不是运行到一半才失败；
-- **允许部分签发、允许空包**：`source=workflow/system` 的 run（如工作流
-  自动通知）可能不需要任何 per_run 工具——此时返回空包，**不报错**；
-  agent 侧对空包的处理是"本次 run 只有 builtin 工具可用"，正常继续。
+- agent 的全部职责只有两条：**连接上带 session_id + 服务凭证、透传
+  X-Run-Id**（§12.2）。不解析、不校验、不存储；
+- run 之外的动作（点卡片、审批编辑重发）走中台业务路径 + 中台自己的
+  vault，与本机制无关；
+- 与旧 run token 对比：token 带来签发时机、TTL、多机存储、吊销窗口、
+  凭证面整套机制，只为承载"委托证明"；session_id + 服务凭证在
+  "内网 + agent 是唯一 MCP 客户端 + 中台是唯一解析方"的信任模型下
+  达到等价安全，机制面小得多。将来第三方 MCP 需要"代用户行动"时
+  （§6.5）再评估 resolve 端点或签名委托票据；
+- 修订沿革：修订三惰性签发 → 修订四随 dispatch 签发 → 修订六出队
+  fetch → **修订七 token 退役、session_id 实时解析**。
 
 ## 8. 通信方式选型结论
 
@@ -601,16 +591,15 @@ run 级而非 session 级的理由：
 |------|------|------|
 | 中台 → agent | 发消息/起 run、session 管理 | 同步 API（幂等键） |
 | agent → 中台 | 事件流 | 签名 webhook 推送（异步、重试、幂等消费） |
-| agent → 中台 | **凭证 fetch（唯一同步例外）** | 窄 API，仅出队且配置 per_run 时调用（§7.1） |
+| agent → 中台 MCP | 工具调用（带 session_id） | MCP 协议（§6/§7，工具面） |
 | （升级）agent → Web 前端 | 实时事件 | SSE，不用 WebSocket |
 
-原则：**命令用同步 API，事件用 webhook 推送，流式才上 SSE；凭证面是
-窄例外**。方向规则改述为三平面：**命令面**（中台→agent API）、
-**事件面**（agent→中台 webhook）、**凭证面**（agent→中台，仅一个
-fetch 接口）。凭证面不违背"不让中台轮询 agent、让 agent 推事件"——
-它是 run 自身凭证的一次性拉取，只发生在出队时刻，不是轮询循环；
-fetch 失败的退避重试也是消息级留队，不是高频调用。中台收到 409 busy
-后的退避重试属命令重试（§4.3），正常路径不出现 409。
+原则：**命令用同步 API，事件用 webhook 推送，流式才上 SSE**。方向规则
+改述为两平面：**命令面**（中台→agent API）、**事件面**（agent→中台
+webhook）。MCP 工具调用是独立的**工具面**（§2），与前端契约在结构上
+正交——修订七退役了凭证面：agent 对中台业务 API 不再有任何同步调用，
+用户解析发生在工具面内部（§7）。中台收到 409 busy 后的退避重试属命令
+重试（§4.3），正常路径不出现 409。
 
 ## 9. 调研结论：主流 agent 的消息可见性与通信方式
 
@@ -641,9 +630,9 @@ fetch 失败的退避重试也是消息级留队，不是高频调用。中台�
 | 阶段 | 内容 | 退出标准 |
 |------|------|---------|
 | P1 | 抽中台骨架：identity/vault/oauth + internal client + pending_actions 从 agent_core 迁出；中台开始消费 agent 事件 | agent_core 不再持用户凭证 |
-| P2 | 业务工具 MCP 化：审批/RAG 改为中台 MCP server（per_run 鉴权）；agent 侧 MCP host + 配置注册表落地；**agent run 队列 + 出队凭证 fetch 落地**（§4.3/§7.1） | agent_core 内置工具只剩通用能力 |
+| P2 | 业务工具 MCP 化：审批/RAG 改为中台 MCP server（session_id 解析，§7）；agent 侧 MCP host + 配置注册表落地；**agent run 队列落地**（§4.3） | agent_core 内置工具只剩通用能力 |
 | P3 | 前端契约固化：事件类型按 §5.2 定稿；中台成为唯一事件消费方；connection 退化为纯渠道网关 | 渠道消息全链路经中台 |
-| P4 | 体验升级：Web 渠道接 SSE 事件流（打字机效果）；按需启用 token 包多 server | — |
+| P4 | 体验升级：Web 渠道接 SSE 事件流（打字机效果）；多 MCP server 按需启用 | — |
 | P5 | 治理与运维落地（§12）：策略规则上线、OTel 全链路 trace、黄金集评测进 CI、成本台账与配额 | 治理能力生产可用 |
 
 每阶段保持现有测试可跑、服务可独立启动；P1/P2 期间允许新旧路径并存
@@ -653,19 +642,19 @@ fetch 失败的退避重试也是消息级留队，不是高频调用。中台�
 
 修订二定稿了异常路径与生命周期契约（§3.1/§3.2/§4.2/§5.1/§5.2/§5.4/§5.5/
 §6.2/§6.5），修订三修正了身份边界、事件回放对账与心跳（§2/§4.2/§5.2/
-§5.4/§5.5），修订四把调度队列前移中台、token 改回随 dispatch 签发
-（§2/§3/§4.3/§5.1/§5.5/§7.1），修订五补齐治理与运维四件套（§12），
-修订六队列回归 agent 侧、token 改出队时 fetch、方向规则改述为三平面
-（§2/§3/§4.3/§5/§7/§8）。以下为剩余待办：
+§5.4/§5.5），修订四把调度队列前移中台（§2/§3/§4.3/§5.1/§5.5），修订五
+补齐治理与运维四件套（§12），修订六队列回归 agent 侧（§2/§3/§4.3/§5），
+修订七退役 run token、改 session_id 实时解析（§2/§3/§5/§6/§7/§8）。
+以下为剩余待办：
 
 - **事件持久化实现**（§5.2/§5.5 的前置）：按 run 落库的存储选型、
   留存期（建议：run 终态后保留 ≥ 对账窗口 + 审计需求期）、清理策略。
 - **agent run 队列的持久化选型**（§4.3 的前置）：DB 表 vs Redis；
   认领式出队的事务与多机并发行为（含 agent 崩溃后队列槽位释放——
   活跃 run 的租约/心跳超时清理）。
-- **待实现验证**：`tools/list` 按 token 动态返回 + 每 run 拉取（§6.2 已按
-  此设计）；需实测 MCP 会话建立 + 拉清单对 run 首延迟的影响，决定缓存
-  粒度（按用户缓存的失效时机）。
+- **待实现验证**：`tools/list` 按解析出的用户动态返回 + 每 run 拉取
+  （§6.2 已按此设计）；需实测 MCP 会话建立 + 拉清单对 run 首延迟的
+  影响，决定缓存粒度（按用户缓存的失效时机）。
 - session 压缩策略与跨渠道会话归一规则（归中台，待细化）。
 - 审计落地细节：归属与 trace 传播已定（§12.2：业务动作审计在中台、
   对话审计在 agent、run_id 全链路贯穿），存储 schema 与跨系统对账
@@ -694,10 +683,10 @@ fetch 失败的退避重试也是消息级留队，不是高频调用。中台�
 | 运行时护栏（通用） | agent | 工具循环上限、单工具/run 超时、`<<DATA>>` 包装、不泄露凭证——与用户无关，agent 内置 |
 | 业务策略（用户维度） | 中台 MCP server 侧 | 工具白名单、写操作确认要求、限频、审计 |
 
-- **粗策略 = tools/list 过滤**（§6.2 已有）：per_run token 定位用户，
+- **粗策略 = tools/list 过滤**（§6.2 已有）：session 解析定位用户，
   决定工具可见性——"未绑定用户不给审批工具"在 server 侧落地；
 - **细策略 = 执行时校验**：MCP server 每次工具调用按
-  token → 用户 → 策略规则校验（声明式：`{tool, require_confirm,
+  解析出的用户 → 策略规则校验（声明式：`{tool, require_confirm,
   rate_limit, roles}`），不满足返回结构化错误（模型可据此解释）；
 - **策略接管 HITL 决策点**（§4.1）：某类写操作走 pending_action 确认
   还是直接执行，由规则决定，不硬编码在业务代码；
@@ -709,13 +698,14 @@ fetch 失败的退避重试也是消息级留队，不是高频调用。中台�
 **run_id 是全链路关联 ID**（解决原 §11 trace 传播开放问题）：
 
 - **传播**：agent 受理时分配 run_id（随 `POST /runs` 的 202 返回）；
-  agent → MCP 请求头携带 `X-Run-Id` + W3C `traceparent`。agent 不解析
-  其语义，只透传；MCP server / 内部系统调用继续向下传；
+  agent → MCP 连接携带 `X-Session-Id`、`X-Run-Id` + W3C `traceparent`
+  （§7）。agent 不解析其语义，只透传；MCP server / 内部系统调用继续
+  向下传；
 - **日志**：各组件结构化日志带 run_id/session_id；**agent 侧日志不出现
   agent_user**（agent 无用户概念），用户维度视图由中台台账
   run ↔ session ↔ user join 得出；
 - **trace**：OTel 兼容 span——agent 出 run/llm/tool 三类 span；中台出
-  收消息/受理转发/凭证 fetch/事件消费/工具执行 span；
+  收消息/受理转发/事件消费/session 解析/工具执行 span；
 - **指标**：run 时长、首事件延迟、工具调用成功率、MCP 分 server 延迟、
   队列深度、每 run token 用量（§12.4）。
 
@@ -742,8 +732,8 @@ fetch 失败的退避重试也是消息级留队，不是高频调用。中台�
 
 - agent 在终态事件（run.completed/failed）附 `usage`（输入/输出
   tokens、模型、工具调用次数）——符合"全量类型化事件"哲学；
-- 中台台账按 agent_user/session/日聚合（DB）；MCP 工具调用经 token
-  归因到用户，一并计入；
+- 中台台账按 agent_user/session/日聚合（DB）；MCP 工具调用经 session
+  解析归因到用户（§7），一并计入；
 - **配额**：按用户设日 token/成本上限；超限走快速路径（§5.4 同款）
   确定性拒绝并提示，不起 run；
 - 可选演进：模型路由（简单会话走便宜模型）——v1 不做，单模型 +
