@@ -52,7 +52,7 @@ control_plane/
 | `agent_users`、`identity_map_b`、`vault_tokens`、`bind_sessions` | 原样迁移 | identity/vault/OAuth |
 | `pending_actions`、`notices` | 原样迁移 | HITL 与限流通知 |
 | `audit_log` | 原样迁移 | 哈希链保留 |
-| `inbox` | 原样迁移 | 事件消费幂等（source 增 `"agent"`） |
+| `inbox` | 迁移改列 | 事件消费幂等（source 增 `"agent"`）；增 `run_id`/`session_id` 归因列（agent 事件持久化信封归属，消费者与重启恢复都用事件真实值，多 session 时不错归因） |
 | `outbox` | 迁移改向 | 投递目标从 gateway 不变，但 payload 生产方变为 consumers/approvals |
 
 新增表：
@@ -74,6 +74,7 @@ CREATE TABLE usage_records(
   event_id TEXT PRIMARY KEY,
   agent_user_id TEXT NOT NULL,
   session_id TEXT NOT NULL DEFAULT '',
+  run_id TEXT NOT NULL DEFAULT '',
   day TEXT NOT NULL,
   model TEXT,
   input_tokens INTEGER NOT NULL DEFAULT 0,
@@ -151,9 +152,11 @@ event_id 主键保证不重复记账。
 
 分工：**agent 报用量，控制面管预算**（预算是用户维度概念，agent 无用户）。
 
-- `UsageService.record(event_id, uid, session_id, usage)`：终态事件的
+- `UsageService.record(event_id, uid, session_id, run_id, usage)`：终态事件的
   `usage` 落 `usage_records`，主键 event_id（`INSERT OR REPLACE`），回放
-  幂等；`day` 取记账时刻的本地日期；
+  幂等；`day` 取记账时刻的本地日期。**归因用事件信封的 run_id/session_id**
+  （inbox 已持久化这两列，webhook 与对账回放同路径），不按用户反查——
+  将来一个用户多 session 时不会错归因；
 - `day_tokens(uid)`：按 `(agent_user_id, day)` 聚合 input+output；
 - 配额：`daily_token_quota`（默认 0=不限）>0 时，`exceeded(uid)` 为
   当日累计 ≥ 配额；入站快速路径（§4.2 步骤 3）据此确定性拒绝，

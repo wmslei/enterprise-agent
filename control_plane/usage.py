@@ -24,7 +24,8 @@ class UsageService:
         self.conn = conn
         self.s = settings
 
-    async def record(self, event_id: str, agent_user_id: str, session_id: str, usage: dict) -> None:
+    async def record(self, event_id: str, agent_user_id: str, session_id: str, run_id: str,
+                     usage: dict) -> None:
         """One ledger row per terminal event that carried a usage payload."""
         def num(key: str) -> int:
             try:
@@ -37,9 +38,9 @@ class UsageService:
         async with db.tx(self.conn):
             await db.run(
                 self.conn,
-                "INSERT OR REPLACE INTO usage_records(event_id,agent_user_id,session_id,day,model,"
-                "input_tokens,output_tokens,llm_calls,tool_calls,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                event_id, agent_user_id, session_id, today(), model,
+                "INSERT OR REPLACE INTO usage_records(event_id,agent_user_id,session_id,run_id,day,model,"
+                "input_tokens,output_tokens,llm_calls,tool_calls,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                event_id, agent_user_id, session_id, run_id, today(), model,
                 num("input_tokens"), num("output_tokens"), num("llm_calls"), num("tool_calls"), clock.now())
 
     async def day_tokens(self, agent_user_id: str, day: str | None = None) -> int:

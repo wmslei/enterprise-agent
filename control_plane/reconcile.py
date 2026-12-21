@@ -110,7 +110,7 @@ class Reconciler:
             env = Envelope(event_id=ev["event_id"], type=ev["type"],
                            ts=datetime.fromtimestamp(ev["ts"], tz=timezone.utc),
                            data=ev["payload"])
-            await _route(hub, "agent", env, ev["payload"], session_id=session_id)
+            await _route(hub, "agent", env, ev["payload"], session_id=session_id, run_id=run_id)
             enqueued += 1
         if max_seq > after_seq:
             await self._set_cursor(session_id, run_id, max_seq)

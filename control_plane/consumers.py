@@ -15,8 +15,9 @@ async def on_agent_event(hub, row, data: dict) -> None:
     t = row["type"]
     usage = data.get("usage")
     if isinstance(usage, dict) and usage:
-        # terminal events carry per-run usage (docs/05 §12.4); ledger is event-keyed
-        await hub.usage.record(row["event_id"], uid, await hub.sessions.get(uid) or "", usage)
+        # terminal events carry per-run usage (docs/05 §12.4); attribution comes
+        # from the event envelope (persisted on the inbox row), not re-derived
+        await hub.usage.record(row["event_id"], uid, row["session_id"] or "", row["run_id"] or "", usage)
     if t == "message.completed":
         message = data.get("message") or {"type": "text", "text": ""}
         context = data.get("context")
