@@ -24,6 +24,7 @@
 - [docs/03-agent-core.md](docs/03-agent-core.md)：Agent 核心（身份与 vault、session 与 run、工具、Pending Action、确定性工作流、审计）
 - [docs/04-clients.md](docs/04-clients.md)：CLI 与 Web 客户端（重连补发、确认卡片渲染、纯文本安全、验收清单）
 - [docs/05-target-architecture.md](docs/05-target-architecture.md)：目标架构（控制面化演进：纯服务端 Agent、前端契约、MCP 配置与 session_id 实时解析）
+- [docs/06-implementation-plan.md](docs/06-implementation-plan.md)：实现规划（v1 范围切片、模块拓扑、阶段任务与验收标准）
 
 ## 环境要求
 
