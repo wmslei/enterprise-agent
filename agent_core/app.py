@@ -22,7 +22,7 @@ command = APIRouter(dependencies=[Depends(_bearer)])
 
 
 def create_app(settings: Settings | None = None, agent: Agent | None = None) -> FastAPI:
-    settings = settings or Settings()
+    settings = settings or Settings.from_env()
 
     async def _lifespan(app: FastAPI):
         a = agent or await Agent.create(settings)
