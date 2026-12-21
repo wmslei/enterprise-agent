@@ -5,10 +5,10 @@ import re
 import pytest
 
 from common.errors import ApiError
-from connection import bindings, db
-from connection.adapters.base import ChannelInbound
+from gateway import bindings, db
+from gateway.adapters.base import ChannelInbound
 
-from tests.connection.conftest import FakeAdapter
+from tests.gateway.conftest import FakeAdapter
 
 pytestmark = pytest.mark.anyio
 

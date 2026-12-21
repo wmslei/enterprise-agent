@@ -15,16 +15,16 @@ PASSWORD = "ChangeMe123!"  # mock_internal.seed.PASSWORD, demo only
 CHAT_PASSWORD = "secret123"
 
 
-# --- chat channel (connection module) ------------------------------------------
+# --- chat channel (gateway module) ------------------------------------------
 
-def register_chat(conn_url: str, username: str, password: str = CHAT_PASSWORD) -> None:
-    r = httpx.post(f"{conn_url}/chat/register",
+def register_chat(gateway_url: str, username: str, password: str = CHAT_PASSWORD) -> None:
+    r = httpx.post(f"{gateway_url}/chat/register",
                    json={"username": username, "password": password}, timeout=10)
     assert r.status_code == 201, r.text
 
 
-def login_chat(conn_url: str, username: str, password: str = CHAT_PASSWORD) -> str:
-    r = httpx.post(f"{conn_url}/chat/login",
+def login_chat(gateway_url: str, username: str, password: str = CHAT_PASSWORD) -> str:
+    r = httpx.post(f"{gateway_url}/chat/login",
                    json={"username": username, "password": password}, timeout=10)
     assert r.status_code == 200, r.text
     return r.json()["token"]
@@ -33,8 +33,8 @@ def login_chat(conn_url: str, username: str, password: str = CHAT_PASSWORD) -> s
 class ChatWS:
     """A synchronous WS client session against the simple_chat adapter."""
 
-    def __init__(self, conn_url: str, token: str):
-        self.ws = ws_connect(conn_url.replace("http://", "ws://") + "/chat/ws", legacy=True)
+    def __init__(self, gateway_url: str, token: str):
+        self.ws = ws_connect(gateway_url.replace("http://", "ws://") + "/chat/ws", legacy=True)
         self.ws.send(json.dumps({"kind": "hello", "token": token}))
         self.ready = self.recv_kind("ready", timeout=10)
 
@@ -57,7 +57,7 @@ class ChatWS:
                 raw = self.ws.recv(timeout=remaining)
             except TimeoutError:
                 continue
-            except Exception as e:  # connection closed etc.
+            except Exception as e:  # gateway closed etc.
                 raise AssertionError(f"WS error while waiting for {kind!r}: {e}") from e
             frame = json.loads(raw)
             seen.append({k: frame.get(k) for k in ("kind", "code", "text") if k in frame})
@@ -107,9 +107,9 @@ def browser_oauth_bind(link: str, username: str, password: str = PASSWORD) -> st
 def bind_user(services, chat_user: str, internal_user: str,
               timeout: float = 30.0) -> tuple[ChatWS, str]:
     """Register a chat account, connect, and complete the OAuth bind. Returns (ws, token)."""
-    register_chat(services.conn_url, chat_user)
-    token = login_chat(services.conn_url, chat_user)
-    ws = ChatWS(services.conn_url, token)
+    register_chat(services.gateway_url, chat_user)
+    token = login_chat(services.gateway_url, chat_user)
+    ws = ChatWS(services.gateway_url, token)
     assert ws.ready["bound"] is False
     ws.send("你好")
     guide = ws.recv_message(timeout=timeout, pred=lambda f: "绑定" in f.get("text", ""))

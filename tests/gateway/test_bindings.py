@@ -3,7 +3,7 @@
 import pytest
 
 from common.errors import ApiError
-from connection import bindings, conversations, db
+from gateway import bindings, conversations, db
 
 
 pytestmark = pytest.mark.anyio
@@ -58,10 +58,10 @@ async def test_unbind_all(conn):
 
 async def test_no_plaintext_secrets_in_db(conn):
     """binding_states must store only SHA-256 hashes."""
-    from connection.binding_flow import BindingFlow
-    from connection.hub import ConnectionHub
-    hub = ConnectionHub.__new__(ConnectionHub)  # not used; we only need the flow's hashing
-    from connection.config import Settings
+    from gateway.binding_flow import BindingFlow
+    from gateway.hub import GatewayHub
+    hub = GatewayHub.__new__(GatewayHub)  # not used; we only need the flow's hashing
+    from gateway.config import Settings
     flow = BindingFlow(Settings(), conn, None)
     state = await flow._state_for("simple_chat", "alice")
     rows = await db.fetchall(conn, "SELECT state_hash FROM binding_states")

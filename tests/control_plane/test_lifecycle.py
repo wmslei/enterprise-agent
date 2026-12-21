@@ -74,8 +74,8 @@ async def test_binding_removal_deletes_session_when_no_bindings_left(env):
     await env.message("lisi", "你好")
     await env.settle()
     assert env.agent.messages
-    # binding.removed is a connection event; remaining_bindings=0 means the last channel is gone
-    await env.webhook("connection", "binding.removed",
+    # binding.removed is a gateway event; remaining_bindings=0 means the last channel is gone
+    await env.webhook("gateway", "binding.removed",
                       {"agent_user_id": uid, "channel": "feishu", "reason": "offboarding",
                        "remaining_bindings": 0})
     await env.settle()

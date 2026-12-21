@@ -8,17 +8,17 @@ from fastapi import FastAPI
 
 from common.errors import install_error_handlers
 
-from connection import db
-from connection.adapters.simple_chat.adapter import SimpleChatAdapter
-from connection.adapters.simple_chat.routes import create_chat_router
-from connection.api import create_api_router
-from connection.config import Settings
-from connection.hub import ConnectionHub
+from gateway import db
+from gateway.adapters.simple_chat.adapter import SimpleChatAdapter
+from gateway.adapters.simple_chat.routes import create_chat_router
+from gateway.api import create_api_router
+from gateway.config import Settings
+from gateway.hub import GatewayHub
 
-log = logging.getLogger("connection")
+log = logging.getLogger("gateway")
 
 
-def create_app(settings: Settings | None = None, hub: ConnectionHub | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, hub: GatewayHub | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     owns_conn = hub is None
 
@@ -27,7 +27,7 @@ def create_app(settings: Settings | None = None, hub: ConnectionHub | None = Non
         nonlocal hub
         if hub is None:
             conn = await db.connect(settings.db_path)
-            hub = ConnectionHub(settings, conn)
+            hub = GatewayHub(settings, conn)
         adapter = SimpleChatAdapter(hub.conn, max_text=settings.chat_max_text)
         hub.register(adapter)
 
@@ -52,7 +52,7 @@ def create_app(settings: Settings | None = None, hub: ConnectionHub | None = Non
             if owns_conn:
                 await hub.conn.close()
 
-    app = FastAPI(title="enterprise-agent connection", lifespan=lifespan)
+    app = FastAPI(title="enterprise-agent gateway", lifespan=lifespan)
     app.state.settings = settings
     install_error_handlers(app)
     app.include_router(create_api_router(settings))
@@ -72,5 +72,5 @@ def create_app(settings: Settings | None = None, hub: ConnectionHub | None = Non
 
 
 def app_factory() -> FastAPI:
-    """Uvicorn entry point: `uvicorn connection.app:app_factory --factory`."""
+    """Uvicorn entry point: `uvicorn gateway.app:app_factory --factory`."""
     return create_app()

@@ -5,9 +5,9 @@ import pytest
 from common.errors import ApiError
 from common.models import (Delivery, SendContext, SendMessageRequest, TextMessage,
                            UpdateMessageRequest)
-from connection import bindings, conversations, db
+from gateway import bindings, conversations, db
 
-from tests.connection.conftest import FakeAdapter
+from tests.gateway.conftest import FakeAdapter
 
 pytestmark = pytest.mark.anyio
 

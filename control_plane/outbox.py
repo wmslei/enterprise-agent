@@ -5,7 +5,7 @@ import aiosqlite
 
 from control_plane import db
 from control_plane.audit import Audit
-from control_plane.conn_client import ConnClient
+from control_plane.gateway_client import GatewayClient
 from control_plane.errors import Unavailable
 from common import clock
 from common.ids import new_id
@@ -18,9 +18,9 @@ MAX_ATTEMPTS = 8
 class Outbox:
     """Every user-facing message is written here first, then delivered per user in order."""
 
-    def __init__(self, conn: aiosqlite.Connection, connection: ConnClient, audit: Audit):
+    def __init__(self, conn: aiosqlite.Connection, gateway_client: GatewayClient, audit: Audit):
         self.conn = conn
-        self.connection = connection
+        self.gateway_client = gateway_client
         self.audit = audit
         self._kick = asyncio.Event()
 
@@ -83,7 +83,7 @@ class Outbox:
         payload = json.loads(row["payload_json"])
         try:
             if row["kind"] == "send":
-                status, body = await self.connection.send(payload)
+                status, body = await self.gateway_client.send(payload)
             else:
                 rec = await db.fetchone(
                     self.conn, "SELECT * FROM message_records WHERE msg_id=?", (payload["target_msg_id"],))
@@ -95,7 +95,7 @@ class Outbox:
                     await self._dead(row, "target_never_delivered")
                     return "dead"
                 seq = rec["last_seq"] + 1
-                status, body = await self.connection.update(
+                status, body = await self.gateway_client.update(
                     rec["message_ref"], {"seq": seq, "message": payload["message"]})
         except Unavailable as e:
             return await self._retry(row, str(e))

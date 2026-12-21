@@ -18,7 +18,7 @@ def create_api_router(settings) -> APIRouter:
         raw = await request.body()
         ts = request.headers.get("X-Timestamp", "")
         sig = request.headers.get("X-Signature", "")
-        if not signing.verify(settings.k_hub_to_conn, ts, sig, raw):
+        if not signing.verify(settings.k_hub_to_gateway, ts, sig, raw):
             raise ApiError(401, "invalid_signature", "signature check failed")
         return raw
 

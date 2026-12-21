@@ -9,7 +9,7 @@ from tests.harness import FourServices
 
 def test_cli_session_round_trip():
     with FourServices(tempfile.mkdtemp()) as svc:
-        api = Api(svc.conn_url)
+        api = Api(svc.gateway_url)
         api.register("cliuser", "Passw0rd!xyz")
         token = api.login("cliuser", "Passw0rd!xyz")["token"]
 

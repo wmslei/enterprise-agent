@@ -7,8 +7,8 @@ from control_plane.errors import Unavailable
 from common import signing
 
 
-class ConnClient:
-    """Calls the connection module's operation API (C3), signed with K_HUB->CONN."""
+class GatewayClient:
+    """Calls the gateway module's operation API (C3), signed with K_HUB->CONN."""
 
     def __init__(self, settings: Settings, http: httpx.AsyncClient):
         self.s = settings
@@ -16,9 +16,9 @@ class ConnClient:
 
     async def _call(self, method: str, path: str, body: dict) -> tuple[int, dict]:
         raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
-        headers = {"Content-Type": "application/json", **signing.make_headers(self.s.k_hub_to_conn, raw)}
+        headers = {"Content-Type": "application/json", **signing.make_headers(self.s.k_hub_to_gateway, raw)}
         try:
-            r = await self.http.request(method, f"{self.s.conn_api_url}{path}", content=raw, headers=headers)
+            r = await self.http.request(method, f"{self.s.gateway_api_url}{path}", content=raw, headers=headers)
         except httpx.HTTPError as e:
             raise Unavailable(type(e).__name__) from e
         try:

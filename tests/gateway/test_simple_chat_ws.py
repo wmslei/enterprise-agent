@@ -10,15 +10,15 @@ import re
 from starlette.testclient import TestClient
 
 from common import signing
-from connection.app import create_app
-from connection.config import Settings
+from gateway.app import create_app
+from gateway.config import Settings
 
-K_HUB = "dev-only-hub-to-conn-key"
+K_HUB = "dev-only-hub-to-gateway-key"
 
 
 def make_client(tmp_path, **kw) -> TestClient:
     s = Settings(db_path=str(tmp_path / "ws.db"), background=False,
-                 connection_webhook="http://hub.test/webhooks/connection", hub_public_url="http://hub.test", **kw)
+                 gateway_webhook="http://hub.test/webhooks/gateway", hub_public_url="http://hub.test", **kw)
     return TestClient(create_app(s))
 
 

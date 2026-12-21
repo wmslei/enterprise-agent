@@ -10,7 +10,7 @@ from control_plane.agent_client import AgentClient
 from control_plane.approvals import service as approvals
 from control_plane import consumers, inbound
 from control_plane.audit import Audit
-from control_plane.conn_client import ConnClient
+from control_plane.gateway_client import GatewayClient
 from control_plane.config import Settings
 from control_plane.identity.service import IdentityService
 from control_plane.identity.vault import Vault
@@ -40,9 +40,9 @@ class Hub:
         self.oauth = OAuthClient(settings, self.http)
         self.vault = Vault(self.conn, settings, self.oauth, self.audit)
         self.internal = InternalClient(settings, self.vault, self.http)
-        self.conn_client = ConnClient(settings, self.http)
+        self.gateway_client = GatewayClient(settings, self.http)
         self.identity = IdentityService(self.conn, settings, self.audit)
-        self.outbox = Outbox(self.conn, self.conn_client, self.audit)
+        self.outbox = Outbox(self.conn, self.gateway_client, self.audit)
         self.pending = PendingService(self.conn, settings, self.audit)
         self.sessions = Sessions(self.conn, self)
         self.mcp_resolver = Resolver(self)
@@ -76,7 +76,7 @@ class Hub:
         uid = row["agent_user_id"]
         t = row["type"]
         source = row["source"]
-        if source == "connection":
+        if source == "gateway":
             if t == "message.received":
                 await inbound.on_message(self, row, data)
             elif t == "action.invoked":

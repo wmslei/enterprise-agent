@@ -30,7 +30,7 @@ def make_llm(s: Settings):
 class Agent:
     """Pure execution plane container: session store + run queue + run loop + event emitter.
 
-    No user concept, no credentials, no direct contact with connection or internal systems.
+    No user concept, no credentials, no direct contact with gateway or internal systems.
     """
 
     def __init__(self, settings: Settings, conn, *, http: httpx.AsyncClient | None = None, llm=None):

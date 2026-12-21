@@ -6,9 +6,9 @@ import httpx
 import pytest
 
 from common import signing
-from connection import db
+from gateway import db
 
-from tests.connection.conftest import K_CONN
+from tests.gateway.conftest import K_GATEWAY
 
 pytestmark = pytest.mark.anyio
 
@@ -40,8 +40,8 @@ async def test_enqueue_and_deliver_signed(hub, conn):
 
         assert len(fake.requests) == 1
         req = fake.requests[0]
-        assert req.url.path == "/webhooks/connection"
-        assert signing.verify(K_CONN, req.headers.get("X-Timestamp"),
+        assert req.url.path == "/webhooks/gateway"
+        assert signing.verify(K_GATEWAY, req.headers.get("X-Timestamp"),
                               req.headers.get("X-Signature"), req.content)
         env = json.loads(req.content)
         assert env["type"] == "message.received"
@@ -62,7 +62,7 @@ async def test_bad_signature_rejected_by_receiver(hub, conn):
         await hub.hub_outbox.enqueue("au_1", "message.received", {})
         await hub.hub_outbox.process_due()
         req = fake.requests[0]
-        assert signing.verify(K_CONN, req.headers["X-Timestamp"], req.headers["X-Signature"], req.content)
+        assert signing.verify(K_GATEWAY, req.headers["X-Timestamp"], req.headers["X-Signature"], req.content)
         assert not signing.verify("wrong-key", req.headers["X-Timestamp"], req.headers["X-Signature"], req.content)
     finally:
         await client.aclose()

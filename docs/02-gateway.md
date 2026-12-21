@@ -1,6 +1,6 @@
-# 02 · 连接模块（connection）
+# 02 · 网关模块（gateway）
 
-> 对应架构文档 §5、§3.4。连接模块是 Agent 系统面向外部渠道的一侧：**渠道协议适配、外部身份映射（映射 A）、绑定流程、渠道选择与出站路由**。
+> 对应架构文档 §5、§3.4。网关模块是 Agent 系统面向外部渠道的一侧：**渠道协议适配、外部身份映射（映射 A）、绑定流程、渠道选择与出站路由**。
 > 对外接口以 [00-contracts.md](00-contracts.md) 为准，本文定义其内部实现，以及第一阶段唯一的 adapter——简单聊天（simple_chat）。
 
 ## 1. 职责与边界
@@ -12,7 +12,7 @@
 模块由两部分组成：
 
 ```
-connection/
+gateway/
 ├─ 公共部分：映射 A、绑定流程、渠道选择、出站路由、与核心的通信
 └─ adapters/（可插拔）
      ├─ simple_chat   第一阶段，面向 CLI / Web 客户端，对客户端使用 WebSocket
@@ -26,11 +26,11 @@ connection/
 ## 2. 代码结构
 
 ```
-connection/
+gateway/
 ├─ app.py              FastAPI 装配：挂载操作 API（供核心调用）与各 adapter 的路由
 ├─ config.py           环境变量
 ├─ db.py               SQLite
-├─ hub.py              ConnectionHub：adapter 与公共逻辑之间的唯一入口
+├─ hub.py              GatewayHub：adapter 与公共逻辑之间的唯一入口
 ├─ bindings.py         映射 A 的读写、解绑
 ├─ binding_flow.py     未绑定流程：state 生成、限频、链接复用
 ├─ conversations.py    会话路由表
@@ -50,7 +50,7 @@ class ChannelAdapter(Protocol):
     name: str                                   # 渠道名，如 "simple_chat"
     supports_update: bool                       # 是否支持原地更新已发消息
 
-    async def start(self, hub: "ConnectionHub") -> None: ...
+    async def start(self, hub: "GatewayHub") -> None: ...
     async def send(self, target: ChannelTarget, message: Message) -> SendResult: ...
     async def update(self, target: ChannelTarget, channel_message_id: str,
                      message: Message) -> SendResult: ...
@@ -74,7 +74,7 @@ adapter 通过 `hub` 向公共部分上报：
 |------|------|
 | `hub.on_inbound(ChannelInbound)` | 用户发来消息 |
 | `hub.on_action(ChannelAction)` | 用户点击确认/取消 |
-| `hub.on_command(ChannelCommand)` | 连接模块自己处理的命令（目前只有 `/unbind`） |
+| `hub.on_command(ChannelCommand)` | 网关模块自己处理的命令（目前只有 `/unbind`） |
 
 ```python
 class ChannelInbound:
@@ -126,7 +126,7 @@ core_outbox(event_id, agent_user_id, type, data_json, status, attempts,
 
 - `priority`：同一 agent_user 的多个绑定，数字越小越优先，**优先级最高的即"首选渠道"**；默认按绑定先后递增，用户可调整（第一阶段不提供界面）。
 - `binding_states` 只存 state 的 SHA-256 哈希，明文只出现在发给用户的链接里。
-- `conversations.conversation_id` 由连接模块生成并交给核心；核心回传它，连接模块据此找回渠道与元数据。
+- `conversations.conversation_id` 由网关模块生成并交给核心；核心回传它，网关模块据此找回渠道与元数据。
 
 ## 5. 入站流程
 
@@ -150,11 +150,11 @@ adapter.on_inbound
 
 ### 5.2 命令
 
-`/unbind` 由连接模块直接处理，不进核心：把该渠道身份的绑定置为 `unbound`，回复"已解除绑定"，并向核心发 `binding.removed` 事件（见 00 文档 §3.3）。其他以 `/` 开头的文本（如 `/stop`）**原样当消息转给核心**，由核心解释。
+`/unbind` 由网关模块直接处理，不进核心：把该渠道身份的绑定置为 `unbound`，回复"已解除绑定"，并向核心发 `binding.removed` 事件（见 00 文档 §3.3）。其他以 `/` 开头的文本（如 `/stop`）**原样当消息转给核心**，由核心解释。
 
 ### 5.3 向核心投递（core_outbox）
 
-- worker 取到期记录，`POST {CORE_WEBHOOK_URL}/webhooks/connection`，信封与签名见 00 文档 §2.2、§3.1，密钥 `K_CONN→CORE`
+- worker 取到期记录，`POST {CORE_WEBHOOK_URL}/webhooks/gateway`，信封与签名见 00 文档 §2.2、§3.1，密钥 `K_GATEWAY→CORE`
 - `2xx` → `sent`；网络错误、`429`、`5xx` 按 `1s、5s、30s、2m、10m…` 重试，最多 8 次后 `dead`；其他 `4xx` 直接 `dead`
 - **同一 `agent_user_id` 的事件严格按入库顺序串行投递**，队首未成功（或未 dead）时后面的事件等待；不同用户互不阻塞。这样用户连发两条消息不会因重试而乱序
 - 重试时 `event_id` 不变
@@ -230,20 +230,20 @@ adapter.on_inbound
 
 - 以 `message_refs.last_seq` 做乐观检查：请求 `seq` ≤ 已处理值 → 返回 `200 {"applied": false}`；否则**原子地**推进 `last_seq` 再投递（并发更新不会让旧版本覆盖新版本）
 - 对 `message_deliveries` 里每个渠道：`supports_update` 为真则调 `adapter.update`，否则调 `adapter.send` 追加新消息
-- `message_ref` 不存在 → `404`。`message_ref` 由连接模块签发且不可猜测，更新只能作用于它所记录的那组投递目标
+- `message_ref` 不存在 → `404`。`message_ref` 由网关模块签发且不可猜测，更新只能作用于它所记录的那组投递目标
 
 ### 7.4 账号被禁用时
 
-连接模块不判断 agent_user 状态。映射 A 保留；核心收到消息后判定用户已禁用，通过 `POST /messages` 回复"账号不可用"。连接模块只负责把这条消息送达。
+网关模块不判断 agent_user 状态。映射 A 保留；核心收到消息后判定用户已禁用，通过 `POST /messages` 回复"账号不可用"。网关模块只负责把这条消息送达。
 
 ## 8. 通信安全
 
 | 方向 | 校验 |
 |------|------|
-| 核心 → 连接模块 API | `K_CORE→CONN` 验签，时间窗 300 秒（00 文档 §2.2）；失败 `401` |
-| 连接模块 → 核心 webhook | `K_CONN→CORE` 签名 |
+| 核心 → 网关模块 API | `K_CORE→GATEWAY` 验签，时间窗 300 秒（00 文档 §2.2）；失败 `401` |
+| 网关模块 → 核心 webhook | `K_GATEWAY→CORE` 签名 |
 
-连接模块不持有、也不转发任何内部令牌。`channel_metadata`、渠道身份、`display_name` 之外的内容不写入日志；消息正文默认不记日志。
+网关模块不持有、也不转发任何内部令牌。`channel_metadata`、渠道身份、`display_name` 之外的内容不写入日志；消息正文默认不记日志。
 
 ## 9. simple_chat adapter
 
@@ -324,7 +324,7 @@ class ChannelAction:
     metadata: dict
 ```
 
-公共部分用 `(channel, channel_user_id)` 查映射 A 得到点击者的 `agent_user_id`，生成 `action.invoked`。**连接模块不判断点击者是否有权处理该 token**，那是核心的职责（核心比对 Pending Action 绑定的用户）。点击者未绑定时，回复引导绑定，不进核心。
+公共部分用 `(channel, channel_user_id)` 查映射 A 得到点击者的 `agent_user_id`，生成 `action.invoked`。**网关模块不判断点击者是否有权处理该 token**，那是核心的职责（核心比对 Pending Action 绑定的用户）。点击者未绑定时，回复引导绑定，不进核心。
 
 ## 10. 配置
 
@@ -332,9 +332,9 @@ class ChannelAction:
 |------|------|
 | `CORE_WEBHOOK_URL` | 核心地址，如 `http://localhost:8000` |
 | `CORE_PUBLIC_URL` | 核心对**用户浏览器**可达的地址，用于绑定链接 |
-| `K_CONN_TO_CORE` / `K_CORE_TO_CONN` | 两个方向的签名密钥 |
+| `K_GATEWAY_TO_CORE` / `K_CORE_TO_GATEWAY` | 两个方向的签名密钥 |
 | `CHAT_ALLOW_REGISTER` | 是否允许自助注册渠道账号 |
-| `DB_PATH` | 默认 `data/connection.db` |
+| `DB_PATH` | 默认 `data/gateway.db` |
 
 ## 11. 安全不变式
 
@@ -343,12 +343,12 @@ class ChannelAction:
 3. 绑定 state 一次性、10 分钟有效、只存哈希；确认时校验并使用在同一事务内完成
 4. 回复投递前校验 `conversation` 属于 `to`；否则降级为 push，不向他人会话投递
 5. 点击者身份取自已认证的连接，不取自消息内容
-6. 连接模块不持有内部令牌、内部 uid；日志不记录消息正文、state、会话令牌
+6. 网关模块不持有内部令牌、内部 uid；日志不记录消息正文、state、会话令牌
 7. 出站渲染时，`Message` 里的文本一律视为不可信纯文本
 
 ## 12. 验收清单
 
-自动化测试位于 `tests/connection/`；契约层面用例见 00 文档 §9。
+自动化测试位于 `tests/gateway/`；契约层面用例见 00 文档 §9。
 
 **映射与身份**
 - [ ] 未绑定身份发消息：不产生 `message.received`，收到绑定链接

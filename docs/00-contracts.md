@@ -1,22 +1,22 @@
 # 00 · 模块间契约
 
-> 本文定义三个模块（连接模块、Agent 核心、内部系统）之间的全部对接接口。
+> 本文定义三个模块（网关模块、Agent 核心、内部系统）之间的全部对接接口。
 > 总体设计见 [架构文档](architecture.md) §8；各模块内部实现见 `01`～`04` 文档。
 > 契约的代码形态是 `common/` 下的 pydantic 模型，本文是它们的规范来源。
 
 ## 1. 总览
 
 ```
-连接模块 ──webhook──► 核心 ◄──webhook── 内部系统
-连接模块 ◄──操作 API── 核心 ──操作 API──► 内部系统
+网关模块 ──webhook──► 核心 ◄──webhook── 内部系统
+网关模块 ◄──操作 API── 核心 ──操作 API──► 内部系统
 浏览器   ──OAuth 回调──► 核心   （仅绑定流程）
 ```
 
 | # | 接口 | 提供方 | 调用方 | 认证 |
 |---|------|--------|--------|------|
-| C1 | `POST /webhooks/connection` | 核心 | 连接模块 | HMAC 签名（密钥 `K_CONN→CORE`） |
+| C1 | `POST /webhooks/gateway` | 核心 | 网关模块 | HMAC 签名（密钥 `K_GATEWAY→CORE`） |
 | C2 | `POST /webhooks/internal` | 核心 | 内部系统 | HMAC 签名（密钥 `K_INTERNAL→CORE`） |
-| C3 | 连接模块操作 API（§5） | 连接模块 | 核心 | HMAC 签名（密钥 `K_CORE→CONN`） |
+| C3 | 网关模块操作 API（§5） | 网关模块 | 核心 | HMAC 签名（密钥 `K_CORE→GATEWAY`） |
 | C4 | 内部系统操作 API（§6） | 内部系统 | 核心 | 用户令牌（OAuth Bearer） |
 | C5 | OAuth 绑定入口与回调（§7） | 核心 | 用户浏览器 | state + 浏览器 cookie |
 
@@ -32,7 +32,7 @@
 - 请求/响应均为 `application/json; charset=utf-8`；路径带版本前缀，下文省略 `/v1`。
 - 时间一律 ISO 8601 UTC，如 `2026-12-17T12:00:00Z`。
 - ID 均为不透明字符串，调用方不得解析其结构：`agent_user_id`（如 `u_12345`）、`event_id`、`msg_id`、`message_ref`、`action_token`。
-- `content` 文本为 UTF-8，单条上限 16 KB；超出由连接模块截断并提示用户。
+- `content` 文本为 UTF-8，单条上限 16 KB；超出由网关模块截断并提示用户。
 
 ### 2.2 服务间签名（C1、C2、C3）
 
@@ -67,7 +67,7 @@
 ### 2.4 重试与幂等
 
 - **发送方重试**：仅对网络错误、429、5xx；指数退避 `1s → 5s → 30s → 2m → 10m`，最多 8 次，之后进入死信并告警。
-- **幂等键**：webhook 用 `(来源, event_id)`；核心调连接模块用 `msg_id`；审批决定用 `Idempotency-Key` 头。
+- **幂等键**：webhook 用 `(来源, event_id)`；核心调网关模块用 `msg_id`；审批决定用 `Idempotency-Key` 头。
   同一键的重复请求返回**与首次相同的结果**，不重复产生副作用。
 - **顺序**：不保证跨事件顺序。核心对同一 `agent_user_id` 的事件按到达顺序在 inbox 中串行处理；
   状态类事件（如 `approval.changed`）带 `version`，核心以版本号判新旧，旧版本事件忽略。
@@ -103,7 +103,7 @@
 - **入队前不做业务处理**，所以 202 的延迟与 agent 运行时间无关。
 - 入队成功之后的失败（如用户被禁用）由核心通过操作 API 通知用户，不会反映在 webhook 响应里。
 
-### 3.3 连接模块事件 `POST /webhooks/connection`
+### 3.3 网关模块事件 `POST /webhooks/gateway`
 
 #### `message.received` 用户发来消息
 
@@ -124,11 +124,11 @@
 
 | 字段 | 说明 |
 |------|------|
-| `agent_user_id` | 连接模块已通过映射 A 归一化的身份。**核心只信任此字段**，不接受其他身份信息 |
-| `message_id` | 连接模块生成的消息 ID，用于核心回复时 `reply_to` |
+| `agent_user_id` | 网关模块已通过映射 A 归一化的身份。**核心只信任此字段**，不接受其他身份信息 |
+| `message_id` | 网关模块生成的消息 ID，用于核心回复时 `reply_to` |
 | `context.conversation_id` | 渠道无关的会话标识，核心原样回传，用于"原渠道就地回复" |
 | `context.scope` | `direct`（私聊）或 `group`（群聊，第一阶段不启用，字段预留）。群聊时 `agent_user_id` 为发消息者 |
-| `context.channel_metadata` | 渠道私有信息，**核心不解析，只透传**回给连接模块 |
+| `context.channel_metadata` | 渠道私有信息，**核心不解析，只透传**回给网关模块 |
 | `attachments` | 第一阶段恒为 `[]`，预留 |
 
 核心不应出现任何渠道概念（open_id、渠道名）；`channel_metadata` 对核心是不透明黑盒。
@@ -139,7 +139,7 @@
 { "agent_user_id": "u_12345", "channel": "simple_chat", "reason": "user_request", "remaining_bindings": 1 }
 ```
 
-由连接模块在用户自行解绑（如 `/unbind` 命令）时发出，核心据此审计；`remaining_bindings` 为 0 时核心可决定是否清理令牌。
+由网关模块在用户自行解绑（如 `/unbind` 命令）时发出，核心据此审计；`remaining_bindings` 为 0 时核心可决定是否清理令牌。
 核心发起的解绑（§5.4）不产生此事件。这里的 `channel` 仅用于审计，不得进入业务逻辑。
 
 #### `action.invoked` 用户点击确认/取消
@@ -185,7 +185,7 @@
 
 ## 4. 核心发出的消息模型
 
-核心对连接模块只表达"**发给谁、发什么**"，消息类型与渠道无关。
+核心对网关模块只表达"**发给谁、发什么**"，消息类型与渠道无关。
 
 ### 4.1 `Message` 联合类型（字段 `type`）
 
@@ -194,7 +194,7 @@
 { "type": "text", "text": "你有 2 条待办" }
 ```
 
-**`confirm_request`** 需要人确认的动作（卡片、邮件链接、命令行提示均由连接模块渲染）
+**`confirm_request`** 需要人确认的动作（卡片、邮件链接、命令行提示均由网关模块渲染）
 ```json
 {
   "type": "confirm_request",
@@ -218,10 +218,10 @@
 
 ### 4.2 展示约束
 
-- `title`、`summary`、`details[].value` 里可能含**不可信内容**（如申请事由），连接模块渲染时必须当纯文本处理，不得解释为标记或链接。
-- `actions[].id` 取值只在对应 `action_token` 内有意义，由核心定义；连接模块只回传，不解释。
+- `title`、`summary`、`details[].value` 里可能含**不可信内容**（如申请事由），网关模块渲染时必须当纯文本处理，不得解释为标记或链接。
+- `actions[].id` 取值只在对应 `action_token` 内有意义，由核心定义；网关模块只回传，不解释。
 
-## 5. 连接模块操作 API（C3，核心调用）
+## 5. 网关模块操作 API（C3，核心调用）
 
 ### 5.1 `POST /messages` 发送消息
 
@@ -239,11 +239,11 @@
 |------|------|
 | `msg_id` | 核心生成，**幂等键**；重试时不变 |
 | `to` | agent_user_id。**核心不指定渠道** |
-| `context` | 可选。有则表示这是对某次入站的回复，连接模块优先走原渠道；无则为主动推送 |
+| `context` | 可选。有则表示这是对某次入站的回复，网关模块优先走原渠道；无则为主动推送 |
 | `delivery.mode` | `reply`（就地回复）或 `push`（主动推送）。`reply` 但无可用上下文时降级为 `push` |
 | `delivery.must_deliver` | `true` 时才允许多渠道同发（紧急、必达类），默认 `false` |
 
-连接模块的渠道选择（架构文档 §5.4）：`reply` 走原渠道；`push` 只发首选渠道，失败降级下一渠道；`must_deliver` 才多发。
+网关模块的渠道选择（架构文档 §5.4）：`reply` 走原渠道；`push` 只发首选渠道，失败降级下一渠道；`must_deliver` 才多发。
 
 响应 `200`：
 
@@ -257,8 +257,8 @@
 ```
 
 - `status`：`delivered`（至少一个渠道成功）｜`failed`（全部失败）。`deliveries` 逐渠道给出结果。
-- `message_ref`：连接模块签发的不透明引用，核心保存，用于后续更新这条消息。
-- 用户在连接模块没有任何绑定：`404 not_found`（`details.reason = "no_binding"`）。
+- `message_ref`：网关模块签发的不透明引用，核心保存，用于后续更新这条消息。
+- 用户在网关模块没有任何绑定：`404 not_found`（`details.reason = "no_binding"`）。
 - **`deliveries[].channel` 只用于审计与排障，核心业务逻辑不得依赖它。**
 
 ### 5.2 `PUT /messages/{message_ref}` 更新已发消息
@@ -267,9 +267,9 @@
 { "seq": 2, "message": { "type": "action_result", "status": "success", "text": "已同意" } }
 ```
 
-- `seq` 单调递增；连接模块只接受 `seq` 大于已处理值的更新，旧的忽略（返回 `200`，`applied=false`）。
-- 渠道不支持原地更新（如纯文本命令行）时，连接模块自行降级为追加一条新消息，不报错。
-- 更新频率由核心控制（建议同一消息每秒不超过 1 次），连接模块也可对渠道频控做合并。
+- `seq` 单调递增；网关模块只接受 `seq` 大于已处理值的更新，旧的忽略（返回 `200`，`applied=false`）。
+- 渠道不支持原地更新（如纯文本命令行）时，网关模块自行降级为追加一条新消息，不报错。
+- 更新频率由核心控制（建议同一消息每秒不超过 1 次），网关模块也可对渠道频控做合并。
 
 ### 5.3 `POST /bindings/confirm` 绑定确认
 
@@ -279,7 +279,7 @@
 { "state": "bs_3c9…", "agent_user_id": "u_12345", "display": { "name": "张三", "department": "采购部" } }
 ```
 
-连接模块校验：state 存在、未过期、未使用；该渠道身份未绑定其他 agent_user。成功后写映射 A，向该渠道发"已绑定到 张三（采购部）"，并通知该 agent_user 已有的其他渠道。
+网关模块校验：state 存在、未过期、未使用；该渠道身份未绑定其他 agent_user。成功后写映射 A，向该渠道发"已绑定到 张三（采购部）"，并通知该 agent_user 已有的其他渠道。
 
 | 响应 | 含义 |
 |------|------|
@@ -348,25 +348,25 @@
 
 | 接口 | 说明 |
 |------|------|
-| `GET /oauth/bind?state=<bs_…>` | 绑定入口。连接模块发给用户的链接指向这里 |
+| `GET /oauth/bind?state=<bs_…>` | 绑定入口。网关模块发给用户的链接指向这里 |
 | `GET /oauth/callback?code&state` | 内部系统授权完成后的回调（即注册给内部系统的 `redirect_uri`） |
-| `GET /oauth/reauth?ticket=<…>` | 重新授权入口。令牌失效时由**核心**经 `POST /messages` 把链接发给已绑定用户；回调要求登录身份与映射 B 一致，不再调用连接模块 |
+| `GET /oauth/reauth?ticket=<…>` | 重新授权入口。令牌失效时由**核心**经 `POST /messages` 把链接发给已绑定用户；回调要求登录身份与映射 B 一致，不再调用网关模块 |
 
 流程：
 
 ```
-1. 连接模块生成 state（绑定渠道身份、一次性、10 分钟有效），在渠道里发出 <核心>/oauth/bind?state=…
+1. 网关模块生成 state（绑定渠道身份、一次性、10 分钟有效），在渠道里发出 <核心>/oauth/bind?state=…
 2. 用户打开链接 → 核心：设置一次性 cookie nonce，用 nonce 与 state 派生 OAuth state，302 到内部系统 /oauth/authorize
 3. 用户在内部系统登录并授权 → 内部系统 302 回 /oauth/callback?code&state
 4. 核心校验 cookie nonce 与 state 一致（防登录 CSRF）→ 用 code 换令牌 → GET /api/me
 5. 账号存在且启用？否 → 展示失败页，不继续
 6. 建立/复用 agent_user，令牌写 vault（映射 B）
-7. 核心调连接模块 POST /bindings/confirm（§5.3）
+7. 核心调网关模块 POST /bindings/confirm（§5.3）
 8. 成功 → 展示"绑定成功"；失败 → 展示原因，并清理刚写入的令牌
 ```
 
 安全要点：
-- 核心**不自行判断 state 有效性**，只透传给连接模块，由持有渠道身份的一方裁决。
+- 核心**不自行判断 state 有效性**，只透传给网关模块，由持有渠道身份的一方裁决。
 - cookie nonce 把"发起授权的浏览器"与"回调的浏览器"绑定，防止他人诱导用户完成别人发起的绑定。
 - 第 8 步失败或用户中途放弃产生的令牌，按 TTL 清理。
 - 以内部系统为准入依据：账号不存在或已停用时，绑定失败。
@@ -375,11 +375,11 @@
 
 | 配置 | 持有方 | 用途 |
 |------|--------|------|
-| `K_CONN→CORE` | 连接模块、核心 | 签 / 验 C1 |
+| `K_GATEWAY→CORE` | 网关模块、核心 | 签 / 验 C1 |
 | `K_INTERNAL→CORE` | 内部系统、核心 | 签 / 验 C2 |
-| `K_CORE→CONN` | 核心、连接模块 | 签 / 验 C3 |
+| `K_CORE→GATEWAY` | 核心、网关模块 | 签 / 验 C3 |
 | `OAUTH_CLIENT_ID` / `OAUTH_CLIENT_SECRET` / `OAUTH_REDIRECT_URI` | 核心；内部系统注册 | C5 授权码流程 |
-| `CORE_WEBHOOK_URL`、`CONN_API_URL`、`INTERNAL_API_URL` | 各调用方 | 对端地址 |
+| `CORE_WEBHOOK_URL`、`GATEWAY_API_URL`、`INTERNAL_API_URL` | 各调用方 | 对端地址 |
 
 密钥只放环境变量，不入库、不进日志。
 
@@ -390,8 +390,8 @@
 **签名与幂等**
 - [ ] 签名错误、时间戳超出 300 秒的 webhook 返回 `401`，且不入 inbox
 - [ ] 重复 `event_id` 返回 `202`，核心只处理一次
-- [ ] 用 `K_CONN→CORE` 签名调用 `/webhooks/internal` 返回 `401`（密钥不互通）
-- [ ] 向 `/webhooks/connection` 发 `approval.created`、向 `/webhooks/internal` 发 `message.received` 均返回 `422`
+- [ ] 用 `K_GATEWAY→CORE` 签名调用 `/webhooks/internal` 返回 `401`（密钥不互通）
+- [ ] 向 `/webhooks/gateway` 发 `approval.created`、向 `/webhooks/internal` 发 `message.received` 均返回 `422`
 - [ ] 重复 `msg_id` 调用 `POST /messages`，只投递一次，返回与首次相同的 `message_ref`
 - [ ] 重复 `Idempotency-Key` 的审批决定只生效一次
 

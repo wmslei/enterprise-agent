@@ -4,14 +4,14 @@ from dataclasses import dataclass, fields
 
 log = logging.getLogger("control_plane")
 
-# Development-only defaults, matching mock_internal's and connection's defaults.
+# Development-only defaults, matching mock_internal's and gateway's defaults.
 # Always override outside local demos. Keys are per-direction secrets (docs/06 §6).
 DEV_K_TO_AGENT = "dev-only-to-agent-key"
 DEV_K_AGENT_TO_HUB = "dev-only-agent-to-hub-key"
-DEV_K_CONN_TO_HUB = "dev-only-conn-to-hub-key"
+DEV_K_GATEWAY_TO_HUB = "dev-only-gateway-to-hub-key"
 DEV_K_INTERNAL_TO_HUB = "dev-only-internal-to-hub-key"
 DEV_K_AGENT_MCP = "dev-only-agent-to-hub-mcp-key"
-DEV_K_HUB_TO_CONN = "dev-only-hub-to-conn-key"
+DEV_K_HUB_TO_GATEWAY = "dev-only-hub-to-gateway-key"
 DEV_OAUTH_SECRET = "dev-only-oauth-client-secret"
 DEV_VAULT_KEY = "mH87HzzCddk5o-6BTT150en2DY3c33vNru4n8YY16d4="
 
@@ -20,16 +20,16 @@ DEV_VAULT_KEY = "mH87HzzCddk5o-6BTT150en2DY3c33vNru4n8YY16d4="
 class Settings:
     db_path: str = "data/control_plane.db"
     agent_api_url: str = "http://localhost:8000"  # agent command plane
-    conn_api_url: str = "http://localhost:8002"   # connection ops API
+    gateway_api_url: str = "http://localhost:8002"   # gateway ops API
     internal_api_url: str = "http://localhost:8001"
     internal_public_url: str = ""  # browser-facing internal system URL; defaults to internal_api_url
     hub_public_url: str = "http://localhost:8003"  # browser-facing control plane URL (OAuth links)
     k_to_agent: str = DEV_K_TO_AGENT          # control plane -> agent (Bearer on command plane)
     k_agent_to_hub: str = DEV_K_AGENT_TO_HUB  # agent -> control plane (webhook HMAC)
-    k_conn_to_hub: str = DEV_K_CONN_TO_HUB    # connection -> control plane (webhook HMAC)
+    k_gateway_to_hub: str = DEV_K_GATEWAY_TO_HUB    # gateway -> control plane (webhook HMAC)
     k_internal_to_hub: str = DEV_K_INTERNAL_TO_HUB  # mock_internal -> control plane (webhook HMAC)
     k_agent_mcp: str = DEV_K_AGENT_MCP        # agent -> control plane MCP (Bearer)
-    k_hub_to_conn: str = DEV_K_HUB_TO_CONN    # control plane -> connection (ops API HMAC)
+    k_hub_to_gateway: str = DEV_K_HUB_TO_GATEWAY    # control plane -> gateway (ops API HMAC)
     oauth_client_id: str = "enterprise-agent-hub"
     oauth_client_secret: str = DEV_OAUTH_SECRET
     oauth_redirect_uri: str = ""
@@ -46,7 +46,7 @@ class Settings:
     def __post_init__(self):
         self.hub_public_url = self.hub_public_url.rstrip("/")
         self.agent_api_url = self.agent_api_url.rstrip("/")
-        self.conn_api_url = self.conn_api_url.rstrip("/")
+        self.gateway_api_url = self.gateway_api_url.rstrip("/")
         self.internal_api_url = self.internal_api_url.rstrip("/")
         self.internal_public_url = (self.internal_public_url or self.internal_api_url).rstrip("/")
         self.oauth_redirect_uri = self.oauth_redirect_uri or f"{self.hub_public_url}/oauth/callback"
@@ -56,12 +56,12 @@ class Settings:
         from common.env import load_env
         load_env()
         env = {
-            "db_path": "DB_PATH", "agent_api_url": "AGENT_API_URL", "conn_api_url": "CONN_API_URL",
+            "db_path": "DB_PATH", "agent_api_url": "AGENT_API_URL", "gateway_api_url": "GATEWAY_API_URL",
             "internal_api_url": "INTERNAL_API_URL", "internal_public_url": "INTERNAL_PUBLIC_URL",
             "hub_public_url": "HUB_PUBLIC_URL", "k_to_agent": "K_TO_AGENT",
-            "k_agent_to_hub": "K_AGENT_TO_HUB", "k_conn_to_hub": "K_CONN_TO_HUB",
+            "k_agent_to_hub": "K_AGENT_TO_HUB", "k_gateway_to_hub": "K_GATEWAY_TO_HUB",
             "k_internal_to_hub": "K_INTERNAL_TO_HUB", "k_agent_mcp": "K_AGENT_MCP",
-            "k_hub_to_conn": "K_HUB_TO_CONN", "oauth_client_id": "OAUTH_CLIENT_ID",
+            "k_hub_to_gateway": "K_HUB_TO_GATEWAY", "oauth_client_id": "OAUTH_CLIENT_ID",
             "oauth_client_secret": "OAUTH_CLIENT_SECRET", "oauth_redirect_uri": "OAUTH_REDIRECT_URI",
             "oauth_scopes": "OAUTH_SCOPES", "vault_key": "VAULT_KEY",
             "reconcile_interval": "RECONCILE_INTERVAL",

@@ -1,9 +1,9 @@
-"""Mapping A: channel identity <-> agent_user_id. The connection module never
+"""Mapping A: channel identity <-> agent_user_id. The gateway module never
 stores internal uids; agent_user_id comes from the control plane via the binding flow."""
 
 import json
 
-from connection import db
+from gateway import db
 from common import clock
 
 

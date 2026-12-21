@@ -25,15 +25,15 @@ async def count(env, where="1=1"):
 async def test_bad_signature_and_stale_timestamp_rejected(env):
     await env.bind("zhangsan")
     uid = env.users["zhangsan"]
-    r = await env.webhook("connection", "message.received", MSG(uid), key="wrong-key")
+    r = await env.webhook("gateway", "message.received", MSG(uid), key="wrong-key")
     assert r.status_code == 401 and r.json()["error"]["code"] == "invalid_signature"
 
     body = json.dumps({"event_id": "e1", "type": "message.received",
                        "ts": datetime.now(timezone.utc).isoformat(), "data": MSG(uid)}).encode()
     ts = str(int(time.time()) - 400)
-    r = await env.client.post("/webhooks/connection", content=body,
+    r = await env.client.post("/webhooks/gateway", content=body,
                               headers={"X-Timestamp": ts,
-                                       "X-Signature": signing.sign(env.hub.s.k_conn_to_hub, ts, body)})
+                                       "X-Signature": signing.sign(env.hub.s.k_gateway_to_hub, ts, body)})
     assert r.status_code == 401
     assert await count(env) == 0
 
@@ -42,12 +42,12 @@ async def test_duplicate_event_processed_once(env):
     await env.bind("zhangsan")
     uid = env.users["zhangsan"]
     for _ in range(3):
-        r = await env.webhook("connection", "message.received", MSG(uid), event_id="dup1")
+        r = await env.webhook("gateway", "message.received", MSG(uid), event_id="dup1")
         assert r.status_code == 202
     await env.settle()
     assert await count(env) == 1
     # the fake agent received the message exactly once (no reply exists until an
-    # agent event arrives, so the connection module stays empty here)
+    # agent event arrives, so the gateway module stays empty here)
     assert len(env.agent.messages) == 1
 
 
@@ -55,13 +55,13 @@ async def test_type_must_belong_to_endpoint(env):
     await env.bind("zhangsan")
     r = await env.webhook("internal", "message.received", MSG(env.users["zhangsan"]))
     assert r.status_code == 422 and r.json()["error"]["code"] == "unknown_event_type"
-    r = await env.webhook("connection", "approval.created", {"approval_id": "ap_1", "version": 1,
+    r = await env.webhook("gateway", "approval.created", {"approval_id": "ap_1", "version": 1,
                                                              "approver_uid": "lisi", "applicant_uid": "x"})
     assert r.status_code == 422 and r.json()["error"]["code"] == "unknown_event_type"
 
 
 async def test_invalid_data_rejected_before_enqueue(env):
-    r = await env.webhook("connection", "message.received", {"agent_user_id": "u_x"})
+    r = await env.webhook("gateway", "message.received", {"agent_user_id": "u_x"})
     assert r.status_code == 422 and r.json()["error"]["code"] == "validation_error"
     assert await count(env) == 0
 
@@ -75,8 +75,8 @@ async def test_unmapped_internal_event_is_ignored_not_error(env):
     assert env.conn.messages == {}
 
 
-async def test_unknown_agent_user_from_connection_is_ignored(env):
-    r = await env.webhook("connection", "message.received", MSG("u_doesnotexist"))
+async def test_unknown_agent_user_from_gateway_is_ignored(env):
+    r = await env.webhook("gateway", "message.received", MSG("u_doesnotexist"))
     assert r.status_code == 202
     assert await count(env, "status='ignored'") == 1
 
@@ -85,7 +85,7 @@ async def test_webhook_does_not_wait_for_agent(env):
     await env.bind("zhangsan")
     uid = env.users["zhangsan"]
     env.agent.gate = asyncio.Event()  # agent command plane is slow/unavailable
-    r = await env.webhook("connection", "message.received", MSG(uid))
+    r = await env.webhook("gateway", "message.received", MSG(uid))
     assert r.status_code == 202  # returned without waiting for the agent call
     env.agent.gate.set()
     await env.settle()

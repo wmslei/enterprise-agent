@@ -9,7 +9,7 @@
 |------|---------|
 | 内部身份映射（映射 B）、凭证 vault、session、run 队列、Pending Action、审计日志、inbox/outbox | 渠道身份（open_id、渠道账号）、渠道协议、渠道名称（仅在审计里作为不透明字符串出现，不进入业务逻辑） |
 
-核心对外只有三种动作：**接收两个 webhook**、**调用连接模块 API**、**以用户令牌调用内部系统 API**，另有面向浏览器的 OAuth 绑定页面。
+核心对外只有三种动作：**接收两个 webhook**、**调用网关模块 API**、**以用户令牌调用内部系统 API**，另有面向浏览器的 OAuth 绑定页面。
 默认端口 `8000`。
 
 ## 2. 代码结构
@@ -22,7 +22,7 @@ agent_core/
 ├─ audit.py            审计日志（哈希链）
 ├─ webhooks/
 │  ├─ common.py        验签、信封解析、去重、写 inbox（两个端点共用）
-│  ├─ connection.py    /webhooks/connection，type 白名单
+│  ├─ gateway.py    /webhooks/gateway，type 白名单
 │  └─ internal.py      /webhooks/internal，type 白名单
 ├─ inbox.py            inbox 消费者：每用户串行，把事件分发给处理器
 ├─ handlers/           事件处理器（message / action / approval / user / binding）
@@ -39,8 +39,8 @@ agent_core/
 ├─ tools/              工具注册表与各工具
 ├─ pending/            Pending Action 存储、状态机、类型注册
 ├─ workflows/          确定性工作流：审批通知、按钮回调、模板
-├─ outbox.py           向连接模块投递（先落库再发送）
-└─ clients/            connection_client.py、internal_client.py（签名 / 带用户令牌）
+├─ outbox.py           向网关模块投递（先落库再发送）
+└─ clients/            gateway_client.py、internal_client.py（签名 / 带用户令牌）
 ```
 
 ## 3. 数据模型（SQLite）
@@ -100,11 +100,11 @@ audit_log(id, ts, agent_user_id, actor, action, target, detail_json, prev_hash, 
 
 | 端点 | source | type 白名单 |
 |------|--------|-------------|
-| `/webhooks/connection` | `connection` | `message.received`、`action.invoked`、`binding.removed` |
+| `/webhooks/gateway` | `gateway` | `message.received`、`action.invoked`、`binding.removed` |
 | `/webhooks/internal` | `internal` | `approval.created`、`approval.changed`、`user.disabled`、`user.enabled` |
 
 写 inbox 时确定 `agent_user_id`：
-- `connection` 事件：取自 `data.agent_user_id`
+- `gateway` 事件：取自 `data.agent_user_id`
 - `internal` 事件：用映射 B 把 `approver_uid` / `uid` 转成 `agent_user_id`；**无映射则标记 `ignored`**（该人从未使用过 agent），记审计，不报错
 
 ### 4.2 inbox 消费者
@@ -139,7 +139,7 @@ run 队列（每用户一个 worker，慢）→ 一次一个 run（LLM + 工具�
 
 ### 5.1 agent_user 与映射 B
 
-- `agent_user_id` 随机生成（如 `u_` + 10 位随机串），**不由内部 uid 派生**——它会流向连接模块，不能让内部 uid 泄露到渠道侧
+- `agent_user_id` 随机生成（如 `u_` + 10 位随机串），**不由内部 uid 派生**——它会流向网关模块，不能让内部 uid 泄露到渠道侧
 - 映射 B 一对一（`(system, external_uid)` 唯一）；同一内部账号从另一个渠道再次绑定时**复用**已有 agent_user
 
 ### 5.2 绑定与重新授权
@@ -147,7 +147,7 @@ run 队列（每用户一个 worker，慢）→ 一次一个 run（LLM + 工具�
 绑定入口与回调遵循 00 文档 §7，核心侧的实现：
 
 **`GET /oauth/bind?state=<bs_…>`**
-1. 生成随机 `oauth_state` 与 `nonce`，写 `bind_sessions(kind=bind, bind_state=连接模块的 state, 有效期 10 分钟)`
+1. 生成随机 `oauth_state` 与 `nonce`，写 `bind_sessions(kind=bind, bind_state=网关模块的 state, 有效期 10 分钟)`
 2. 设置 cookie：`bind_nonce=<nonce>`，`HttpOnly`、`SameSite=Lax`、`Path=/oauth`（HTTPS 部署时加 `Secure`）
 3. 302 到内部系统 `/oauth/authorize`，参数 `state=<oauth_state>`
 
@@ -157,18 +157,18 @@ run 队列（每用户一个 worker，慢）→ 一次一个 run（LLM + 工具�
 3. 用 `code` 换令牌；`GET /api/me`：账号不存在或 `status≠active` → 失败页，**不写任何数据**
 4. 映射 B 查 `external_uid`：存在则复用，否则新建 agent_user 与映射
 5. 令牌写 vault，状态 `pending_bind`
-6. 调连接模块 `POST /bindings/confirm`（`state=bind_state`）
+6. 调网关模块 `POST /bindings/confirm`（`state=bind_state`）
    - `200` → vault 置 `active`，展示"绑定成功"，写审计
    - `404/410/409` → 吊销刚拿到的令牌（`/oauth/revoke`），删除 `pending_bind` 记录；若 agent_user 是本次新建的则一并删除；展示失败原因
    - 超时或网络错误（**结果不确定**）→ 保留 `pending_bind`，展示"结果未确认，请在聊天里发一条消息确认；若无响应请重新发起绑定"
-7. `pending_bind` 的令牌 **30 分钟**后清理；若在此之前该 agent_user 的第一条 `message.received` 到达（说明连接模块已写入映射 A），则**就地提升为 `active`**
+7. `pending_bind` 的令牌 **30 分钟**后清理；若在此之前该 agent_user 的第一条 `message.received` 到达（说明网关模块已写入映射 A），则**就地提升为 `active`**
 
-**重新授权（令牌失效后）**：用户已绑定、映射 A 仍在，所以不会重新走连接模块的未绑定流程。核心自己发起：
+**重新授权（令牌失效后）**：用户已绑定、映射 A 仍在，所以不会重新走网关模块的未绑定流程。核心自己发起：
 
 1. 核心生成一次性 `reauth` 票据（`bind_sessions(kind=reauth, agent_user_id=…)`，10 分钟），通过 `POST /messages` 把链接 `<CORE_PUBLIC_URL>/oauth/reauth?ticket=…` 发给该用户
 2. `GET /oauth/reauth?ticket=` 与绑定入口同样设 cookie nonce 并跳转授权
 3. 回调时除上述校验外，还要求 `/api/me` 返回的 `uid` **与映射 B 中该 agent_user 的 uid 相同**，否则拒绝（防止用别人的账号"续期"）
-4. 成功后更新 vault；无需调用连接模块
+4. 成功后更新 vault；无需调用网关模块
 
 ### 5.3 vault
 
@@ -194,7 +194,7 @@ class Vault:
 5. 该用户 inbox 中尚未处理的 `message.received`、`action.invoked`、`approval.*` 置 `ignored`
 6. 写审计
 
-映射 A（连接模块）保留，所以被禁用者继续发消息时，核心能回复"账号不可用"。
+映射 A（网关模块）保留，所以被禁用者继续发消息时，核心能回复"账号不可用"。
 `user.enabled`：状态恢复 `active`；令牌已作废，核心向其发重新授权链接（§5.2）。
 
 ## 6. Session、run 与队列
@@ -352,7 +352,7 @@ class ToolContext:
 → 用审批人令牌 GET /api/approvals/{id}（AuthorizationLost → 发重新授权消息并结束）
 → 单据非 pending 或 version 已过期 → 忽略
 → 创建 Pending Action（allowed_actions=[approve, reject]，source_version=version）
-→ 模板渲染 confirm_request → outbox（mode=push，渠道由连接模块选）
+→ 模板渲染 confirm_request → outbox（mode=push，渠道由网关模块选）
 ```
 
 - 卡片模板字段：标题（`审批：<申请人>的<类型>申请`）、申请人及部门、金额、事由（截断 200 字符，纯文本）、单据版本
@@ -436,7 +436,7 @@ class PendingActionType(Protocol):
 - 用户状态为 `disabled` 时拒绝创建
 - **所有写操作一律需要确认**，包括高权限用户（如领导）；不提供"自动同意"开关
 
-## 11. outbox（向连接模块投递）
+## 11. outbox（向网关模块投递）
 
 - 所有对用户的消息先写 `outbox` 再由 worker 发送，保证"业务状态变化与待发消息同时落库"
 - **每个 `agent_user_id` 串行发送**，保证消息顺序；`msg_id` 在重试间不变（幂等）
@@ -463,8 +463,8 @@ class PendingActionType(Protocol):
 
 | 变量 | 说明 | 默认 |
 |------|------|------|
-| `K_CONN_TO_CORE` / `K_INTERNAL_TO_CORE` / `K_CORE_TO_CONN` | 三组签名密钥 | — |
-| `CONN_API_URL` / `INTERNAL_API_URL` | 对端地址 | — |
+| `K_GATEWAY_TO_CORE` / `K_INTERNAL_TO_CORE` / `K_CORE_TO_GATEWAY` | 三组签名密钥 | — |
+| `GATEWAY_API_URL` / `INTERNAL_API_URL` | 对端地址 | — |
 | `CORE_PUBLIC_URL` | 浏览器可达的核心地址（绑定回调、重新授权链接） | — |
 | `OAUTH_CLIENT_ID` / `OAUTH_CLIENT_SECRET` / `OAUTH_REDIRECT_URI` | 内部系统 OAuth 客户端 | — |
 | `OAUTH_SCOPES` | 申请的 scope | `profile approvals:read approvals:write docs:read` |
@@ -482,7 +482,7 @@ class PendingActionType(Protocol):
 ## 14. 安全不变式
 
 1. **用户隔离**：session、vault、pending、runs 的仓储方法强制带 `agent_user_id`；`ToolContext` 与 `InternalClient` 绑定单个用户且不跨 run 复用；并发的两个用户的 run 互不可见
-2. 核心**只信任**连接模块传来的 `agent_user_id`；点击者身份取自事件而非 `action_token` 的内容
+2. 核心**只信任**网关模块传来的 `agent_user_id`；点击者身份取自事件而非 `action_token` 的内容
 3. 令牌明文不进入工具、提示词、日志；vault 加密存储，只经 `InternalClient` 注入
 4. **模型没有写入能力**：唯一的写类工具 `propose_*` 只创建待确认动作；执行只发生在按钮回调的确定性工作流里
 5. 确认卡片内容来自内部系统回查，不来自模型输出
@@ -495,13 +495,13 @@ class PendingActionType(Protocol):
 
 ## 15. 验收清单
 
-自动化测试位于 `tests/agent_core/`；契约层面用例见 00 文档 §9。测试默认使用 `mock` LLM 与模拟的内部系统/连接模块。
+自动化测试位于 `tests/agent_core/`；契约层面用例见 00 文档 §9。测试默认使用 `mock` LLM 与模拟的内部系统/网关模块。
 
 **身份与 vault**
-- [x] 绑定流程走通：回调 → vault 写入 → 连接模块确认 → 令牌置 `active`
+- [x] 绑定流程走通：回调 → vault 写入 → 网关模块确认 → 令牌置 `active`
 - [x] cookie nonce 缺失或不符的回调被拒绝，且不换取令牌
 - [x] 内部账号停用或不存在：绑定失败，vault 与 agent_user 均无残留
-- [x] 连接模块返回 `410/409`：刚取得的令牌被吊销并删除
+- [x] 网关模块返回 `410/409`：刚取得的令牌被吊销并删除
 - [x] 确认超时（结果不确定）：令牌保持 `pending_bind`；该用户首条消息到达后提升为 `active`；30 分钟未提升则被清理
 - [x] 重新授权：`/api/me` 的 uid 与映射 B 不一致时被拒绝
 - [x] 同一内部账号从第二个渠道绑定：复用同一个 agent_user
@@ -542,7 +542,7 @@ class PendingActionType(Protocol):
 - [x] 领导（高权限用户）的写操作同样需要确认，无任何自动执行路径
 
 **审批工作流**
-- [x] 内部系统事件 `approval.created`：审批人收到确认卡片（经 push，渠道由连接模块选择）
+- [x] 内部系统事件 `approval.created`：审批人收到确认卡片（经 push，渠道由网关模块选择）
 - [x] 审批人无映射 B：事件被 `ignored`，不报错
 - [x] 重复 `event_id`：只发一张卡片
 - [x] `approval.changed` 版本更高：旧卡片置失效；版本更低或相同：忽略
@@ -550,7 +550,7 @@ class PendingActionType(Protocol):
 - [x] `APPROVAL_AI_SUMMARY=true` 时摘要调用不带工具
 
 **outbox 与审计**
-- [x] 连接模块不可达：消息保持 `pending` 并退避重试；恢复后补发，`msg_id` 不变
+- [x] 网关模块不可达：消息保持 `pending` 并退避重试；恢复后补发，`msg_id` 不变
 - [x] 同一用户的多条消息按入库顺序发送
 - [x] 无绑定（`404 no_binding`）：进入 `dead` 并有审计
 - [x] 审计哈希链校验通过；篡改任一记录后校验失败

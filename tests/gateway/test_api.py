@@ -6,10 +6,10 @@ import re
 import pytest
 
 from common import signing
-from connection import bindings, db
-from connection.adapters.base import ChannelInbound
+from gateway import bindings, db
+from gateway.adapters.base import ChannelInbound
 
-from tests.connection.conftest import FakeAdapter, K_HUB, signed_headers
+from tests.gateway.conftest import FakeAdapter, K_HUB, signed_headers
 
 pytestmark = pytest.mark.anyio
 

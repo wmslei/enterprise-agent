@@ -24,34 +24,34 @@ def _inbox(svc, event_id):
 
 
 def test_bad_signature_and_stale_timestamp_never_enqueued(services):
-    r = post_event(services.hub_url, "connection", "not-the-right-key",
+    r = post_event(services.hub_url, "gateway", "not-the-right-key",
                    "message.received", MSG, event_id="evt_bad_sig")
     assert r.status_code == 401
     assert r.json()["error"]["code"] == "invalid_signature"
 
-    r = post_event_stale_ts(services.hub_url, "connection",
-                            services.hub.k_conn_to_hub, "message.received", MSG)
+    r = post_event_stale_ts(services.hub_url, "gateway",
+                            services.hub.k_gateway_to_hub, "message.received", MSG)
     assert r.status_code == 401
 
-    # nothing from the connection source made it into the inbox
+    # nothing from the gateway source made it into the inbox
     rows = read_rows(f"{services.tmpdir}/control_plane.db",
-                     "SELECT COUNT(*) c FROM inbox WHERE source='connection'")
+                     "SELECT COUNT(*) c FROM inbox WHERE source='gateway'")
     assert rows[0]["c"] == 0
 
 
 def test_keys_are_not_interchangeable(services):
-    # K_CONN->HUB key on the internal endpoint
-    r = post_event(services.hub_url, "internal", services.hub.k_conn_to_hub,
+    # K_GATEWAY->HUB key on the internal endpoint
+    r = post_event(services.hub_url, "internal", services.hub.k_gateway_to_hub,
                    "approval.created", APPROVAL)
     assert r.status_code == 401
-    # K_INTERNAL->HUB key on the connection endpoint
-    r = post_event(services.hub_url, "connection", services.hub.k_internal_to_hub,
+    # K_INTERNAL->HUB key on the gateway endpoint
+    r = post_event(services.hub_url, "gateway", services.hub.k_internal_to_hub,
                    "message.received", MSG)
     assert r.status_code == 401
 
 
 def test_event_type_must_match_endpoint(services):
-    r = post_event(services.hub_url, "connection", services.hub.k_conn_to_hub,
+    r = post_event(services.hub_url, "gateway", services.hub.k_gateway_to_hub,
                    "approval.created", APPROVAL)
     assert r.status_code == 422 and r.json()["error"]["code"] == "unknown_event_type"
     r = post_event(services.hub_url, "internal", services.hub.k_internal_to_hub,
@@ -62,7 +62,7 @@ def test_event_type_must_match_endpoint(services):
 def test_duplicate_event_id_returns_202_but_processes_once(services):
     eid = "evt_contract_dup"
     for _ in range(3):
-        r = post_event(services.hub_url, "connection", services.hub.k_conn_to_hub,
+        r = post_event(services.hub_url, "gateway", services.hub.k_gateway_to_hub,
                        "message.received", MSG, event_id=eid)
         assert r.status_code == 202
     assert len(_inbox(services, eid)) == 1
@@ -79,8 +79,8 @@ def test_duplicate_msg_id_delivers_once(services):
     body = json.dumps({"msg_id": "m_dup_contract", "to": au,
                        "message": {"type": "text", "text": "契约消息"}}).encode()
     headers = {"Content-Type": "application/json",
-               **signing.make_headers(services.conn.k_hub_to_conn, body)}
-    url = f"{services.conn_url}/messages"
+               **signing.make_headers(services.gateway.k_hub_to_gateway, body)}
+    url = f"{services.gateway_url}/messages"
     r1 = httpx.post(url, content=body, headers=headers, timeout=10)
     assert r1.status_code == 200, r1.text
     r2 = httpx.post(url, content=body, headers=headers, timeout=10)
@@ -89,7 +89,7 @@ def test_duplicate_msg_id_delivers_once(services):
     assert j1["message_ref"] == j2["message_ref"]
     assert j1["status"] == "delivered" == j2["status"]
 
-    delivered = read_rows(f"{services.tmpdir}/connection.db",
+    delivered = read_rows(f"{services.tmpdir}/gateway.db",
                           "SELECT COUNT(*) c FROM chat_messages WHERE channel_user_id=? "
                           "AND direction='out' AND payload_json LIKE ?",
                           ("ct_msg_user", "%契约消息%"))

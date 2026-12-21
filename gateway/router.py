@@ -9,10 +9,10 @@ from common.errors import ApiError
 from common.ids import new_id
 from common.models import SendMessageResponse
 
-from connection import bindings, conversations, db
-from connection.adapters.base import ChannelTarget
+from gateway import bindings, conversations, db
+from gateway.adapters.base import ChannelTarget
 
-log = logging.getLogger("connection")
+log = logging.getLogger("gateway")
 
 
 class Router:

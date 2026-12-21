@@ -1,4 +1,4 @@
-"""Inbound routing: connection events -> fast-path checks -> agent command plane (docs/08 §4.2).
+"""Inbound routing: gateway events -> fast-path checks -> agent command plane (docs/08 §4.2).
 
 Stateless: no queueing here; the agent owns its own queue.
 """
@@ -23,7 +23,7 @@ async def on_message(hub, row, data: dict) -> None:
             await hub.reply(uid, "账号不可用，请联系管理员。", context)
         return
 
-    await hub.vault.activate(uid)  # first message proves the connection module stored mapping A
+    await hub.vault.activate(uid)  # first message proves the gateway module stored mapping A
     if await hub.vault.status(uid) != "active":
         await hub.notify_reauth(uid)
         return

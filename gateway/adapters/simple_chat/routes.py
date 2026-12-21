@@ -16,9 +16,9 @@ from starlette.websockets import WebSocketDisconnect, WebSocketDisconnected
 from common import clock
 from common.errors import ApiError
 
-from connection import db
+from gateway import db
 
-from connection.adapters.base import ChannelAction, ChannelInbound
+from gateway.adapters.base import ChannelAction, ChannelInbound
 
 
 class RegisterRequest(BaseModel):
@@ -90,7 +90,7 @@ def create_chat_router(settings) -> APIRouter:
             raise ApiError(403, "forbidden", "self registration is disabled")
         if not req.username or not req.password:
             raise ApiError(400, "bad_request", "username and password are required")
-        from connection.adapters.simple_chat import passwords
+        from gateway.adapters.simple_chat import passwords
         existing = await db.fetchone(conn, "SELECT 1 FROM chat_accounts WHERE channel_user_id=?",
                                      req.username)
         if existing:
@@ -103,7 +103,7 @@ def create_chat_router(settings) -> APIRouter:
     @router.post("/chat/login")
     async def login(request: Request, req: LoginRequest):
         conn = request.app.state.conn
-        from connection.adapters.simple_chat import passwords
+        from gateway.adapters.simple_chat import passwords
         row = await db.fetchone(conn, "SELECT password_hash FROM chat_accounts WHERE channel_user_id=?",
                                 req.username)
         if row is None or not passwords.verify_password(req.password, row["password_hash"]):
@@ -172,7 +172,7 @@ def create_chat_router(settings) -> APIRouter:
             await websocket.close(code=4401)
             return
 
-        from connection.adapters.simple_chat.adapter import _Conn
+        from gateway.adapters.simple_chat.adapter import _Conn
         ws_conn = _Conn(websocket)
         await adapter._add(uid, ws_conn)
 

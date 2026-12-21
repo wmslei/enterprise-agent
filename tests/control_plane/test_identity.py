@@ -127,7 +127,7 @@ async def test_reauth_with_right_account_restores_access(env):
         r = await browser.get("/oauth/callback", params={"code": code, "state": q["state"][0]})
     assert r.status_code == 200
     assert await env.hub.vault.status(uid) == "active"
-    assert len(env.conn.confirm_calls) == 1  # reauth does not involve the connection module
+    assert len(env.conn.confirm_calls) == 1  # reauth does not involve the gateway module
 
 
 async def test_token_replay_of_callback_rejected(env):

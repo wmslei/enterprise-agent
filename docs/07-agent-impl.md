@@ -11,7 +11,7 @@
 
 纯执行面：**session store + per-session run 队列 + run 循环 + MCP host +
 事件流**。无用户概念（接口/事件/日志中不出现 `agent_user`）、不持任何
-用户凭证、不直接联系 connection 与内部系统。
+用户凭证、不直接联系 gateway 与内部系统。
 
 ### 包布局（保留 / 新增 / 删除）
 
@@ -43,9 +43,9 @@ agent_core/
 ```
 
 删除理由：identity/vault/OAuth → 控制面；handlers（审批工作流、dispatch）
-→ 控制面；clients（internal、connection）→ 控制面；inbox（connection
+→ 控制面；clients（internal、gateway）→ 控制面；inbox（gateway
 webhook 入站）→ 控制面收消息后经命令面 API 进入；outbox（直发
-connection）→ 被事件流取代；pending/audit → 控制面。
+gateway）→ 被事件流取代；pending/audit → 控制面。
 
 ## 2. 数据库 schema（agent.db）
 
@@ -203,7 +203,7 @@ ToolContext，直接走 mcp/host。
 `k_agent_to_hub`、`k_to_agent`（校验入站 Bearer）、`k_agent_mcp`、
 `hub_mcp_url`（默认 `http://localhost:8003/mcp`）。
 
-删除：conn/internal 相关全部、oauth/vault、pending/notice、
+删除：gateway/internal 相关全部、oauth/vault、pending/notice、
 `approval_ai_summary`。开发默认密钥沿用 dev-only 前缀风格。
 
 ## 7. system_prompt（run/system_prompt.txt）

@@ -1,19 +1,19 @@
-"""ConnectionHub: owns the adapter registry and the service objects, and is
+"""GatewayHub: owns the adapter registry and the service objects, and is
 the single entry point for channel callbacks (docs/02 §2.2)."""
 
 from common import clock
 from common.errors import ApiError
 from common.models import TextMessage
 
-from connection import bindings, conversations, db
-from connection.adapters.base import ChannelInbound, ChannelTarget
-from connection.binding_flow import BindingFlow
-from connection.hub_client import HubOutbox
-from connection.inbound import Inbound
-from connection.router import Router
+from gateway import bindings, conversations, db
+from gateway.adapters.base import ChannelInbound, ChannelTarget
+from gateway.binding_flow import BindingFlow
+from gateway.hub_client import HubOutbox
+from gateway.inbound import Inbound
+from gateway.router import Router
 
 
-class ConnectionHub:
+class GatewayHub:
     def __init__(self, settings, conn):
         self.s = settings
         self.conn = conn
@@ -76,7 +76,7 @@ class ConnectionHub:
 
     async def on_command(self, channel: str, channel_user_id: str, command: str,
                          conversation_ref: str | None = None) -> None:
-        """Slash commands handled by connection itself; everything else is treated
+        """Slash commands handled by gateway itself; everything else is treated
         as ordinary inbound text (docs/02 §5.1)."""
         if command.strip() == "/unbind":
             binding = await bindings.get_active(self.conn, channel, channel_user_id)

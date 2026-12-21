@@ -1,6 +1,6 @@
 # 04 · 客户端（CLI 与 Web）
 
-> 前置阅读：`02-connection.md` §9（simple_chat 协议）、`00-contracts.md` §4（`Message`）。
+> 前置阅读：`02-gateway.md` §9（simple_chat 协议）、`00-contracts.md` §4（`Message`）。
 > 两个客户端只是 simple_chat adapter 的"皮肤"：**只和 adapter 通信，不知道核心与内部系统的存在**。
 
 ## 1. 职责与边界

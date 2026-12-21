@@ -3,7 +3,7 @@ conversation_id that the control plane echoes back on replies."""
 
 import json
 
-from connection import db
+from gateway import db
 from common import clock
 from common.ids import new_id
 

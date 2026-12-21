@@ -1,7 +1,7 @@
 """Fixtures for control-plane (business layer) tests.
 
 The hub is exercised in isolation: mock_internal runs behind an ASGI transport,
-the connection module's ops API and the agent command plane are faked. Agent
+the gateway module's ops API and the agent command plane are faked. Agent
 events are injected by POSTing signed envelopes to /webhooks/agent.
 """
 
@@ -31,8 +31,8 @@ def anyio_backend():
     return "asyncio"
 
 
-class FakeConnection:
-    """Stands in for the connection module's operation API (contract C3)."""
+class FakeGateway:
+    """Stands in for the gateway module's operation API (contract C3)."""
 
     def __init__(self, key: str):
         self.key = key
@@ -144,11 +144,11 @@ class FakeAgent:
 
 
 class HybridTransport(httpx.AsyncBaseTransport):
-    """Hub outbound traffic: internal URLs hit the mock_internal ASGI app, conn URLs the fake."""
+    """Hub outbound traffic: internal URLs hit the mock_internal ASGI app, gateway URLs the fake."""
 
-    def __init__(self, mock_app, fake_conn: FakeConnection):
+    def __init__(self, mock_app, fake_gateway: FakeGateway):
         self._asgi = httpx.ASGITransport(app=mock_app)
-        self._conn = fake_conn
+        self._conn = fake_gateway
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if request.url.host == "internal":
@@ -191,8 +191,8 @@ async def mi_conn(mock_settings):
 
 
 @pytest.fixture
-def fake_conn():
-    return FakeConnection(Settings().k_hub_to_conn)
+def fake_gateway():
+    return FakeGateway(Settings().k_hub_to_gateway)
 
 
 @pytest.fixture
@@ -200,7 +200,7 @@ async def hub_settings(tmp_path):
     # hub_public_url stays at its default: mock_internal seeds its OAuth client
     # with that same redirect URI, and the code exchange validates it.
     return Settings(db_path=str(tmp_path / "hub.db"),
-                    agent_api_url="http://agent", conn_api_url="http://conn",
+                    agent_api_url="http://agent", gateway_api_url="http://gateway",
                     internal_api_url="http://internal",
                     background=False)
 
@@ -211,8 +211,8 @@ def fake_agent(hub_settings):
 
 
 @pytest.fixture
-async def hub(hub_settings, mock_app, fake_conn, fake_agent):
-    http = httpx.AsyncClient(transport=HybridTransport(mock_app, fake_conn))
+async def hub(hub_settings, mock_app, fake_gateway, fake_agent):
+    http = httpx.AsyncClient(transport=HybridTransport(mock_app, fake_gateway))
     agent_http = httpx.AsyncClient(transport=httpx.MockTransport(fake_agent.handler))
     h = await Hub.create(hub_settings, http=http, agent_http=agent_http)
     await h.start()
@@ -232,9 +232,9 @@ async def hub_client(hub):
 
 
 @pytest.fixture
-def env(hub, hub_client, fake_conn, fake_agent, mock_app, mock_settings, mi_conn):
+def env(hub, hub_client, fake_gateway, fake_agent, mock_app, mock_settings, mi_conn):
     e = Env()
-    e.hub, e.client, e.conn, e.agent = hub, hub_client, fake_conn, fake_agent
+    e.hub, e.client, e.conn, e.agent = hub, hub_client, fake_gateway, fake_agent
     e.mock_app, e.mock_settings, e.mi = mock_app, mock_settings, mi_conn
     e.users = {}
 
@@ -254,7 +254,7 @@ def env(hub, hub_client, fake_conn, fake_agent, mock_app, mock_settings, mi_conn
         return r
 
     async def webhook(source: str, type_: str, data: dict, event_id: str | None = None, key: str | None = None):
-        secret = key or (hub.s.k_conn_to_hub if source == "connection" else hub.s.k_internal_to_hub)
+        secret = key or (hub.s.k_gateway_to_hub if source == "gateway" else hub.s.k_internal_to_hub)
         body = json.dumps({
             "event_id": event_id or f"evt_{time.time_ns()}", "type": type_,
             "ts": datetime.now(timezone.utc).isoformat(), "data": data}).encode()
@@ -274,13 +274,13 @@ def env(hub, hub_client, fake_conn, fake_agent, mock_app, mock_settings, mi_conn
                                               **signing.make_headers(hub.s.k_agent_to_hub, body)})
 
     async def message(uid: str, text: str, mid: str | None = None):
-        return await webhook("connection", "message.received", {
+        return await webhook("gateway", "message.received", {
             "agent_user_id": e.users[uid], "message_id": mid or f"m_{time.time_ns()}",
             "context": {"conversation_id": f"c_{uid}", "scope": "direct", "channel_metadata": {"k": "v"}},
             "content": text, "attachments": []})
 
     async def click(uid: str, token: str, action: str, as_uid: str | None = None):
-        return await webhook("connection", "action.invoked", {
+        return await webhook("gateway", "action.invoked", {
             "agent_user_id": e.users[as_uid or uid], "action_token": token, "action_id": action,
             "context": {"conversation_id": f"c_{uid}", "message_ref": "mr_x", "scope": "direct",
                         "channel_metadata": {}}})
@@ -294,7 +294,7 @@ def env(hub, hub_client, fake_conn, fake_agent, mock_app, mock_settings, mi_conn
 
     def tokens_of(uid: str) -> list[str]:
         """Card tokens sent to the user, newest last."""
-        return [m["payload"]["message"]["action_token"] for m in fake_conn.cards(e.users[uid])]
+        return [m["payload"]["message"]["action_token"] for m in fake_gateway.cards(e.users[uid])]
 
     e.bind, e.webhook, e.agent_event, e.message, e.click, e.settle, e.mi_exec, e.tokens_of = (
         bind, webhook, agent_event, message, click, settle, mi_exec, tokens_of)

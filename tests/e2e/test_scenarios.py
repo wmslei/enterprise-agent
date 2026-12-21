@@ -13,9 +13,9 @@ from tests.e2e import helpers as h
 # --- C-34 ------------------------------------------------------------------------
 
 def test_c34_new_user_binds_via_oauth(services):
-    h.register_chat(services.conn_url, "e2e_c34")
-    token = h.login_chat(services.conn_url, "e2e_c34")
-    ws = h.ChatWS(services.conn_url, token)
+    h.register_chat(services.gateway_url, "e2e_c34")
+    token = h.login_chat(services.gateway_url, "e2e_c34")
+    ws = h.ChatWS(services.gateway_url, token)
     try:
         assert ws.ready["bound"] is False
         ws.send("你好")
@@ -120,7 +120,7 @@ def test_c37_two_clients_same_account_sync(services):
     wire protocol): every outbound message reaches both ends, and a card handled
     on one end syncs to the other (docs/04 §6.6 C-37, §6.5 C-33)."""
     ws_a, _ = h.bind_user(services, "e2e_c37", "lisi")
-    ws_b = h.ChatWS(services.conn_url, h.login_chat(services.conn_url, "e2e_c37"))
+    ws_b = h.ChatWS(services.gateway_url, h.login_chat(services.gateway_url, "e2e_c37"))
     try:
         assert ws_b.ready["bound"] is True
 
@@ -157,9 +157,9 @@ def test_c37_two_clients_same_account_sync(services):
 
 def test_disabled_internal_user_cannot_bind(services):
     """qianqi is disabled internally: the OAuth login fails, so no bind can complete."""
-    h.register_chat(services.conn_url, "e2e_disabled")
-    token = h.login_chat(services.conn_url, "e2e_disabled")
-    ws = h.ChatWS(services.conn_url, token)
+    h.register_chat(services.gateway_url, "e2e_disabled")
+    token = h.login_chat(services.gateway_url, "e2e_disabled")
+    ws = h.ChatWS(services.gateway_url, token)
     try:
         ws.send("你好")
         guide = ws.recv_message(pred=lambda f: "绑定" in f.get("text", ""))

@@ -6,9 +6,9 @@ import logging
 from common import clock
 from common.ids import new_id
 
-from connection import bindings, conversations, db
+from gateway import bindings, conversations, db
 
-log = logging.getLogger("connection")
+log = logging.getLogger("gateway")
 
 
 class RateLimiter:
@@ -92,7 +92,7 @@ class Inbound:
         if adapter is None:
             return
         from common.models import TextMessage
-        from connection.adapters.base import ChannelTarget
+        from gateway.adapters.base import ChannelTarget
         await adapter.send(
             ChannelTarget(channel_user_id=ib.channel_user_id, conversation_ref=ib.conversation_ref),
             TextMessage(type="text", text="发送过于频繁，请稍后再试。"))

@@ -12,7 +12,7 @@
 业务层 + agent 的前端：用户与 session 映射、OAuth/vault、入站路由
 （无状态转发）、HITL 审批、内部系统通信、事件消费与渲染决策、审计。
 **内嵌 MCP server（工具面）**：session_id 实时解析（05 §7）。
-不碰 open_id（open_id↔agent_user 映射留在 connection，05 §4.2）。
+不碰 open_id（open_id↔agent_user 映射留在 gateway，05 §4.2）。
 
 ## 2. 包布局
 
@@ -27,7 +27,7 @@ control_plane/
     bind_oauth.py   # 迁自 agent_core/identity/bind_oauth.py（bind_sessions）
     vault.py        # 迁自 agent_core/identity/vault.py（vault_tokens、加解密）
   sessions.py       # 新增：agent_user ↔ session_id 映射（§4.1）
-  inbound.py        # 新增：connection 事件 → 快速路径校验 → POST agent（§4.2）
+  inbound.py        # 新增：gateway 事件 → 快速路径校验 → POST agent（§4.2）
   consumers.py      # 新增：agent 事件消费（幂等、渲染决策，§4.3）
   internal_events.py # 迁自 agent_core/webhooks.py 的 internal 路由部分（uid 映射）
   approvals/
@@ -38,7 +38,7 @@ control_plane/
     tools.py        # 9 个业务工具（迁自 agent_core/tools/builtin.py，§5.3）
   internal/
     client.py       # 迁自 agent_core/clients/internal.py（OAuthClient、InternalClient）
-  outbox.py         # 迁自 agent_core/outbox.py：改投递目标为 connection API
+  outbox.py         # 迁自 agent_core/outbox.py：改投递目标为 gateway API
   agent_client.py   # 新增：agent 命令面 API 客户端（§4.2）
   audit.py          # 迁自 agent_core/audit.py（业务动作层面）
 ```
@@ -53,7 +53,7 @@ control_plane/
 | `pending_actions`、`notices` | 原样迁移 | HITL 与限流通知 |
 | `audit_log` | 原样迁移 | 哈希链保留 |
 | `inbox` | 原样迁移 | 事件消费幂等（source 增 `"agent"`） |
-| `outbox` | 迁移改向 | 投递目标从 connection 不变，但 payload 生产方变为 consumers/approvals |
+| `outbox` | 迁移改向 | 投递目标从 gateway 不变，但 payload 生产方变为 consumers/approvals |
 
 新增表：
 
@@ -81,9 +81,9 @@ CREATE TABLE reconcile_cursors(
 - 用户停用/解绑 → 调 `DELETE /sessions/{session_id}`；409（有活跃 run）
   → 退避重试任务，删成后置 status（合规要求，05 §3.1）。
 
-### 4.2 入站路由（inbound.py）：connection 事件 → agent
+### 4.2 入站路由（inbound.py）：gateway 事件 → agent
 
-接收 `POST /webhooks/connection`（HMAC `K_CONN_TO_HUB`），事件：
+接收 `POST /webhooks/gateway`（HMAC `K_GATEWAY_TO_HUB`），事件：
 `message.received` / `action.invoked` / `binding.removed`（信封与模型
 复用 common/models.py，不变）。
 
@@ -173,10 +173,10 @@ active 用户看到同一集合，过滤逻辑留扩展点）。
 流程与现状同构，发卡方换控制面（05 §4.1）：
 
 1. MCP `propose_approval_decision` → 建 pending_action（token_hash、
-   params_hash 等字段原样）→ outbox 向 connection 发确认卡
+   params_hash 等字段原样）→ outbox 向 gateway 发确认卡
    （`ConfirmRequest`，message_records 语义由 pending_actions.card_msg_id
    承担）；
-2. 用户点卡 → connection `action.invoked` → `on_action`：校验
+2. 用户点卡 → gateway `action.invoked` → `on_action`：校验
    token/params_hash/时限 → 调 InternalClient 执行（**不经 agent**）→
    outbox 更新卡片为 `ActionResult`；
 3. maintenance 循环：expire_due / recover_executing 原样迁移。
@@ -190,7 +190,7 @@ active 用户看到同一集合，过滤逻辑留扩展点）。
   disabled + supersede 卡片 + §4.1 删 session；启用 → 恢复 + 强制 reauth）；
 - OAuth 浏览器流：`GET /oauth/bind?state=`、`/oauth/callback`、
   `/oauth/reauth?ticket=` 迁自 agent_core；callback 完成 exchange_code →
-  vault 落库 → **调 connection 的 confirm 接口激活渠道绑定**（现有
+  vault 落库 → **调 gateway 的 confirm 接口激活渠道绑定**（现有
   `BindingConfirmRequest` 形态，05 §4.2）。
 
 ## 8. 配置（config.py）
@@ -201,10 +201,10 @@ active 用户看到同一集合，过滤逻辑留扩展点）。
 | `agent_api_url` | http://localhost:8000 | 命令面 |
 | `k_to_agent` | dev-only | 调 agent API 的 Bearer（控制面持有） |
 | `k_agent_to_hub` | dev-only | 验 agent 事件 webhook HMAC |
-| `k_conn_to_hub` | dev-only | 验 connection 入站 webhook HMAC |
+| `k_conn_to_hub` | dev-only | 验 gateway 入站 webhook HMAC |
 | `k_internal_to_hub` | dev-only | 验内部系统事件 HMAC（原 k_internal_to_core 换持有方） |
 | `k_agent_mcp` | dev-only | MCP server 验 agent 服务凭证 |
-| `conn_api_url` / `internal_api_url` | 8002 / 8001 | |
+| `gateway_api_url` / `internal_api_url` | 8002 / 8001 | |
 | `vault_key`、`oauth_*` | 迁移 | OAuthClient 凭证归控制面持有 |
 | `pending_ttl`、`notice_interval`、`run 无关 maintenance 间隔` | 迁移 | |
 

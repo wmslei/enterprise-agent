@@ -1,4 +1,4 @@
-"""Delivery of connection->control-plane events: hub_outbox with signing, backoff retry,
+"""Delivery of gateway->control-plane events: hub_outbox with signing, backoff retry,
 and strict per-agent_user FIFO (docs/02 §5.3, contracts §2.2/§2.4/§3)."""
 
 import asyncio
@@ -11,9 +11,9 @@ import httpx
 from common import clock, signing
 from common.ids import new_id
 
-from connection import bindings, db
+from gateway import bindings, db
 
-log = logging.getLogger("connection")
+log = logging.getLogger("gateway")
 
 BACKOFF = [1, 5, 30, 120, 600]
 MAX_ATTEMPTS = 8
@@ -30,7 +30,7 @@ class HubOutbox:
         self.s = settings
         self.conn = conn
         self.http = http  # injectable for tests; created lazily otherwise
-        self.hub = None   # set by ConnectionHub; enables the dead-letter fallback
+        self.hub = None   # set by GatewayHub; enables the dead-letter fallback
         self._kick = asyncio.Event()
         self._dead_notices: dict[str, float] = {}  # agent_user_id -> last notice ts
 
@@ -93,8 +93,8 @@ class HubOutbox:
         }
         raw = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode()
         headers = {"Content-Type": "application/json",
-                   **signing.make_headers(self.s.k_conn_to_hub, raw)}
-        url = self.s.connection_webhook
+                   **signing.make_headers(self.s.k_gateway_to_hub, raw)}
+        url = self.s.gateway_webhook
         try:
             r = await (await self._client()).post(url, content=raw, headers=headers)
         except httpx.HTTPError as e:
@@ -140,7 +140,7 @@ class HubOutbox:
             return
         self._dead_notices[agent_user_id] = now
         from common.models import TextMessage
-        from connection.adapters.base import ChannelTarget
+        from gateway.adapters.base import ChannelTarget
         rows = await bindings.list_active(self.conn, agent_user_id)
         for r in rows:
             adapter = self.hub.adapters.get(r["channel"])

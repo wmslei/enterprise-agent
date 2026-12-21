@@ -2,10 +2,10 @@
 
 import pytest
 
-from connection import bindings, conversations, db
-from connection.adapters.base import ChannelInbound
+from gateway import bindings, conversations, db
+from gateway.adapters.base import ChannelInbound
 
-from tests.connection.conftest import FakeAdapter
+from tests.gateway.conftest import FakeAdapter
 
 pytestmark = pytest.mark.anyio
 
@@ -77,7 +77,7 @@ async def test_rate_limit_drops_and_notices_once(hub, conn, settings):
 async def test_unbound_action_sends_guidance(hub, conn):
     fake = FakeAdapter("simple_chat")
     hub.register(fake)
-    from connection.adapters.base import ChannelAction
+    from gateway.adapters.base import ChannelAction
     await hub.on_action(ChannelAction(
         channel="simple_chat", channel_user_id="alice", action_token="t", action_id="a",
         message_ref="mr_x", conversation_ref="chat:alice", metadata={}))

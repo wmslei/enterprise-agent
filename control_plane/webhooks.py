@@ -1,4 +1,4 @@
-"""Webhook endpoints (docs/08 §4): connection / internal / agent event ingestion.
+"""Webhook endpoints (docs/08 §4): gateway / internal / agent event ingestion.
 
 Each endpoint verifies its own per-direction HMAC secret, validates the envelope,
 dedupes via the inbox, resolves the agent_user, then enqueues for serial consumption.
@@ -65,7 +65,7 @@ async def _route(hub, source: str, env: Envelope, data: dict, session_id: str | 
             await put(uid)
         return
 
-    if source == "connection":
+    if source == "gateway":
         uid = data["agent_user_id"]
         if await hub.identity.get(uid) is None:
             await hub.audit.write(None, "webhook", "security.unknown_agent_user", env.type)
@@ -94,10 +94,10 @@ async def _route(hub, source: str, env: Envelope, data: dict, session_id: str | 
         await put(u)
 
 
-@router.post("/webhooks/connection", status_code=202)
-async def connection_webhook(request: Request):
+@router.post("/webhooks/gateway", status_code=202)
+async def gateway_webhook(request: Request):
     hub = request.app.state.hub
-    return await _receive(request, "connection", hub.s.k_conn_to_hub, CONNECTION_EVENTS)
+    return await _receive(request, "gateway", hub.s.k_gateway_to_hub, CONNECTION_EVENTS)
 
 
 @router.post("/webhooks/internal", status_code=202)

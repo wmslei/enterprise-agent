@@ -105,7 +105,7 @@ async def _finish_bind(hub, row, token: dict, me: dict):
     payload = {"state": row["bind_state"], "agent_user_id": uid,
                "display": {"name": me.get("name", ""), "department": me.get("department")}}
     try:
-        status, body = await hub.conn_client.confirm_binding(payload)
+        status, body = await hub.gateway_client.confirm_binding(payload)
     except Unavailable:
         await hub.audit.write(uid, "oauth", "bind.unconfirmed")
         return page("结果未确认", "绑定结果暂未确认。请在聊天里发一条消息；若无响应，请重新发起绑定。", 202)

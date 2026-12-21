@@ -1,7 +1,7 @@
 """docs/00 §9 「绑定」 wire-level cases. The remaining binding rules (state
 one-time 410, conflict 409, nonce mismatch inside the flow, no vault residue
 on failure) need browser-session coordination and are automated at the app
-level in tests/connection/test_binding_flow.py and
+level in tests/gateway/test_binding_flow.py and
 tests/control_plane/test_identity.py."""
 import httpx
 

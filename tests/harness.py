@@ -1,7 +1,7 @@
 """Live four-service harness for contract and e2e tests (Phase A split).
 
 Starts agent_core (execution plane), control_plane (business layer),
-mock_internal and the connection module as real uvicorn servers on ephemeral
+mock_internal and the gateway module as real uvicorn servers on ephemeral
 127.0.0.1 ports, with fresh temp databases and seeded internal data.
 Services talk over real HTTP, exactly as in production.
 """
@@ -14,11 +14,11 @@ from dataclasses import dataclass
 import uvicorn
 
 import agent_core.config as agent_config
-import connection.config as conn_config
+import gateway.config as gateway_config
 import control_plane.config as hub_config
 import mock_internal.config as internal_config
 from agent_core.app import create_app as create_agent_app
-from connection.app import create_app as create_conn_app
+from gateway.app import create_app as create_gateway_app
 from control_plane.app import create_app as create_hub_app
 from mock_internal.app import create_app as create_internal_app
 from mock_internal.seed import PASSWORD, seed
@@ -45,11 +45,11 @@ def _wait_ready(port: int, timeout: float = 10.0) -> None:
 class Services:
     agent_url: str
     hub_url: str
-    conn_url: str
+    gateway_url: str
     internal_url: str
     agent: object   # agent_core.config.Settings
     hub: object     # control_plane.config.Settings
-    conn: object    # connection.config.Settings
+    gateway: object    # gateway.config.Settings
     internal: object  # mock_internal.config.Settings
     tmpdir: str
 
@@ -68,10 +68,10 @@ class FourServices:
         self.services: Services | None = None
 
     def __enter__(self) -> Services:
-        agent_port, hub_port, conn_port, internal_port = (_free_port() for _ in range(4))
+        agent_port, hub_port, gateway_port, internal_port = (_free_port() for _ in range(4))
         agent_url = f"http://127.0.0.1:{agent_port}"
         hub_url = f"http://127.0.0.1:{hub_port}"
-        conn_url = f"http://127.0.0.1:{conn_port}"
+        gateway_url = f"http://127.0.0.1:{gateway_port}"
         internal_url = f"http://127.0.0.1:{internal_port}"
 
         internal = internal_config.Settings(
@@ -82,7 +82,7 @@ class FourServices:
         hub = hub_config.Settings(**{
             "db_path": f"{self.tmpdir}/control_plane.db",
             "agent_api_url": agent_url,
-            "conn_api_url": conn_url,
+            "gateway_api_url": gateway_url,
             "internal_api_url": internal_url,
             "hub_public_url": hub_url,
             **self.hub_overrides,
@@ -93,17 +93,17 @@ class FourServices:
             "hub_mcp_url": f"{hub_url}/mcp",
             **self.agent_overrides,
         })
-        conn = conn_config.Settings(
-            db_path=f"{self.tmpdir}/connection.db",
-            connection_webhook=f"{hub_url}/webhooks/connection",
+        gateway = gateway_config.Settings(
+            db_path=f"{self.tmpdir}/gateway.db",
+            gateway_webhook=f"{hub_url}/webhooks/gateway",
             hub_public_url=hub_url,
         )
         # keep dev defaults consistent across services (per-direction keys, docs/06 §6)
         assert hub.k_to_agent == agent_config.DEV_K_TO_AGENT == agent.k_to_agent
         assert hub.k_agent_to_hub == agent_config.DEV_K_AGENT_TO_HUB == agent.k_agent_to_hub
         assert hub.k_agent_mcp == agent_config.DEV_K_AGENT_MCP == agent.k_agent_mcp
-        assert hub.k_conn_to_hub == conn_config.DEV_K_CONN_TO_HUB == conn.k_conn_to_hub
-        assert hub.k_hub_to_conn == conn_config.DEV_K_HUB_TO_CONN == conn.k_hub_to_conn
+        assert hub.k_gateway_to_hub == gateway_config.DEV_K_GATEWAY_TO_HUB == gateway.k_gateway_to_hub
+        assert hub.k_hub_to_gateway == gateway_config.DEV_K_HUB_TO_GATEWAY == gateway.k_hub_to_gateway
         assert hub.k_internal_to_hub == internal_config._DEV_KEY == internal.k_internal_to_hub
         assert hub.oauth_client_secret == internal_config._DEV_SECRET == internal.oauth_client_secret
         assert hub.oauth_client_id == internal.oauth_client_id == "enterprise-agent-hub"
@@ -115,10 +115,10 @@ class FourServices:
         self._start(internal_port, create_internal_app(internal))
         self._start(hub_port, create_hub_app(hub))
         self._start(agent_port, create_agent_app(agent))
-        self._start(conn_port, create_conn_app(conn))
+        self._start(gateway_port, create_gateway_app(gateway))
 
-        self.services = Services(agent_url=agent_url, hub_url=hub_url, conn_url=conn_url,
-                                 internal_url=internal_url, agent=agent, hub=hub, conn=conn,
+        self.services = Services(agent_url=agent_url, hub_url=hub_url, gateway_url=gateway_url,
+                                 internal_url=internal_url, agent=agent, hub=hub, gateway=gateway,
                                  internal=internal, tmpdir=self.tmpdir)
         return self.services
 

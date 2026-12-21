@@ -11,7 +11,7 @@
 
 **目标**：按 05 的模块划分实现最小闭环——
 
-- 场景：simple_chat 简单聊天（connection 现有 adapter），用户消息 →
+- 场景：simple_chat 简单聊天（gateway 现有 adapter），用户消息 →
   agent run → 工具调用（RAG、审批）→ 回复；
 - 必备能力：**RAG**（mock_internal docs 检索）+ **审批 HITL**（决策卡，
   05 §4.1 路径）；
@@ -22,7 +22,7 @@
 
 | 项 | 说明 |
 |---|---|
-| 飞书等真实渠道 | connection 只保留 simple_chat adapter，渠道适配层留扩展点 |
+| 飞书等真实渠道 | gateway 只保留 simple_chat adapter，渠道适配层留扩展点 |
 | 第三方 MCP | 05 §6.5 v1 不适用；注册表硬编码控制面 MCP 一个 |
 | SSE 流式输出 | 05 §8 升级路径已留，P4 做 |
 | 治理四件套落地 | 05 §12 保持设计态，P5 做 |
@@ -34,7 +34,7 @@
 |---|---|---|---|
 | agent | `agent_core`（演化） | 8000 | session store、run 队列、run loop、builtin GENERAL 工具、MCP host、事件 webhook 推送；**无用户概念、不持用户凭证**（§3） |
 | 控制面 | `control_plane`（**新建**） | 8003 | agent_user↔session 映射、OAuth/vault、入站路由（无状态转发）、HITL、审计、**内嵌 MCP server**（session_id 实时解析，§7）；不碰 open_id（§4.2） |
-| connection | `connection`（改造） | 8002 | simple_chat 渠道网关、open_id↔agent_user 映射、绑定引导（限流）；OAuth 迁出（§4.2） |
+| gateway | `gateway`（改造） | 8002 | simple_chat 渠道网关、open_id↔agent_user 映射、绑定引导（限流）；OAuth 迁出（§4.2） |
 | 模拟内部系统 | `mock_internal`（保留） | 8001 | 认证、审批、文档检索（RAG 底座）、事件推送——v1 接口基本不动，工具语义包装在控制面 MCP 侧 |
 | 客户端 | `clients/`（保留） | — | cli/web 调试入口 |
 | 公共契约 | `common`（扩充） | — | 事件信封、命令面 API schema、签名（`common/signing.py` 复用） |
@@ -43,7 +43,7 @@
 
 ```
 control_plane/
-  api/            # 对 connection 的入站 webhook、/oauth/bind、confirm
+  api/            # 对 gateway 的入站 webhook、/oauth/bind、confirm
   mcp_server/     # §7 session_id 解析 + tools/list 过滤 + 工具代理
   vault/          # 用户凭证保管（迁自 agent_core/identity/vault.py）
   identity/       # bind_oauth、agent_user 管理（迁自 agent_core/identity/）
@@ -69,7 +69,7 @@ control_plane/
   用户映射移控制面（§3.1）；
 - agent 事件 webhook emitter（outbox + 重试 + 幂等 event_id）落地；
   控制面 `consumers/` 开始消费事件；
-- connection 的 OAuth 回调、绑定激活改指向控制面（confirm 接口形态同
+- gateway 的 OAuth 回调、绑定激活改指向控制面（confirm 接口形态同
   现有 confirm_binding）。
 
 **验收**：agent_core 不再持任何用户凭证；简单聊天链路（新路径）端到端
@@ -95,7 +95,7 @@ control_plane/
   语义，§5.1）；
 - 事件类型按 §5.2 定稿（含心跳 ≥30s、`run.authorization_lost` 可无前置
   run.started）；回放对账 `GET /runs/{run_id}/events?after_seq=N` 落地；
-- 控制面成为唯一事件消费方；connection 退化为纯渠道网关；
+- 控制面成为唯一事件消费方；gateway 退化为纯渠道网关；
 - 授权失效双时点（§5.4）：控制面收消息即校验（快速路径）+ run 内实时
   解析兜底；reauth 引导卡。
 
@@ -115,8 +115,8 @@ control_plane/
 | 本文（06） | v1 切片 + 阶段任务 + 验收 | ✅ |
 | [07-agent-impl.md](07-agent-impl.md) | agent 内部设计：schema、DB 队列、事件 emitter、MCP host | ✅（按 v1 切片一次出齐） |
 | [08-control-plane-impl.md](08-control-plane-impl.md) | 控制面内部设计：搬表、入站路由、事件消费、MCP server、HITL | ✅ |
-| [09-connection-impl.md](09-connection-impl.md) | connection 改造：hub_outbox、绑定流对端切换、兜底 | ✅ |
-| 契约变更 | connection/契约的小改动直接更新 02/00 对应章节，不另开文档 | 随做随写 |
+| [09-gateway-impl.md](09-gateway-impl.md) | gateway 改造：hub_outbox、绑定流对端切换、兜底 | ✅ |
+| 契约变更 | gateway/契约的小改动直接更新 02/00 对应章节，不另开文档 | 随做随写 |
 
 ## 5. 测试与灰度策略
 
@@ -124,7 +124,7 @@ control_plane/
 - `tests/contracts/` 增加控制面服务 fixture 与新契约（消息端点、事件
   信封、签名双向密钥）；
 - 不做灰度双路径：Phase A 直接搬表切换（见 §6 风险表），旧路径代码已删除；
-- 服务启动顺序：mock_internal → 控制面 → agent → connection。
+- 服务启动顺序：mock_internal → 控制面 → agent → gateway。
 
 ## 6. 风险与约束
 

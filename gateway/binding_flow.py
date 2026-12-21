@@ -9,10 +9,10 @@ from common import clock
 from common.errors import ApiError
 from common.models import TextMessage
 
-from connection import bindings, db
-from connection.adapters.base import ChannelTarget
+from gateway import bindings, db
+from gateway.adapters.base import ChannelTarget
 
-log = logging.getLogger("connection")
+log = logging.getLogger("gateway")
 
 
 def _hash(state: str) -> str:

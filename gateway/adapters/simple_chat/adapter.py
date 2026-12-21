@@ -22,10 +22,10 @@ import aiosqlite
 from common import clock
 from common.models import ActionResult, ConfirmRequest, DeletedMessage, Message
 
-from connection import db
-from connection.adapters.base import ChannelTarget, SendResult
+from gateway import db
+from gateway.adapters.base import ChannelTarget, SendResult
 
-log = logging.getLogger("connection.simple_chat")
+log = logging.getLogger("gateway.simple_chat")
 
 
 class _Conn:

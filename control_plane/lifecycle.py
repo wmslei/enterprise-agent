@@ -31,7 +31,7 @@ async def on_enabled(hub, uid: str) -> None:
 
 
 async def on_binding_removed(hub, uid: str, data: dict) -> None:
-    await hub.audit.write(uid, "connection", "binding.removed", data.get("channel"),
+    await hub.audit.write(uid, "gateway", "binding.removed", data.get("channel"),
                           {"reason": data.get("reason"), "remaining": data.get("remaining_bindings")})
     if not data.get("remaining_bindings"):  # last channel gone: no way to reach the user anymore
         await hub.sessions.delete(uid)

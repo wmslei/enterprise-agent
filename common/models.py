@@ -31,7 +31,7 @@ class Context(Strict):
     channel_metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-# --- C1: connection -> core events (§3.3) ------------------------------------
+# --- C1: gateway -> core events (§3.3) ------------------------------------
 
 
 class MessageReceived(Strict):
@@ -145,7 +145,7 @@ class DeletedMessage(Strict):
 Message = Annotated[TextMessage | ConfirmRequest | ActionResult | DeletedMessage, Field(discriminator="type")]
 
 
-# --- C3: connection operation API (§5) ----------------------------------------
+# --- C3: gateway operation API (§5) ----------------------------------------
 
 
 class SendContext(Strict):

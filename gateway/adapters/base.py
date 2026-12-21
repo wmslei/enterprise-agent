@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from common.models import Message
 
 if TYPE_CHECKING:
-    from connection.hub import ConnectionHub
+    from gateway.hub import GatewayHub
 
 
 @dataclass
@@ -56,7 +56,7 @@ class ChannelAction:
 
 @dataclass
 class ChannelCommand:
-    """A command handled by the connection module itself (currently only /unbind)."""
+    """A command handled by the gateway module itself (currently only /unbind)."""
 
     channel: str
     channel_user_id: str
@@ -70,7 +70,7 @@ class ChannelAdapter(Protocol):
     name: str
     supports_update: bool  # if False, the hub downgrades updates to appended sends
 
-    async def start(self, hub: "ConnectionHub") -> None: ...
+    async def start(self, hub: "GatewayHub") -> None: ...
 
     async def send(self, target: ChannelTarget, message: Message, *,
                    message_ref: str | None = None) -> SendResult: ...

@@ -12,11 +12,11 @@
 > prompt 归属（§3.2）、第三方 MCP 用户解析（§6.5）、数据敏感级（§3.1）。
 >
 > 修订三（2026-12-21）：二次评审修正——
-> 身份边界回归（open_id 留在 connection，中台只认 agent_user，§4.2）、
+> 身份边界回归（open_id 留在 gateway，中台只认 agent_user，§4.2）、
 > token 改为 run 启动时惰性签发（§5.1/§7.1，解决排队 vs TTL 缝隙）、
 > 事件回放端点对账（§5.5）、授权失效快速路径（§5.4）、
 > 心跳事件（§5.2）、DELETE 409 语义与 `<<DATA>>` 包装责任（§5.1）、
-> connection 转发失败兜底提示（§4.2/§5.5）、事件持久化要求（§5.2）。
+> gateway 转发失败兜底提示（§4.2/§5.5）、事件持久化要求（§5.2）。
 >
 > 修订四（2026-12-21）：**调度队列前移**——
 > per-session 排队归中台（§4.3），agent 不再排队、只保留
@@ -58,7 +58,7 @@
 
 ## 1. 动机
 
-现有三模块（connection / agent_core / mock_internal）中，agent_core 同时承担了
+现有三模块（gateway / agent_core / mock_internal）中，agent_core 同时承担了
 两类职责：
 
 1. **AI 编排**：LLM 循环、session、工具调用、回复生成；
@@ -74,7 +74,7 @@
 ```
 飞书 / 企微 / Web / CLI …（渠道）
         │
-connection（渠道网关：协议适配、渠道身份映射 open_id↔agent_user、投递）
+gateway（渠道网关：协议适配、渠道身份映射 open_id↔agent_user、投递）
         │  webhook（agent_user_id + 归一化消息）/ 操作 API
 控制面（业务层 + agent 的"前端"）
         │  ① 无状态转发：直接 POST /sessions/{id}/messages（不带任何凭证）──► agent
@@ -104,7 +104,7 @@ MCP server 们（独立工具面，可由任意服务提供）
 - agent **没有用户概念**：只认 `session_id`，不认 open_id、不认
   agent_user、不认 uid。
 - **控制面也不碰渠道身份**：只认 `agent_user_id`，open_id 始终留在
-  connection（§4.2）——原有"连接模块持外部身份、业务侧持内部身份"
+  gateway（§4.2）——原有"网关模块持外部身份、业务侧持内部身份"
   的边界原则完整保留。
 - **控制面不排队**：直接转发，agent 受理即入队（per-session 队列，
   §4.3）；用户凭证不经过队列也不经过消息——agent 调 MCP 时携带
@@ -171,13 +171,13 @@ bug，回归成本高）。
 
 | 职责 | 从现有代码迁移自 |
 |------|----------------|
-| agent_user ↔ session 映射 | agent_core 的 session 归属逻辑（渠道身份映射本身留在 connection，§4.2） |
+| agent_user ↔ session 映射 | agent_core 的 session 归属逻辑（渠道身份映射本身留在 gateway，§4.2） |
 | OAuth 绑定/重授权、vault 凭证保管 | agent_core identity/（bind_oauth、vault、映射表） |
 | session_id→用户解析 + 授权校验（承载控制面 MCP，§7） | 原 vault 直查路径的对外形态 |
 | 内部系统通信（用户令牌调用） | agent_core internal client |
 | 审批业务：查询、提交、pending_actions、决策卡 | agent_core handlers/approvals |
 | RAG / 文档服务 | mock_internal docs + agent_core 检索工具 |
-| 事件消费与渲染决策 | 原 core outbox + connection 投递的组合 |
+| 事件消费与渲染决策 | 原 core outbox + gateway 投递的组合 |
 | 审计（业务动作层面） | 原 audit_log 中业务相关部分 |
 
 控制面作为"前端"要承担前端应尽的可靠性责任：事件消费幂等（event_id 去重）、
@@ -185,7 +185,7 @@ webhook 重试、run 失败/超时的兜底展示。
 
 > **命名说明**：`agent_user` = "agent 产品的用户"（终端用户），**不是**
 > "agent 模块内部的实体"——agent 侧无用户概念（§3）。该 ID 只出现在
-> connection 与控制面之间（connection 持 open_id↔agent_user 映射，控制面
+> gateway 与控制面之间（gateway 持 open_id↔agent_user 映射，控制面
 > 持 agent_user↔session 映射与 vault），不出现在 agent 的任何接口、
 > 事件或日志中（§4.2 身份边界）。
 
@@ -206,23 +206,23 @@ webhook 重试、run 失败/超时的兜底展示。
 **某类写操作是否需要确认，不由业务代码硬编码，而由策略规则决定**
 （§12.1）——"给用户发确认卡片，还是直接操作"正是策略引擎的决策点。
 
-### 4.2 入站路由：connection 保留渠道身份，控制面不碰 open_id
+### 4.2 入站路由：gateway 保留渠道身份，控制面不碰 open_id
 
 **身份边界完整保留**（与现有架构原则一致）：
 
-- connection 继续持有**渠道身份映射**（open_id ↔ agent_user_id，即现有
+- gateway 继续持有**渠道身份映射**（open_id ↔ agent_user_id，即现有
   channel_bindings 表）与**本地未绑定引导**（含限流）——这两件事不经过
   控制面，避免每条消息多一跳；
-- connection **不再持有**的是绑定激活与 OAuth（全部迁控制面）：控制面 OAuth
-  回调完成后调 connection 的 confirm 接口激活/登记渠道绑定（与现有
+- gateway **不再持有**的是绑定激活与 OAuth（全部迁控制面）：控制面 OAuth
+  回调完成后调 gateway 的 confirm 接口激活/登记渠道绑定（与现有
   confirm_binding 形态相同）；
 - 控制面只见归一化后的 `agent_user_id`，**全程不接触 open_id**；出站同样
-  按 agent_user_id 寻址，由 connection 路由到具体渠道。
+  按 agent_user_id 寻址，由 gateway 路由到具体渠道。
 
 入站链路：
 
 ```
-渠道消息 → connection（验签、协议归一化）
+渠道消息 → gateway（验签、协议归一化）
     → 查本地渠道身份表：
         未绑定 → 本地绑定引导（限流，链接指向控制面 /oauth/bind）
         已绑定 → 转发 {agent_user_id, text} 到控制面 webhook
@@ -232,9 +232,9 @@ webhook 重试、run 失败/超时的兜底展示。
                （agent 受理即入队，§4.3；控制面不排队）
 ```
 
-**可用性兜底**：connection 转发控制面失败（重试耗尽）→ **直接提示用户**
+**可用性兜底**：gateway 转发控制面失败（重试耗尽）→ **直接提示用户**
 （"服务暂时不可用，请稍后再试"），不静默丢消息。控制面是当前架构的
-关键路径依赖（入站、MCP、事件消费都在它身上），connection 保留这一条
+关键路径依赖（入站、MCP、事件消费都在它身上），gateway 保留这一条
 最简的用户可感知兜底，其余状态一律不存。
 
 ### 4.3 调度队列：排队归 agent，控制面无状态转发
@@ -382,7 +382,7 @@ SSE 更简单且 HTTP 原生；只有"run 中途还要从调用方往里塞消�
 
 **快速路径（收到消息即校验）**：控制面收到用户消息后、POST 消息之前，
 先校验该 agent_user 的授权状态（vault/binding）。已失效 → 直接经
-connection 发 reauth 提示，**不启动 run**——省 LLM 成本、避免空跑、
+gateway 发 reauth 提示，**不启动 run**——省 LLM 成本、避免空跑、
 用户响应更快。这是绝大多数"授权失效"场景的处理路径。
 
 **run 内实时解析路径（兜底）**：控制面 MCP 对每次工具调用都实时解析
@@ -400,7 +400,7 @@ session_id 并校验授权（§7），授权失效**一触即查**——无论�
    - 不把错误喂回模型（避免模型生成与控制面重复/矛盾的文案）
    - 发出终态事件 run.authorization_lost（tools/list 阶段即发现时
      可能无前置 run.started，§5.2）
-4. 控制面收到该事件 → 经 connection 向用户发 reauth 提示（复用现有限流
+4. 控制面收到该事件 → 经 gateway 向用户发 reauth 提示（复用现有限流
    防轰炸，避免多 session 并发失效时重复推送）
 5. 用户完成 reauth 后，后续消息正常路由；触发本 run 的消息不自动
    重放，用户如需再执行须重发（v1 从简）
@@ -427,7 +427,7 @@ webhook 推送可能丢（控制面长时间宕机、重试耗尽），对账以
 连带风险明确记录：**控制面宕机 = 全体 agent 的 MCP 调用不可用**。run 会因
 MCP 超时快速失败（而不是挂起），用户消息得到失败反馈而非无限等待；控制面
 恢复后消息可重发（幂等键保证不重复执行）。入站侧的兜底见 §4.2：
-connection 转发控制面失败直接提示用户。agent 侧不为此做特殊容错——
+gateway 转发控制面失败直接提示用户。agent 侧不为此做特殊容错——
 控制面是依赖项，失败语义按上表收敛即可。
 
 ## 6. MCP 配置机制
@@ -650,7 +650,7 @@ webhook）。MCP 工具调用是独立的**工具面**（§2），与前端契�
 |------|------|---------|
 | P1 | 抽控制面骨架：identity/vault/oauth + internal client + pending_actions 从 agent_core 迁出；控制面开始消费 agent 事件 | agent_core 不再持用户凭证 |
 | P2 | 业务工具 MCP 化：审批/RAG 改为控制面 MCP server（session_id 解析，§7）；agent 侧 MCP host + 配置注册表落地；**agent run 队列落地**（§4.3） | agent_core 内置工具只剩通用能力 |
-| P3 | 前端契约固化：事件类型按 §5.2 定稿；控制面成为唯一事件消费方；connection 退化为纯渠道网关 | 渠道消息全链路经控制面 |
+| P3 | 前端契约固化：事件类型按 §5.2 定稿；控制面成为唯一事件消费方；gateway 退化为纯渠道网关 | 渠道消息全链路经控制面 |
 | P4 | 体验升级：Web 渠道接 SSE 事件流（打字机效果）；多 MCP server 按需启用 | — |
 | P5 | 治理与运维落地（§12）：策略规则上线、OTel 全链路 trace、黄金集评测进 CI、成本台账与配额 | 治理能力生产可用 |
 
