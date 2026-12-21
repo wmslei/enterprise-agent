@@ -43,7 +43,9 @@
 > 校验授权（§7）；签发时机/TTL/多机存储/凭证 fetch 接口/凭证面全部
 > 取消，方向规则回到命令面/事件面两平面 + 独立的工具面（§8）。
 > 队列仍归 agent 侧（保留修订六）。修订三～六围绕 token 的机制演进
-> 至此终结。
+> 至此终结。消息端点定名 `POST /sessions/{session_id}/messages`：
+> 语义 = 给 session 递消息，run 创建权在 agent，run_id 由 agent 分配、
+> 中台只作关联键。
 
 ---
 
@@ -68,7 +70,7 @@
 connection（渠道网关：协议适配、渠道身份映射 open_id↔agent_user、投递）
         │  webhook（agent_user_id + 归一化消息）/ 操作 API
 中台（业务层 + agent 的"前端"）
-        │  ① 无状态转发：直接 POST /runs（不带任何凭证）──► agent
+        │  ① 无状态转发：直接 POST /sessions/{id}/messages（不带任何凭证）──► agent
         │  ② 消费 agent 事件流，决定发/忽略/渲染成卡片
         │  ③ 自身业务：OAuth/vault、agent_user↔session 映射、
         │     internal 通信、pending_actions（HITL 决策卡）
@@ -213,7 +215,7 @@ webhook 重试、run 失败/超时的兜底展示。
         已绑定 → 转发 {agent_user_id, text} 到中台 webhook
     → 中台校验用户授权（快速路径，§5.4）：
         失效 → 直发 reauth 提示，不起 run
-        正常 → 解析 agent_user → session_id → 直接 POST /runs
+        正常 → 解析 agent_user → session_id → 直接 POST /sessions/{id}/messages
                （agent 受理即入队，§4.3；中台不排队）
 ```
 
@@ -233,8 +235,8 @@ agent 自己管（修订六，取代修订四"队列归中台"）。中台退化
   （多机共享）；出队用认领式获取（`UPDATE ... WHERE active_run IS
   NULL` 形态的事务），任意 agent 机器都可抢占，无需粘性路由——
   DB 认领队列本身就是调度器；
-- **深度上限**：单 session 待处理消息 ≤ 3（可配）。超限 `POST /runs`
-  返回 **429 queue_full**，中台确定性提示用户"系统繁忙，请稍后再试"；
+- **深度上限**：单 session 待处理消息 ≤ 3（可配）。超限消息端点返回
+  **429 queue_full**，中台确定性提示用户"系统繁忙，请稍后再试"；
 - **出队时无凭证环节**（修订七）：消息在队列里等待不携带任何凭证，
   等待时长与凭证新鲜度彻底解耦；用户凭证由中台 MCP 在工具调用时
   按 session_id 实时解析（§7）；
@@ -255,21 +257,25 @@ agent 自己管（修订六，取代修订四"队列归中台"）。中台退化
 
 ### 5.1 消息投递与 session 生命周期：中台 → agent
 
-消息投递为同步 API，返回"受理"即可（run 是异步的）：
+消息投递为同步 API，返回"受理"即可（run 是异步的）。端点语义是
+**"给 session 递一条消息"**——**run 创建权在 agent**：run_id 由 agent
+受理时分配，中台只把它当不透明关联键用（事件对账、状态查询，
+§5.2/§5.5），不参与 run 的创建与调度：
 
 ```
-POST /runs
+POST /sessions/{session_id}/messages
 {
-  "session_id": "sess_xxx",        // 不透明，中台生成并负责映射；agent 首见自动创建
   "source": "user",                // user | workflow | system（见下）
   "text": "帮我查一下我有哪些审批",
   "context": { ... },              // 可选：来源事件的上下文（source=workflow 时必带）
   "idempotency_key": "..."         // 中台重试去重
 }
-→ 202 { "run_id": "run_xxx" }      // 受理即入队；run_id 受理时分配
+→ 202 { "run_id": "run_xxx" }      // 受理即入队；run_id 由 agent 分配
 → 429 queue_full                   // 队列满（默认上限 3），中台确定性提示用户
 → 409 busy                         // 竞态兜底，正常路径不出现（§4.3）
 ```
+
+`session_id` 不透明，中台生成并负责映射；agent 首见自动创建（§3.1）。
 
 **队列在 agent 侧，消息不携带任何凭证**（修订七）：中台直接 POST、
 agent 受理即入队（202）。消息可以在队列里等很久，与凭证新鲜度零
@@ -291,7 +297,7 @@ agent 受理即入队（202）。消息可以在队列里等很久，与凭证�
 
 | 接口 | 语义 |
 |------|------|
-| `POST /runs`（session_id 首见） | 隐式创建 session |
+| `POST /sessions/{session_id}/messages`（session_id 首见） | 隐式创建 session |
 | `DELETE /sessions/{session_id}` | 删除全部历史。**用户解绑/注销时必须调用**（§3.1 合规要求）。该 session 有活跃 run 时返回 **409**——中台先停止/等待 run 结束再删，避免删除与写入竞态 |
 | `GET /sessions/{session_id}` | 存在性与元信息（可选，用于对账） |
 
@@ -361,7 +367,7 @@ SSE 更简单且 HTTP 原生；只有"run 中途还要从调用方往里塞消�
 授权校验收敛为两个时点，**快速路径为主、run 内实时解析为兜底**
 （修订七：出队 fetch 闸随 token 机制一并退役）：
 
-**快速路径（收到消息即校验）**：中台收到用户消息后、POST /runs 之前，
+**快速路径（收到消息即校验）**：中台收到用户消息后、POST 消息之前，
 先校验该 agent_user 的授权状态（vault/binding）。已失效 → 直接经
 connection 发 reauth 提示，**不启动 run**——省 LLM 成本、避免空跑、
 用户响应更快。这是绝大多数"授权失效"场景的处理路径。
@@ -697,7 +703,8 @@ webhook）。MCP 工具调用是独立的**工具面**（§2），与前端契�
 
 **run_id 是全链路关联 ID**（解决原 §11 trace 传播开放问题）：
 
-- **传播**：agent 受理时分配 run_id（随 `POST /runs` 的 202 返回）；
+- **传播**：agent 受理消息时分配 run_id（随 `POST /sessions/{session_id}/messages`
+  的 202 返回）；
   agent → MCP 连接携带 `X-Session-Id`、`X-Run-Id` + W3C `traceparent`
   （§7）。agent 不解析其语义，只透传；MCP server / 内部系统调用继续
   向下传；
