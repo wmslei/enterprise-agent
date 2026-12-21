@@ -1,4 +1,5 @@
 import json
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -12,6 +13,28 @@ from common import clock
 
 SYSTEM_PROMPT = (Path(__file__).parent / "system_prompt.txt").read_text(encoding="utf-8")
 STEP_LIMIT_TEXT = "处理时间过长，已中止"
+
+
+@dataclass
+class RunUsage:
+    """Per-run LLM usage, attached to terminal events (docs/05 §12.4, docs/07 §4.1)."""
+    model: str | None = None
+    input_tokens: int = 0
+    output_tokens: int = 0
+    llm_calls: int = 0
+    tool_calls: int = 0
+
+    def to_dict(self) -> dict:
+        return {"model": self.model, "input_tokens": self.input_tokens,
+                "output_tokens": self.output_tokens, "llm_calls": self.llm_calls,
+                "tool_calls": self.tool_calls}
+
+    def absorb(self, usage) -> None:
+        """Accumulate one LLM response's usage (None when the provider omits it)."""
+        self.llm_calls += 1
+        if usage is not None:
+            self.input_tokens += usage.input_tokens
+            self.output_tokens += usage.output_tokens
 
 
 async def build_messages(agent, session_id: str, nonce: str, user_text: str) -> list[dict]:
@@ -43,7 +66,7 @@ async def open_mcp(agent, session_id: str, run_id: str) -> tuple[MCPConnection |
 
 
 async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
-                         context: dict | None, on_start=None) -> str:
+                         context: dict | None, on_start=None, usage: RunUsage | None = None) -> str:
     nonce = new_nonce()
     messages = await build_messages(agent, session_id, nonce, user_text)
     registry = agent.tools
@@ -54,14 +77,20 @@ async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
         await on_start()
     specs = registry.specs() + mcp_specs
     ctx = ToolContext(run_id=run_id, context=context)
+    if usage is None:
+        usage = RunUsage()
+    if usage.model is None:
+        usage.model = getattr(agent.llm, "model", None)
 
     # The tool-plane connection is stateless HTTP (the triple headers carry all
     # state), so there is nothing to tear down after the loop.
     for step in range(agent.s.run_max_steps):
         await db.run(agent.conn, "UPDATE runs SET steps=? WHERE run_id=?", (step + 1, run_id))
         resp = await agent.llm.chat(messages, specs)
+        usage.absorb(resp.usage)
         if not resp.tool_calls:
             return (resp.text or "").strip() or "（没有可返回的内容）"
+        usage.tool_calls += len(resp.tool_calls)
         messages.append({
             "role": "assistant", "content": resp.text or None,
             "tool_calls": [{"id": c.id, "type": "function",

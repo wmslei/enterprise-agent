@@ -25,13 +25,17 @@ class Inbox:
             "SELECT 1 FROM inbox WHERE source=? AND event_id=? LIMIT 1", (source, event_id)) is not None
 
     async def enqueue(self, source: str, event_id: str, type_: str, uid: str | None, payload: dict,
-                      status: str = "pending") -> None:
+                      status: str = "pending", run_id: str | None = None,
+                      session_id: str | None = None) -> None:
+        # run_id/session_id persist the agent event's attribution so consumers
+        # (and restart recovery) see the event's true origin, not a re-derivation.
         async with db.tx(self.conn):
             await db.run(
                 self.conn,
-                "INSERT INTO inbox(source,event_id,type,agent_user_id,payload_json,status,received_at) "
-                "VALUES(?,?,?,?,?,?,?)",
-                source, event_id, type_, uid, json.dumps(payload, ensure_ascii=False), status, clock.now())
+                "INSERT INTO inbox(source,event_id,type,agent_user_id,run_id,session_id,payload_json,"
+                "status,received_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                source, event_id, type_, uid, run_id, session_id,
+                json.dumps(payload, ensure_ascii=False), status, clock.now())
         if status == "pending" and uid:
             await self.kick(uid)
 

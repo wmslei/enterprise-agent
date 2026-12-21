@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS reconcile_cursors(
   session_id TEXT PRIMARY KEY, last_run_id TEXT, last_seq INTEGER NOT NULL DEFAULT 0, updated_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS inbox(
   id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, event_id TEXT NOT NULL, type TEXT NOT NULL,
-  agent_user_id TEXT, payload_json TEXT NOT NULL,
+  agent_user_id TEXT, run_id TEXT, session_id TEXT, payload_json TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','processing','done','failed','ignored')),
   received_at REAL NOT NULL, processed_at REAL, error TEXT);
 CREATE INDEX IF NOT EXISTS idx_inbox_event ON inbox(source, event_id);
@@ -59,6 +59,19 @@ CREATE TABLE IF NOT EXISTS audit_log(
   action TEXT NOT NULL, target TEXT, detail_json TEXT NOT NULL, prev_hash TEXT NOT NULL, hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS notices(agent_user_id TEXT NOT NULL, kind TEXT NOT NULL, last_at REAL NOT NULL,
   PRIMARY KEY(agent_user_id, kind));
+CREATE TABLE IF NOT EXISTS usage_records(
+  event_id TEXT PRIMARY KEY,
+  agent_user_id TEXT NOT NULL,
+  session_id TEXT NOT NULL DEFAULT '',
+  run_id TEXT NOT NULL DEFAULT '',
+  day TEXT NOT NULL,
+  model TEXT,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  llm_calls INTEGER NOT NULL DEFAULT 0,
+  tool_calls INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_usage_user_day ON usage_records(agent_user_id, day);
 """
 
 
@@ -70,7 +83,25 @@ async def connect(path: str) -> aiosqlite.Connection:
     conn.row_factory = aiosqlite.Row
     await conn.execute("PRAGMA journal_mode=WAL")
     await conn.executescript(SCHEMA)
+    await _migrate(conn)
     return conn
+
+
+# Additive column migrations for DBs created before a column was introduced
+# (CREATE TABLE IF NOT EXISTS does not touch existing tables).
+_ADDED_COLUMNS = {
+    "inbox": {"run_id": "TEXT", "session_id": "TEXT"},  # event attribution (docs/08 §3)
+    "usage_records": {"run_id": "TEXT NOT NULL DEFAULT ''"},
+}
+
+
+async def _migrate(conn: aiosqlite.Connection) -> None:
+    for table, columns in _ADDED_COLUMNS.items():
+        rows = await conn.execute_fetchall(f"PRAGMA table_info({table})")
+        have = {r[1] for r in rows}
+        for name, decl in columns.items():
+            if name not in have:
+                await conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
 
 
 @asynccontextmanager

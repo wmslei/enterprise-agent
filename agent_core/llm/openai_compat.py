@@ -3,7 +3,7 @@ from typing import Any
 
 from openai import AsyncOpenAI
 
-from agent_core.llm.base import LLMError, LLMResponse, ToolCall, ToolSpec
+from agent_core.llm.base import LLMError, LLMResponse, LLMUsage, ToolCall, ToolSpec
 
 
 def _as_text(content: Any) -> str | None:
@@ -47,4 +47,11 @@ class OpenAICompatLLM:
             calls.append(ToolCall(id=c.id, name=c.function.name, arguments=args))
         if choice.finish_reason == "length" and text:
             text += "\n（注意：回复因长度限制被截断）"
-        return LLMResponse(text=text, tool_calls=calls)
+        return LLMResponse(text=text, tool_calls=calls, usage=_usage(getattr(r, "usage", None)))
+
+
+def _usage(u: Any) -> LLMUsage | None:
+    if u is None:
+        return None
+    return LLMUsage(input_tokens=int(getattr(u, "prompt_tokens", 0) or 0),
+                    output_tokens=int(getattr(u, "completion_tokens", 0) or 0))

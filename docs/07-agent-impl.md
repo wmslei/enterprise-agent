@@ -141,9 +141,13 @@ run 内序号）。
 | `run.started` | 出队开始执行 | `{}` |
 | `run.heartbeat` | 执行中空闲 ≥25s | `{}`（05 §5.2：≥30s 间隔） |
 | `message.completed` | run 产出回复 | `{message}`（复用 common.models.Message union） |
-| `run.succeeded` / `run.failed` / `run.cancelled` | 终态 | `{error?}` |
-| `run.authorization_lost` | 授权失效 | `{stage: "tools_list" \| "tool_call"}`；**可能无前置 run.started**（MCP 连接阶段即发现，05 §5.4） |
+| `run.succeeded` / `run.failed` / `run.cancelled` | 终态 | `{error?, usage}` |
+| `run.authorization_lost` | 授权失效 | `{stage: "tools_list" \| "tool_call", usage}`；**可能无前置 run.started**（MCP 连接阶段即发现，05 §5.4） |
 | `run.interrupted` | 重启清扫 | `{}` |
+
+`usage`（全部终态事件携带，05 §12.4）：`{model, input_tokens,
+output_tokens, llm_calls, tool_calls}`——run 内多次 LLM 调用与工具调用
+的累计值；控制面据此记成本台账并做配额快速路径（08 §4.4）。
 
 写入规则：状态变更与 `run_events`/`event_outbox` 写入在**同一事务**，
 杜绝"run 终态了事件却没落库"。

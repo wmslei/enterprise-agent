@@ -6,7 +6,7 @@ from agent_core import db
 from agent_core.events.store import EventStore
 from agent_core.llm.base import LLMError
 from agent_core.mcp.host import MCPAuthorizationLost, MCPError
-from agent_core.run.loop import STEP_LIMIT_TEXT, run_tools_loop
+from agent_core.run.loop import STEP_LIMIT_TEXT, RunUsage, run_tools_loop
 from common import clock
 from common.ids import new_id
 from common.models import AgentMessageIn
@@ -170,6 +170,7 @@ class RunManager:
         status, error, reply = "succeeded", None, None
         auth_stage = "tool_call"
         hb: asyncio.Task | None = None
+        usage = RunUsage()  # attached to the terminal event (docs/05 §12.4)
 
         async def on_start() -> None:
             nonlocal hb
@@ -179,7 +180,8 @@ class RunManager:
 
         try:
             async with asyncio.timeout(agent.s.run_timeout):
-                reply = await run_tools_loop(agent, session_id, run_id, text, context, on_start=on_start)
+                reply = await run_tools_loop(agent, session_id, run_id, text, context, on_start=on_start,
+                                             usage=usage)
             if reply == STEP_LIMIT_TEXT:
                 status, error = "failed", "step_limit"
         except asyncio.CancelledError:
@@ -207,17 +209,17 @@ class RunManager:
             if status == "succeeded" and reply is not None:
                 await self.events.emit(run_id, session_id, "message.completed",
                                        {"message": {"type": "text", "text": reply}, "context": context})
-                await self.events.emit(run_id, session_id, "run.succeeded", {})
+                await self.events.emit(run_id, session_id, "run.succeeded", {"usage": usage.to_dict()})
             elif status == "failed":
                 if error == "authorization_lost":
                     await self.events.emit(run_id, session_id, "run.authorization_lost",
-                                           {"stage": auth_stage, "context": context})
+                                           {"stage": auth_stage, "context": context, "usage": usage.to_dict()})
                 else:
                     await self.events.emit(run_id, session_id, "run.failed",
                                            {"error": {"code": error, "message": _fail_text(error)},
-                                            "context": context})
+                                            "context": context, "usage": usage.to_dict()})
             elif status == "cancelled":
-                await self.events.emit(run_id, session_id, "run.cancelled", {})
+                await self.events.emit(run_id, session_id, "run.cancelled", {"usage": usage.to_dict()})
 
         if status in ("succeeded", "failed"):
             await agent.session.append(session_id, "user", text, run_id)

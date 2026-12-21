@@ -52,7 +52,7 @@ control_plane/
 | `agent_users`、`identity_map_b`、`vault_tokens`、`bind_sessions` | 原样迁移 | identity/vault/OAuth |
 | `pending_actions`、`notices` | 原样迁移 | HITL 与限流通知 |
 | `audit_log` | 原样迁移 | 哈希链保留 |
-| `inbox` | 原样迁移 | 事件消费幂等（source 增 `"agent"`） |
+| `inbox` | 迁移改列 | 事件消费幂等（source 增 `"agent"`）；增 `run_id`/`session_id` 归因列（agent 事件持久化信封归属，消费者与重启恢复都用事件真实值，多 session 时不错归因） |
 | `outbox` | 迁移改向 | 投递目标从 gateway 不变，但 payload 生产方变为 consumers/approvals |
 
 新增表：
@@ -68,6 +68,21 @@ CREATE TABLE user_sessions(
 CREATE TABLE reconcile_cursors(
   session_id TEXT PRIMARY KEY, last_run_id TEXT, last_seq INTEGER NOT NULL DEFAULT 0,
   updated_at REAL NOT NULL);
+
+-- 成本台账：agent 终态事件附带的 usage 按 event_id 记账（回放幂等，05 §12.4）
+CREATE TABLE usage_records(
+  event_id TEXT PRIMARY KEY,
+  agent_user_id TEXT NOT NULL,
+  session_id TEXT NOT NULL DEFAULT '',
+  run_id TEXT NOT NULL DEFAULT '',
+  day TEXT NOT NULL,
+  model TEXT,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  llm_calls INTEGER NOT NULL DEFAULT 0,
+  tool_calls INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL);
+CREATE INDEX idx_usage_user_day ON usage_records(agent_user_id, day);
 ```
 
 不再有：runs、session_messages、message_records（归 agent）。
@@ -93,9 +108,11 @@ CREATE TABLE reconcile_cursors(
    终止；
 2. vault 状态校验：无 active token → 发 reauth 引导卡（notices 限流，
    复用现有 notify_reauth 逻辑改走 outbox），终止；
-3. `ensure_session(uid)` → `agent_client.post_message(session_id, {source:
+3. 配额快速路径（05 §12.4，§4.4）：当日 token 累计 ≥ `daily_token_quota`
+   （>0 时）→ 限流回"今日用量已达上限"（notices 表），**不起 run**，终止；
+4. `ensure_session(uid)` → `agent_client.post_message(session_id, {source:
    "user", text, context, idempotency_key: event_id})`；
-4. 响应处理：`202` → 完成；`429` → 经 outbox 确定性回复"系统繁忙，
+5. 响应处理：`202` → 完成；`429` → 经 outbox 确定性回复"系统繁忙，
    请稍后再试"；`409` → 退避重试（≤3 次）；连接失败重试耗尽 →
    outbox 回复"服务暂时不可用"（不静默丢）。
 
@@ -126,6 +143,28 @@ run 主动 `GET /runs/{id}/events?after_seq=游标` 拉补齐，并走**正常 i
 `reconcile_cursors`，部分回放从断点续传。心跳仅作活性/观测，**不作为对账依据**——
 扫描式巡检可覆盖控制面重启导致的整段丢失。限制（v1）：每 session 只巡检**最近一个**
 run，更早 run 丢失的事件不在对账范围内。
+
+任何 agent 事件 payload 带 `usage` 时（仅终态事件携带，07 §4.1），先记
+`usage_records` 台账（§4.4）再做渲染分支；webhook 与对账回放重叠时由
+event_id 主键保证不重复记账。
+
+### 4.4 成本台账与配额（usage.py，05 §12.4）
+
+分工：**agent 报用量，控制面管预算**（预算是用户维度概念，agent 无用户）。
+
+- `UsageService.record(event_id, uid, session_id, run_id, usage)`：终态事件的
+  `usage` 落 `usage_records`，主键 event_id（`INSERT OR REPLACE`），回放
+  幂等；`day` 取记账时刻的本地日期。**归因用事件信封的 run_id/session_id**
+  （inbox 已持久化这两列，webhook 与对账回放同路径），不按用户反查——
+  将来一个用户多 session 时不会错归因；
+- `day_tokens(uid)`：按 `(agent_user_id, day)` 聚合 input+output；
+- 配额：`daily_token_quota`（默认 0=不限）>0 时，`exceeded(uid)` 为
+  当日累计 ≥ 配额；入站快速路径（§4.2 步骤 3）据此确定性拒绝，
+  提示语走 notices 限流（kind="quota"），**不向 agent 发消息、不起 run**。
+
+v1 只计 token，不做成本价格换算、不做模型路由（05 §12.4 可选演进）。
+已知限制：`run.interrupted`（重启清扫）不带 usage，该 run 已消耗的
+token 不入账。
 
 ## 5. MCP server（工具面）
 
@@ -201,12 +240,13 @@ active 用户看到同一集合，过滤逻辑留扩展点）。
 | `agent_api_url` | http://localhost:8000 | 命令面 |
 | `k_to_agent` | dev-only | 调 agent API 的 Bearer（控制面持有） |
 | `k_agent_to_hub` | dev-only | 验 agent 事件 webhook HMAC |
-| `k_conn_to_hub` | dev-only | 验 gateway 入站 webhook HMAC |
+| `k_gateway_to_hub` | dev-only | 验 gateway 入站 webhook HMAC |
 | `k_internal_to_hub` | dev-only | 验内部系统事件 HMAC（原 k_internal_to_core 换持有方） |
 | `k_agent_mcp` | dev-only | MCP server 验 agent 服务凭证 |
 | `gateway_api_url` / `internal_api_url` | 8002 / 8001 | |
 | `vault_key`、`oauth_*` | 迁移 | OAuthClient 凭证归控制面持有 |
 | `pending_ttl`、`notice_interval`、`run 无关 maintenance 间隔` | 迁移 | |
+| `daily_token_quota` | 0（不限） | 按用户日 token 配额，超限快速路径拒绝（§4.4，05 §12.4） |
 
 密钥规则（05 §5.3）：每对服务、每个方向独立密钥；`agent_client` 与
 `outbox` 分别持各自的密钥。
@@ -223,9 +263,11 @@ active 用户看到同一集合，过滤逻辑留扩展点）。
 
 - 解析：三件套缺失/错凭证 401/400；session→user 缓存仅 run 内；授权
   吊销后下一次工具调用立即可见；
-- 入站：快速路径两分支（disabled / 无 token）；429/409/网络失败重试；
+- 入站：快速路径分支（disabled / 无 token / 配额超限）；429/409/网络失败重试；
   幂等键 = event_id 重放；
 - 事件消费：inbox 去重；回放补齐；渲染决策逐事件断言；
+- 成本台账与配额（§4.4）：终态事件 usage 记账、event_id 回放幂等、
+  当日累计 ≥ 配额时零转发 + 限流提示、边界（< 配额放行）；
 - HITL：token 校验、params_hash 防篡改、过期/重复点击；
 - 搬表迁移脚本：旧 agent_core.db → control_plane.db 一次性迁移 +
   校验行数。
