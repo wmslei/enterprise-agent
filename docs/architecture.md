@@ -4,9 +4,12 @@
 > 会话模型、对接方案与安全设计。
 > 整理日期：2026-12-17（第二版：补充绑定流程、双通道执行、Pending Action、群聊、渠道选择、实施计划）
 >
-> **演进方向**：本文描述的是当前实现所依据的架构。后续讨论确定的目标架构
-> （控制面化：纯服务端 Agent + 控制面 + MCP 工具面）见
-> [05-target-architecture.md](05-target-architecture.md)。
+> **实现状态**（2026-12）：目标架构已落地——mock_internal / control_plane /
+> agent_core / connection 四服务与 CLI/Web 客户端全部实现，端到端验收在
+> `tests/e2e/`。本文 §2/§10 为最初设计（三进程、身份在 agent 内），当前拓扑
+> 以 [05-target-architecture.md](05-target-architecture.md) 与
+> [06-implementation-plan.md](06-implementation-plan.md) 为准；模块实现细节见
+> [07](07-agent-impl.md)–[09](09-connection-impl.md)。
 
 ---
 

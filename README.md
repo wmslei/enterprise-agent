@@ -14,7 +14,10 @@
 | `clients/cli/`、`clients/web/` | 命令行与 Web 聊天客户端（连 simple_chat adapter） |
 | `common/` | 共享契约（webhook 事件、操作 API 数据结构） |
 
-> 各模块按实施计划（架构文档 §10）逐步补充，当前处于起步阶段。
+> 实现状态：目标架构（控制面化）已全部落地——四服务与 CLI/Web 客户端均可用，
+> 端到端验收在 `tests/e2e/`；实施规划与阶段验收见
+> [docs/06-implementation-plan.md](docs/06-implementation-plan.md)，模块实现细节见
+> docs/07–09。
 
 ## 文档
 
