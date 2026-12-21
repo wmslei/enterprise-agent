@@ -17,6 +17,12 @@
 > 事件回放端点对账（§5.5）、授权失效快速路径（§5.4）、
 > 心跳事件（§5.2）、DELETE 409 语义与 `<<DATA>>` 包装责任（§5.1）、
 > connection 转发失败兜底提示（§4.2/§5.5）、事件持久化要求（§5.2）。
+>
+> 修订四（2026-12-21）：**调度队列前移**——
+> per-session 排队归中台（§4.3），agent 不再排队、只保留
+> session 单 run 不变量（并发返回 409）；token 随之改回
+> 随 `POST /runs` 携带（撤销修订三的惰性签发），恢复
+> "中台→agent 只有 API、agent→中台只有 webhook"的纯方向（§8）。
 
 ---
 
@@ -41,14 +47,13 @@
 connection（渠道网关：协议适配、渠道身份映射 open_id↔agent_user、投递）
         │  webhook（agent_user_id + 归一化消息）/ 操作 API
 中台（业务层 + agent 的"前端"）
-        │  ① POST 消息 {session_id, text}                 ──►  agent
+        │  ① per-session 调度队列：空闲才 POST（随带 tokens）──► agent
         │  ② 消费 agent 事件流，决定发/忽略/渲染成卡片
-        │  ③ token 签发（agent run 启动时按需签发，§7.1）
-        │  ④ 自身业务：OAuth/vault、agent_user↔session 映射、
+        │  ③ 自身业务：OAuth/vault、agent_user↔session 映射、
         │     internal 通信、pending_actions（HITL 决策卡）
         │
 agent（纯服务端 Agent，Codex 服务端模式）
-        │  自管 session（完整历史）、run 循环、
+        │  自管 session（完整历史）、run 循环（无队列，并发 409）、
         │  内置工具 + MCP 工具、对外吐类型化事件流
         │
 MCP server 们（独立工具面，可由任意服务提供）
@@ -83,7 +88,8 @@ agent 是一个完整的、自包含的服务端 agent，职责恰好五样：
 | 事件流输出 | 对一切调用方吐同一套类型化事件（见 §5.2） |
 
 明确**不做**的事：不认识用户、不做授权判断、不存用户凭证、不发渠道消息、
-不碰业务状态。
+不碰业务状态、**不排队**（per-session 调度队列归中台，§4.3；agent 只
+保证 session 单 run 不变量，并发到达返回 409）。
 
 ### 3.1 session 归属与生命周期
 
@@ -175,14 +181,42 @@ webhook 重试、run 失败/超时的兜底展示。
         未绑定 → 本地绑定引导（限流，链接指向中台 /oauth/bind）
         已绑定 → 转发 {agent_user_id, text} 到中台 webhook
     → 中台校验用户授权（快速路径，§5.4）：
-        失效 → 直发 reauth 提示，不 POST /runs
-        正常 → 解析 agent_user → session_id → POST /runs
+        失效 → 直发 reauth 提示，不起 run
+        正常 → 解析 agent_user → session_id → 进入调度队列（§4.3），
+               空闲时 dispatch POST /runs
 ```
 
 **可用性兜底**：connection 转发中台失败（重试耗尽）→ **直接提示用户**
 （"服务暂时不可用，请稍后再试"），不静默丢消息。中台是当前架构的
 关键路径依赖（入站、MCP、事件消费都在它身上），connection 保留这一条
 最简的用户可感知兜底，其余状态一律不存。
+
+### 4.3 调度队列：排队归中台，agent 不排队
+
+"session 一次只跑一个 run"这个不变量，由**中台的调度队列**执行，
+而不是 agent 内部队列——排队本质是流量调度，属于"前端"（中台）的
+职责；agent 收到 run 就立即执行，保持纯粹：
+
+- **队列与在飞状态在中台**：中台按 session 维护待发消息队列 + 在飞
+  run 状态（**持久化**，多机可见）。中台本来就是 agent 事件的唯一
+  消费方，上一个 run 是否终态它最清楚，调度决策就地产生；
+- **dispatch 条件**：session 空闲 → `POST /runs`（token 包随带，
+  §7.1）。队列前移后 **POST 时刻 ≈ 执行开始时刻**，token TTL 不再
+  需要覆盖排队时长；
+- **空闲判定**：中台自己的 dispatch 台账 + 终态事件；终态事件丢失时
+  靠心跳缺失对账（§5.5）清 busy，不会永久卡死；
+- **agent 侧安全不变量（不是队列）**：session 有活跃 run 时新 POST
+  到达 → **409 busy**。中台把 409 当"仍忙"，退避重试或触发对账。
+  这是竞态兜底（终态事件丢失、中台多机双 dispatch），自愈；
+- **防双发**：中台按 session 持 dispatch 锁——队列本身就要按 session
+  串行，锁是队列实现的自然组成部分。
+
+附带收益：队列深度中台天然可知（"前面还有 N 条消息在处理"可直接做）；
+agent 多实例扩展时，调度简化为 dispatch 时的一次选机决策，agent 侧
+无队列状态。
+
+代价：中台必须持久化队列（DB 表或 Redis + TTL）——不持久化则中台
+重启会丢排队中的消息。
 
 ## 5. 前端契约（中台 ↔ agent）
 
@@ -197,13 +231,19 @@ POST /runs
   "source": "user",                // user | workflow | system（见下）
   "text": "帮我查一下我有哪些审批",
   "context": { ... },              // 可选：来源事件的上下文（source=workflow 时必带）
+  "tokens": {                      // run token 包，dispatch 时签发并随带（§7.1）
+    "midplatform": "<opaque>"
+  },
   "idempotency_key": "..."         // 中台重试去重
 }
 → 202 { "run_id": "run_xxx" }
+→ 409 busy                         // session 有活跃 run（竞态兜底，中台退避重试，§4.3）
 ```
 
-**不再随消息携带 token 包**：token 改为 run 启动时（出队后）由 agent 向
-中台按需签发（§7.1），消除"排队时长 vs token TTL"的缝隙。
+**token 包随 dispatch 携带**：调度队列在中台侧（§4.3），POST 时刻
+≈ 执行开始时刻，因此 token 在 dispatch 时签发、随 `POST /runs` 送达，
+TTL 只需覆盖 run 超时（§7.1）。agent 不排队、不反向调中台取 token，
+方向保持纯（§8）。
 
 **`source` 的语义**：真人消息（`user`）与系统/工作流事件（`workflow`、
 `system`）区别对待——工作流事件（如 approval.created）可以选择进 agent
@@ -289,14 +329,14 @@ SSE 更简单且 HTTP 原生；只有"run 中途还要从调用方往里塞消�
 connection 发 reauth 提示，**不启动 run**——省 LLM 成本、避免空跑、
 用户响应更快。这是绝大多数"授权失效"场景的处理路径。
 
-**run 内路径（竞态兜底）**：排队等待期间或 run 执行中授权被吊销
-（如用户在另一渠道解绑）、或 run 启动时 token 签发失败（§7.1），
-走确定性路径，**不经模型**——若不显式约定，会出现"模型自己组织一句
-'需要重新授权' + 中台又发一张 reauth 卡片"的双消息冲突：
+**run 内路径（竞态兜底）**：dispatch 队列等待期间或 run 执行中授权被
+吊销（如用户在另一渠道解绑；排队期间中台在 dispatch 前也能发现，
+发现即不起 run），走确定性路径，**不经模型**——若不显式约定，会出现
+"模型自己组织一句'需要重新授权' + 中台又发一张 reauth 卡片"的
+双消息冲突：
 
 ```
-1. MCP server（中台）发现用户授权失效（vault 空/刷新失败/内部系统 401），
-   或 run 启动时 token 签发被拒
+1. MCP server（中台）发现用户授权失效（vault 空/刷新失败/内部系统 401）
 2. MCP 返回结构化错误：{"error": "authorization_lost", "detail": "..."}
    ——这是协议级错误码，不是普通工具失败
 3. agent 收到该错误码 → 立即终止 run：
@@ -323,7 +363,7 @@ webhook 推送可能丢（中台长时间宕机、重试耗尽），对账以**�
 | 中台侧巡检 | 以**心跳缺失**为信号（§5.2：run 期间至少每 30 秒一条 `status` 事件），不用"无事件 N 秒"——后者会被正常的长工具调用误触发。心跳中断 → 查状态 + 回放拉齐；仍无果 → 按 failed 兜底展示 |
 | run 级超时 | agent 侧强制（建议默认 5 分钟，可配）；超时发 `run.timed_out` 终态事件 |
 | MCP 调用超时 | 每 server 独立配置（§6.1）+ 重试上限；防止中台宕机时 run 卡死 |
-| 队列释放 | run 失败/超时**必须释放 session 队列**——session 一次只跑一个 run，卡死的 run 会阻塞该用户全部后续消息 |
+| 队列与 busy | 调度队列在中台侧（§4.3）：收到终态事件后释放并 dispatch 下一条；终态丢失靠心跳缺失对账清 busy；agent 并发 run 返回 409、不排队。卡死的 run 会阻塞该用户全部后续消息，run 超时机制必须生效 |
 
 连带风险明确记录：**中台宕机 = 全体 agent 的 MCP 调用不可用**。run 会因
 MCP 超时快速失败（而不是挂起），用户消息得到失败反馈而非无限等待；中台
@@ -439,29 +479,26 @@ MCP server 拿到 token 后无法自行定位用户，必须二选一：
 
 ## 7. 身份与凭证：run 级委托 token
 
-### 7.1 粒度与签发时机：run 级、启动时按需签发
+### 7.1 粒度与签发时机：run 级、随 dispatch 签发
 
-run 级而非 session 级。签发时机为 **run 启动时（出队后）**，不随
-`POST /runs` 携带：
+run 级而非 session 级。签发时机为 **dispatch 时**：中台调度队列判定
+session 空闲后签发 token 包，随 `POST /runs` 携带（§4.3）：
 
 ```
-中台：POST /runs（只有 session_id + text，无 token）
-agent：受理入队 → 出队开始执行前，调中台签发接口：
-    POST /tokens/issue（agent 服务凭证认证）
-    {run_id, session_id, token_keys: ["midplatform"]}
-中台：校验该 run 存在且属于该会话 + 该用户授权有效
-    → 签发该 session/run 可用的 token 包
-agent：token 包只存 run 内存，供本次 run 的 MCP 连接使用
+中台：dispatch 队列判定 session 空闲 → 签发 token 包 → POST /runs {session_id, text, tokens}
+agent：受理即执行，token 包只存 run 内存，供本次 run 的 MCP 连接使用
 ```
 
-为什么不在 POST 时就签发：session 一次只跑一个 run、新消息排队，
-**排队时长不可控**——若 POST 时签发，排队久的 run 会在开跑前 token
-过期（TTL 要覆盖排队时长，违背短 TTL 原则）。出队后签发则 TTL 只需
-覆盖"run 超时 + 余量"（约 10 分钟）。代价是每次 run 多一次内网签发
-调用，换来凭证生命周期与执行窗口严格对齐。
+为什么这个时机成立：排队在前移后的中台侧（§4.3），**POST 时刻 ≈
+执行开始时刻**，不存在"排队时长 vs token TTL"的缝隙——TTL 只需覆盖
+"run 超时 + 余量"（约 10 分钟），短 TTL 原则不受损；方向也保持纯
+（只有中台→agent API，agent 不反向取 token，§8）。修订三曾把排队放在
+agent 侧、为此引入 agent→中台的惰性签发调用，修订四随队列前移一并撤销。
 
-竞态：出队时授权已失效/签发被拒 → 按 `run.authorization_lost` 终态
-路径处理（§5.4）。run 级而非 session 级的理由：
+授权竞态：排队期间授权失效 → 中台 dispatch 前发现，走快速路径（§5.4）
+不起 run；run 执行中被吊销 → `run.authorization_lost`（§5.4）。
+
+run 级而非 session 级的理由：
 
 1. **agent 不持久化任何凭证**：token 只活在 run 期间；
 2. **爆炸半径与审计对齐 run**：泄露只影响一个 run；token ↔ run ↔ 工具
@@ -520,7 +557,9 @@ agent：token 包只存 run 内存，供本次 run 的 MCP 连接使用
 
 原则：**命令用同步 API，事件用 webhook 推送，流式才上 SSE**。
 "双向都提供普通 API"本身不是坏设计，坏的是把命令和事件通知混成一种调用；
-不要让中台轮询 agent，让 agent 推。
+不要让中台轮询 agent，让 agent 推。中台收到 409 busy 后的退避重试
+（§4.3）属于命令重试，不违背"不轮询"——正常运行仍是 agent 推事件，
+重试只发生在竞态场景。
 
 ## 9. 调研结论：主流 agent 的消息可见性与通信方式
 
@@ -561,14 +600,14 @@ agent：token 包只存 run 内存，供本次 run 的 MCP 连接使用
 ## 11. 开放问题
 
 修订二定稿了异常路径与生命周期契约（§3.1/§3.2/§4.2/§5.1/§5.2/§5.4/§5.5/
-§6.2/§6.5），修订三修正了身份边界、token 惰性签发、事件回放对账与心跳
-（§2/§4.2/§5.1/§5.2/§5.4/§5.5/§7.1/§7.4），以下为剩余待办：
+§6.2/§6.5），修订三修正了身份边界、事件回放对账与心跳（§2/§4.2/§5.2/
+§5.4/§5.5），修订四把调度队列前移中台、token 改回随 dispatch 签发
+（§2/§3/§4.3/§5.1/§5.5/§7.1）。以下为剩余待办：
 
 - **事件持久化实现**（§5.2/§5.5 的前置）：按 run 落库的存储选型、
   留存期（建议：run 终态后保留 ≥ 对账窗口 + 审计需求期）、清理策略。
-- **token 签发接口的延迟预算**：run 启动多一次内网调用（§7.1），
-  需实测中台签发 P99，确认对首响应时间的影响可接受。
-
+- **中台调度队列的持久化选型**（§4.3 的前置）：DB 表 vs Redis + TTL、
+  中台重启后的队列恢复与去重（幂等键已覆盖一半，剩 busy 台账重建）。
 - **待实现验证**：`tools/list` 按 token 动态返回 + 每 run 拉取（§6.2 已按
   此设计）；需实测 MCP 会话建立 + 拉清单对 run 首延迟的影响，决定缓存
   粒度（按用户缓存的失效时机）。
@@ -578,6 +617,8 @@ agent：token 包只存 run 内存，供本次 run 的 MCP 连接使用
   中台→agent→MCP 各跳的传递与日志格式）待写入契约。
 - 契约版本化：事件信封与 MCP 配置的 schema 演进规则（加字段易、改语义难，
   需要版本号或能力协商机制）。
-- 多 agent 实例水平扩展时 run 的调度（粘性 vs 抢占重试）——与 token 设计
-  无关（run_id 全局可解析），但队列语义需定义。
-- 队列深度的用户提示（"前面还有消息在处理"）：中台可选能力，优先级低。
+- 多 agent 实例水平扩展时 run 的调度：队列前移后（§4.3）简化为
+  dispatch 时的一次选机决策，agent 侧无队列状态；选机策略（粘性 vs
+  任意机）待定。
+- ~~队列深度的用户提示~~：已由中台调度队列天然解决（§4.3），中台
+  知道深度，可做"前面还有 N 条消息在处理"。
