@@ -203,6 +203,9 @@ webhook 重试、run 失败/超时的兜底展示。
 
 1. agent 调 MCP `propose_approval_decision` → 控制面建 pending action、发卡；
 2. MCP 返回"已发出确认，等待用户"→ 模型照常说一句话，**run 正常结束**；
+   该 run 的尾部文本被控制面**丢弃**（run 内发过确认卡片即卡片即交付物，
+   文本只会复述卡片内容；判定依据 `pending_actions.origin='run:<id>'`，
+   见 08 §4.3）；
 3. 用户点击 → 走控制面自己的业务路径执行（不经过 agent）；
 4. 执行结果作为新一轮事件/消息进 agent（或直接确定性文本回用户，
    不经 LLM——与现有审批通知做法一致）。

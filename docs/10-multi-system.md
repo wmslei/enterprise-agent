@@ -290,6 +290,10 @@ agent 调工具(需 system=X)
   模型重试；usage 照常随终态事件上报（§12.4 台账不变）。
 - 同一次 run 里后续工具调用自然消失（run 已终止）；用户绑定后重发
   消息即恢复。不做"绑定完成自动重放原 run"（v1 不做，§12）。
+- **绑定/重新授权流程失败时清除对应 notices 记录**（bind 失败清
+  `bind_required_<system>`，reauth 失败清 `reauth`）：用户手里没有
+  有效链接，不应被 notice_interval 锁死静默期；下一次触发立即重发。
+  典型场景：工号不匹配（拿别人账号授权）后用户再问业务问题。
 
 ## 8. MCP 工具与系统声明（control_plane/mcp_server）
 
