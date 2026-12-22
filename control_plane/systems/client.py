@@ -50,7 +50,7 @@ class OAuthClient:
 
 
 class SystemClient:
-    """One system's REST API, namespaced under /{system}. Tokens are injected here."""
+    """One system's REST API at its configured base URL. Tokens are injected here."""
 
     def __init__(self, cfg: SystemConfig, vault, http: httpx.AsyncClient):
         self.cfg = cfg
