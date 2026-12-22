@@ -30,7 +30,8 @@ client 全部硬编码单系统（`SYSTEM = "internal"`，一组 OAuth 凭证）
 - 两个映射维持既有命名：**A 映射** = 渠道账号 ↔ agent_user（gateway
   侧 `conversations`）；**B 映射** = 系统账号 ↔ agent_user
   （控制面 `identity_map_b`）。本设计只动 B 映射侧。
-- 系统 key 用短字符串：`oa`、`hr`。现有 `internal` 更名 `oa`（§5 迁移）。
+- 系统 key 用短字符串：`oa`、`hr`。现有 `internal` 废弃，dev 库
+  删库重建（§5，不做数据迁移）。
 
 ## 3. 系统注册与配置
 
@@ -137,19 +138,20 @@ approvals scope）。
 
 | 表 | 变更 |
 |---|---|
-| `agent_users` | 加 `emp_no TEXT`（可空，工号）+ **部分唯一索引** `UNIQUE(emp_no) WHERE emp_no IS NOT NULL`——归并语义即"一个工号至多对应一个 agent_user"，由 DB 强制（NULL 不限：无工号账号可多行）。迁移需先去重：同工号多行保留最早（`created_at, rowid` 最小）一行，其余置 NULL 并记日志，再建索引 |
+| `agent_users` | 加 `emp_no TEXT`（可空，工号）+ **部分唯一索引** `UNIQUE(emp_no) WHERE emp_no IS NOT NULL`——归并语义即"一个工号至多对应一个 agent_user"，由 DB 强制（NULL 不限：无工号账号可多行） |
 | `bind_sessions` | 加 `system TEXT NOT NULL DEFAULT 'oa'`；`kind` 不变（bind/reauth） |
-| `identity_map_b` | 无结构变更；数据迁移 `internal → oa` |
-| `vault_tokens` | 无结构变更；数据迁移 `internal → oa` |
+| `identity_map_b` | 无结构变更 |
+| `vault_tokens` | 无结构变更 |
 
-迁移在 `_migrate()`（db.py，已有补列机制）中执行
-`UPDATE ... SET system='oa' WHERE system='internal'`，幂等。
+**不做数据迁移**：现有数据不保留，dev 环境直接删库重建（各服务
+sqlite 文件删除后按新 schema 重新建表、mock 重新 seed）。旧库中
+`system='internal'` 的行随库一起消失，无需 `internal → oa` 数据
+迁移，也无需去重逻辑。
 
 gateway 侧（gateway/db.py）：`channel_bindings` 加部分唯一索引
-`(channel, agent_user_id) WHERE status='active'`。迁移需先去重——
-同 `(channel, agent_user_id)` 存在多条 active 时保留 priority 最小
-（最早绑定）一条，其余置 `unbound`，再建索引；`confirm()` 对"该
-agent_user 在本渠道已有 active 绑定"返回 409（提示先解绑）。
+`(channel, agent_user_id) WHERE status='active'`（建表即带，无
+迁移去重）；`confirm()` 对"该 agent_user 在本渠道已有 active
+绑定"返回 409（提示先解绑）。
 
 ### 5.1 归并规则：绑定上下文 + 工号核验，不靠 uid 相等
 
@@ -322,7 +324,7 @@ control_plane/mcp_server/
 
 | 现状 | 处理 |
 |---|---|
-| `identity/vault.py: SYSTEM = "internal"` | 删除常量，system 一律作参数传入（SystemConfig 的 key）；DB 中已存的 `"internal"` 值迁移为 `"oa"`（§9） |
+| `identity/vault.py: SYSTEM = "internal"` | 删除常量，system 一律作参数传入（SystemConfig 的 key）；旧库删库重建，无 `"internal"` 存量数据（§5） |
 | `internal/` 包（`InternalClient`/`OAuthClient`） | 更名 `systems/` 包；`SystemClient` 按 SystemConfig + vault 构造、携带 system；`OAuthClient` 同样按系统 |
 | `hub.internal` 及全部调用点 `hub.internal.for_user(uid)` | `hub.systems`；调用点改 `hub.systems.for_user(uid, system)`——工具 handler 显式传自身 `tool.system`（与 §8.1 注册表一致，OA 工具传 `"oa"`） |
 | `bind_oauth._redirect_to_internal`（读 `internal_public_url`） | 按 system 跳转，读 `systems[key].public_url` |
@@ -360,9 +362,9 @@ control_plane/mcp_server/
 | 服务 | 改动 |
 |---|---|
 | mock_internal | 路径前缀拆分、users 加 system/emp_no、oauth_clients/tokens 等加 system、hr_profiles、HR API、/api/me 返回 emp_no、seed 更新（同工号不同 uid）；webhook 按系统签名发送（§8.3） |
-| control_plane | SystemConfig（含 api_url/public_url/webhook_secret）+ 解析（**无兼容合成**，旧 env 与单数字段全删、缺失即启动失败；`oauth_redirect_uri` 保留为 hub 级全局配置）+ DEFAULT_BIND_SYSTEM；agent_users 加 emp_no；vault/identity/systems client/OAuthClient 按系统；bind 流程 system 化 + 工号核验；-32002；notify_bind；notices kind；tools/ 按系统拆模块（§8.1）；命名清理（§8.2：删 vault.SYSTEM、internal/→systems/、hub.systems）；webhook 按系统拆分（§8.3）；HR 工具；迁移 internal→oa |
+| control_plane | SystemConfig（含 api_url/public_url/webhook_secret）+ 解析（**无兼容合成**，旧 env 与单数字段全删、缺失即启动失败；`oauth_redirect_uri` 保留为 hub 级全局配置）+ DEFAULT_BIND_SYSTEM；agent_users 加 emp_no + 唯一索引；vault/identity/systems client/OAuthClient 按系统；bind 流程 system 化 + 工号核验；-32002；notify_bind；notices kind；tools/ 按系统拆模块（§8.1）；命名清理（§8.2：删 vault.SYSTEM、internal/→systems/、hub.systems）；webhook 按系统拆分（§8.3）；HR 工具（dev 库删库重建，无数据迁移） |
 | agent_core | host.py 识别 -32002；queue.py 新终态事件 run.authorization_required（payload 带 system/display_name）；事件文案表加一项 |
-| gateway | confirm_binding 接收并记录 system（conversation metadata）；channel_bindings 加 (channel, agent_user_id) active 唯一索引 + confirm 409 + 迁移去重 |
+| gateway | confirm_binding 接收并记录 system（conversation metadata）；channel_bindings 加 (channel, agent_user_id) active 唯一索引 + confirm 409 |
 | common | models.py：AgentEvent 类型表加 run.authorization_required；事件注册表按系统拆分 `SYSTEM_EVENTS`（§8.3）；contracts（docs/00）同步 |
 
 ## 10. 测试计划
@@ -378,14 +380,10 @@ control_plane/mcp_server/
   display_name 不覆盖；首绑 emp_no 写入 agent_users；
   **首绑 emp_no 归并**（`(system,uid)` 未命中但 emp_no 唯一命中已有
   agent_user → attach 不新建）。
-- **gateway 绑定**：同渠道第二个账号绑同一 agent_user → 409；
-  迁移去重（多 active 保留最早，其余 unbound）后索引生效。
+- **gateway 绑定**：同渠道第二个账号绑同一 agent_user → 409。
 - **按需触发**：无 hr 授权调 HR 工具 → -32002 → run.authorization_required
   → 收到含链接消息（二次触发被 notices 限流）；绑定后重试成功；
   revoked → 仍走 -32001 reauth。
-- **迁移**：含 internal 行的旧库启动后全部变 oa，流程不回归；
-  同工号多行的旧库去重（保留最早一行，其余 emp_no 置 NULL）后
-  唯一索引生效。
 - **emp_no 唯一索引**：向已有工号的 agent_user 再写入相同工号 →
   唯一索引拦截；首绑写入撞索引 → 重查 attach 不新建；采纳分支中
   工号已被他人持有 → 不采纳、保持为空。
@@ -402,7 +400,7 @@ control_plane/mcp_server/
 ## 11. 实施顺序（每步独立可测）
 
 1. mock_internal 拆分（§4）+ mock 测试；
-2. hub 配置层：SystemConfig + 解析（无兼容合成）+ 迁移（§3/§5）；
+2. hub 配置层：SystemConfig + 解析（无兼容合成）+ schema 重建（§3/§5）；
 3. hub 按系统化：vault/identity/internal client/callback（§6）+
    命名清理（§8.2）；
 4. tools/ 按系统拆模块（§8.1，纯重组、契约不变，现有工具测试直接
