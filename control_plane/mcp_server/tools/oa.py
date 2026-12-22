@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from control_plane.approvals import service as wf
 from control_plane.mcp_server.tools.base import CallRequest, NoArgs, Tool
+from control_plane.systems import SYSTEM_OA
 
 
 # --- argument models (migrated verbatim) ---------------------------------------
@@ -60,27 +61,27 @@ class WithdrawApprovalArgs(BaseModel):
 # --- handlers -------------------------------------------------------------------
 
 async def search_docs(hub, user, req: CallRequest) -> dict:
-    return await hub.systems.for_user(user.agent_user_id, "oa").search_docs(req.args.query, req.args.top_k)
+    return await hub.systems.for_user(user.agent_user_id, SYSTEM_OA).search_docs(req.args.query, req.args.top_k)
 
 
 async def get_doc(hub, user, req: CallRequest) -> dict:
-    return await hub.systems.for_user(user.agent_user_id, "oa").get_doc(req.args.doc_id)
+    return await hub.systems.for_user(user.agent_user_id, SYSTEM_OA).get_doc(req.args.doc_id)
 
 
 async def list_pending_approvals(hub, user, req: CallRequest) -> dict:
-    return await hub.systems.for_user(user.agent_user_id, "oa").list_approvals("approver", "pending")
+    return await hub.systems.for_user(user.agent_user_id, SYSTEM_OA).list_approvals("approver", "pending")
 
 
 async def get_approval(hub, user, req: CallRequest) -> dict:
-    return await hub.systems.for_user(user.agent_user_id, "oa").get_approval(req.args.approval_id)
+    return await hub.systems.for_user(user.agent_user_id, SYSTEM_OA).get_approval(req.args.approval_id)
 
 
 async def propose_approval_decision(hub, user, req: CallRequest) -> dict:
     """Never executes. Re-fetches the approval and queues a confirm card built from that data."""
     a: ProposeArgs = req.args
-    api = hub.systems.for_user(user.agent_user_id, "oa")
+    api = hub.systems.for_user(user.agent_user_id, SYSTEM_OA)
     approval = await api.get_approval(a.approval_id)
-    if approval.get("approver_uid") != await hub.identity.external_uid(user.agent_user_id, "oa"):
+    if approval.get("approver_uid") != await hub.identity.external_uid(user.agent_user_id, SYSTEM_OA):
         return {"error": "你不是该申请的审批人"}
     if approval["status"] != "pending":
         return {"error": f"该申请当前状态为 {approval['status']}，不能审批"}
@@ -95,26 +96,26 @@ async def propose_approval_decision(hub, user, req: CallRequest) -> dict:
 async def submit_approval(hub, user, req: CallRequest) -> dict:
     """Creates a real approval on behalf of the user; the applicant is their own explicit intent."""
     a: SubmitArgs = req.args
-    r = await hub.systems.for_user(user.agent_user_id, "oa").create_approval(a.type, a.title, a.reason, a.amount)
+    r = await hub.systems.for_user(user.agent_user_id, SYSTEM_OA).create_approval(a.type, a.title, a.reason, a.amount)
     return {"ok": True, "approval_id": r["id"], "status": r["status"],
             "message": "申请已提交，审批人会收到确认卡片。"}
 
 
 async def list_my_approvals(hub, user, req: CallRequest) -> dict:
-    return await hub.systems.for_user(user.agent_user_id, "oa").list_approvals("applicant", req.args.status)
+    return await hub.systems.for_user(user.agent_user_id, SYSTEM_OA).list_approvals("applicant", req.args.status)
 
 
 async def update_approval(hub, user, req: CallRequest) -> dict:
     a: UpdateApprovalArgs = req.args
     if a.title is None and a.reason is None and a.amount is None:
         return {"error": "至少要提供一个要修改的字段（标题/原因/金额）"}
-    r = await hub.systems.for_user(user.agent_user_id, "oa").update_approval(
+    r = await hub.systems.for_user(user.agent_user_id, SYSTEM_OA).update_approval(
         a.approval_id, title=a.title, reason=a.reason, amount=a.amount)
     return {"ok": True, "approval_id": r["id"], "version": r["version"], "status": r["status"]}
 
 
 async def withdraw_approval(hub, user, req: CallRequest) -> dict:
-    r = await hub.systems.for_user(user.agent_user_id, "oa").withdraw_approval(req.args.approval_id)
+    r = await hub.systems.for_user(user.agent_user_id, SYSTEM_OA).withdraw_approval(req.args.approval_id)
     return {"ok": True, "approval_id": r["id"], "status": r["status"],
             "message": "申请已撤回，不可恢复。"}
 
@@ -122,29 +123,29 @@ async def withdraw_approval(hub, user, req: CallRequest) -> dict:
 # --- registry --------------------------------------------------------------------
 
 TOOLS: list[Tool] = [
-    Tool("search_docs", "在企业文档库中检索（已按当前用户权限过滤）", SearchDocsArgs, "read", "oa", search_docs),
-    Tool("get_doc", "读取一篇文档全文", GetDocArgs, "read", "oa", get_doc),
-    Tool("list_pending_approvals", "列出我作为审批人的待办审批", NoArgs, "read", "oa", list_pending_approvals),
-    Tool("get_approval", "查看审批单详情", GetApprovalArgs, "read", "oa", get_approval),
+    Tool("search_docs", "在企业文档库中检索（已按当前用户权限过滤）", SearchDocsArgs, "read", SYSTEM_OA, search_docs),
+    Tool("get_doc", "读取一篇文档全文", GetDocArgs, "read", SYSTEM_OA, get_doc),
+    Tool("list_pending_approvals", "列出我作为审批人的待办审批", NoArgs, "read", SYSTEM_OA, list_pending_approvals),
+    Tool("get_approval", "查看审批单详情", GetApprovalArgs, "read", SYSTEM_OA, get_approval),
     Tool("propose_approval_decision",
          "对某审批单发起确认卡片。用户已明确同意/拒绝时填 decision；未表态时 decision 留空，"
          "由用户在卡片上自行点击。只会发送确认卡片，不会直接执行，也不要用文本追问用户同意还是拒绝。",
-         ProposeArgs, "propose", "oa",
+         ProposeArgs, "propose", SYSTEM_OA,
          propose_approval_decision),
     Tool("submit_approval",
          "代表用户提交一条新的审批申请（采购/报销/请假），提交后申请进入待审批状态。"
          "调用前必须先在文本中向用户复述类型、标题、原因、金额，并获得用户明确确认；"
          "未确认不得调用。字段缺失时先向用户询问，不要编造。",
-         SubmitArgs, "write", "oa", submit_approval),
+         SubmitArgs, "write", SYSTEM_OA, submit_approval),
     Tool("list_my_approvals", "列出我提交的审批申请（默认全部状态，可按状态过滤）",
-         ListMyApprovalsArgs, "read", "oa", list_my_approvals),
+         ListMyApprovalsArgs, "read", SYSTEM_OA, list_my_approvals),
     Tool("update_approval",
          "修改我提交的、仍在待审批状态的申请（标题/原因/金额，至少填一项）。"
          "调用前先用 get_approval 核对当前内容和状态，用文本向用户复述将改成的内容，"
          "获得明确确认后才调用。",
-         UpdateApprovalArgs, "write", "oa", update_approval),
+         UpdateApprovalArgs, "write", SYSTEM_OA, update_approval),
     Tool("withdraw_approval",
          "撤回我提交的、仍在待审批状态的申请。撤回是不可逆操作：先用 get_approval 确认单号"
          "和状态，用文本告知用户撤回后不可恢复，获得明确确认后才调用。",
-         WithdrawApprovalArgs, "write", "oa", withdraw_approval),
+         WithdrawApprovalArgs, "write", SYSTEM_OA, withdraw_approval),
 ]

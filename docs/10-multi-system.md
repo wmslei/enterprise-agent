@@ -292,6 +292,13 @@ agent 调工具(需 system=X)
   - `search_employees`：按姓名/部门搜同事，返回 uid/姓名/部门/职务。
 - resolver 的 user 级门禁（identity.status）不变；**vault 检查从
   resolve 移到工具分发处**（resolve 不再查单一系统的 vault）。
+- 系统 key 常量收敛：业务代码（审批 service、工具模块的 handler 与
+  注册元数据）不再散布 `"oa"`/`"hr"` 字面量，统一引用
+  `control_plane/systems/keys.py` 的 `SYSTEM_OA`/`SYSTEM_HR`（仅剩
+  SYSTEM_EVENTS（common/models.py）、config 默认值与 mock fixture
+  保持字面量）。control_plane 启动时校验工具声明的系统都在
+  OAUTH_SYSTEMS_JSON 注册，缺失即 fail-fast（ValueError），
+  不再等到调用时才报迷惑的绑定提示。
 
 ### 8.1 工具模块组织（不同系统的工具不混在同一文件）
 

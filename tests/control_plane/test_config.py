@@ -53,6 +53,9 @@ def test_default_bind_system_falls_back_to_first_configured():
 
 
 def test_from_env_requires_oauth_systems_json(monkeypatch):
+    import common.env
+
+    monkeypatch.setattr(common.env, "load_env", lambda: None)  # keep the repo .env out
     monkeypatch.delenv("OAUTH_SYSTEMS_JSON", raising=False)
     with pytest.raises(ValueError):
         Settings.from_env()
@@ -64,3 +67,42 @@ def test_from_env_parses_systems(monkeypatch):
     s = Settings.from_env()
     assert set(s.systems) == {"oa"}
     assert s.default_bind_system == "oa"
+
+
+# --- startup validation: tool-declared systems must be registered (docs/10 §8) ---
+
+
+def _both_systems():
+    return {"oa": _cfg(), "hr": _cfg("hr")}
+
+
+def test_tool_systems_check_passes_when_all_registered():
+    from control_plane.app import _check_tool_systems
+    _check_tool_systems(Settings(systems=_both_systems()))
+
+
+def test_tool_systems_check_fails_when_system_missing():
+    from control_plane.app import _check_tool_systems
+    with pytest.raises(ValueError, match="hr"):
+        _check_tool_systems(Settings(systems={"oa": _cfg()}))
+
+
+def test_create_app_validates_injected_hub():
+    from control_plane.app import create_app
+
+    class _Hub:  # only .s is read by the check
+        s = Settings(systems={"oa": _cfg()})
+
+    with pytest.raises(ValueError, match="hr"):
+        create_app(hub=_Hub())
+
+
+def test_create_app_lifespan_fails_fast(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from control_plane.app import create_app
+
+    app = create_app(settings=Settings(systems={"oa": _cfg()}))
+    with pytest.raises(ValueError, match="hr"):
+        with TestClient(app):  # entering runs the lifespan, before any DB/HTTP work
+            pass
