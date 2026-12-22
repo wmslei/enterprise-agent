@@ -137,7 +137,7 @@ CREATE INDEX idx_usage_user_day ON usage_records(agent_user_id, day);
 | `run.queued` | 忽略（v1 不提示排队位置） |
 | `run.started` | 更新占位（可选：outbox 发"正在处理…"） |
 | `run.heartbeat` | 忽略（仅活性/观测用；对账不依赖它，见下） |
-| `message.completed` | outbox 发渠道消息（带原 context 回复） |
+| `message.completed` | outbox 发渠道消息（带原 context 回复）；若该 run 已发确认卡片（`pending_actions.origin='run:<id>'`）则丢弃，卡片即交付物 |
 | `run.authorization_lost` | → reauth 卡（`notify_reauth` 限流）；授权丢失专用事件（07 §4.1） |
 | `run.failed` | 按 error 渲染兜底文案（`authorization_lost` 已走专用事件，此为旧发射器兜底） |
 | `run.succeeded` / `run.cancelled` / `run.interrupted` | 收尾占位/忽略 |

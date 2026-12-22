@@ -99,6 +99,28 @@ async def test_agent_event_without_session_is_ignored(env):
     assert await count(env, "status='ignored'") == 1
 
 
+async def test_trailing_text_suppressed_when_run_issued_a_card(env):
+    """A confirm card issued during the run is the deliverable: its trailing
+    message.completed is dropped (pre-split queue.py behaviour); runs without
+    a card still deliver."""
+    await env.bind("zhangsan")
+    uid = env.users["zhangsan"]
+    sess = await env.hub.sessions.ensure(uid)
+    await env.hub.pending.create(uid, "approval_decision", "ap_1", {}, 1, ["approve"], "run:run_card")
+    r = await env.agent_event("message.completed",
+                              {"message": {"type": "text", "text": "卡片已发出"}},
+                              session_id=sess, run_id="run_card")
+    assert r.status_code == 202
+    await env.settle()
+    assert env.conn.texts(uid) == []
+    r = await env.agent_event("message.completed",
+                              {"message": {"type": "text", "text": "你好"}},
+                              session_id=sess, run_id="run_other")
+    assert r.status_code == 202
+    await env.settle()
+    assert env.conn.texts(uid) == ["你好"]
+
+
 # --- outbox -----------------------------------------------------------------
 
 

@@ -31,6 +31,10 @@ async def on_agent_event(hub, row, data: dict) -> None:
         # from the event envelope (persisted on the inbox row), not re-derived
         await hub.usage.record(row["event_id"], uid, row["session_id"] or "", row["run_id"] or "", usage)
     if t == "message.completed":
+        # A confirm card issued during this run is the deliverable; the trailing
+        # text would only recite it (pre-split behavior, agent_core/run/queue.py).
+        if row["run_id"] and await hub.pending.card_issued_in_run(row["run_id"]):
+            return
         message = data.get("message") or {"type": "text", "text": ""}
         context = data.get("context")
         if message.get("text") or message.get("type") != "text":
