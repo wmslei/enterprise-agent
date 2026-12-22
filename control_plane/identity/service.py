@@ -195,3 +195,11 @@ class IdentityService:
                 "INSERT INTO notices(agent_user_id,kind,last_at) VALUES(?,?,?) "
                 "ON CONFLICT(agent_user_id,kind) DO UPDATE SET last_at=excluded.last_at", (agent_user_id, kind, now))
             return True
+
+    async def clear_notice(self, agent_user_id: str, kind: str) -> None:
+        """Drop the rate-limit record so the next trigger re-notifies immediately.
+        Used when an OAuth flow ends in failure: the user has no link and must not
+        be locked out for notice_interval."""
+        async with db.tx(self.conn):
+            await db.run(self.conn, "DELETE FROM notices WHERE agent_user_id=? AND kind=?",
+                         (agent_user_id, kind))

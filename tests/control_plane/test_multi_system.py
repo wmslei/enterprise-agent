@@ -117,6 +117,23 @@ async def test_attach_rejects_emp_no_mismatch(env):
     assert n >= 1
 
 
+async def test_failed_bind_clears_notice_throttle(env):
+    """A rejected bind must not lock the user out of fresh links for notice_interval:
+    the failure clears the throttle, the next notify_bind re-sends immediately."""
+    await env.bind("zhangsan")  # E003
+    a = env.users["zhangsan"]
+    r = await _attach_via_link(env, a, "hr_wangwu")  # E004 -> identity_conflict
+    assert r.status_code == 400
+    n_before = len(env.conn.texts(a))
+    await env.hub.notify_bind(a, "hr")
+    await env.settle()
+    assert len(env.conn.texts(a)) == n_before + 1  # fresh link, not throttled
+    n2 = len(env.conn.texts(a))
+    await env.hub.notify_bind(a, "hr")
+    await env.settle()
+    assert len(env.conn.texts(a)) == n2  # throttle active again for repeats
+
+
 async def test_attach_trusts_when_system_returns_no_emp_no(env):
     await env.bind("zhangsan")
     a = env.users["zhangsan"]
