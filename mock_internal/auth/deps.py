@@ -18,6 +18,7 @@ class Principal:
     department_id: str
     roles: frozenset[str]
     scopes: frozenset[str]
+    system: str
 
 
 async def get_conn(request: Request):
@@ -48,14 +49,17 @@ async def resolve_principal(conn: aiosqlite.Connection, bearer: str | None) -> P
         department_id=user["department_id"],
         roles=frozenset(json.loads(user["roles_json"])),
         scopes=frozenset(row["scope"].split()),
+        system=row["system"],
     )
 
 
-def principal_dep(scope: str) -> Callable:
+def principal_dep(scope: str, system: str | None = None) -> Callable:
     async def dep(request: Request, conn: aiosqlite.Connection = Depends(get_conn)) -> Principal:
         header = request.headers.get("authorization", "")
         bearer = header[7:].strip() if header.lower().startswith("bearer ") else None
         p = await resolve_principal(conn, bearer)
+        if system is not None and p.system != system:
+            raise ApiError(403, "forbidden", "token issued for another system")
         if scope not in p.scopes:
             raise ApiError(403, "forbidden", f"missing scope {scope}")
         return p

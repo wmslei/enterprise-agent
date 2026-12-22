@@ -5,6 +5,7 @@ import pytest
 
 from common import signing
 from mock_internal import db, users
+from mock_internal.config import SYSTEM_WEBHOOK_SECRETS
 from mock_internal.events import outbox
 
 pytestmark = pytest.mark.anyio
@@ -33,13 +34,13 @@ async def make_event(conn):
     return await db.fetchone(conn, "SELECT * FROM event_outbox")
 
 
-async def test_delivery_is_signed_with_internal_key(conn, settings):
+async def test_delivery_is_signed_with_system_key(conn, settings):
     await make_event(conn)
     rcv = Receiver([202])
     await run(conn, settings, rcv)
     req = rcv.calls[0]
-    assert req.url.path == "/webhooks/internal"
-    assert signing.verify(settings.k_internal_to_hub, req.headers["X-Timestamp"], req.headers["X-Signature"], req.content)
+    assert req.url.path == "/webhooks/systems/oa"
+    assert signing.verify(SYSTEM_WEBHOOK_SECRETS["oa"], req.headers["X-Timestamp"], req.headers["X-Signature"], req.content)
     assert not signing.verify("some-other-key", req.headers["X-Timestamp"], req.headers["X-Signature"], req.content)
     env = json.loads(req.content)
     assert env["type"] == "user.disabled" and env["data"] == {"uid": "zhangsan"} and env["event_id"].startswith("evt_")
@@ -84,7 +85,7 @@ async def test_dead_after_max_attempts(conn, settings):
 
 async def test_approval_event_payload_has_ids_only(client, auth, conn):
     r = await client.post(
-        "/api/approvals", headers=await auth("wangwu"), json={"type": "purchase", "title": "机密标题", "amount": 1})
+        "/oa/api/approvals", headers=await auth("wangwu"), json={"type": "purchase", "title": "机密标题", "amount": 1})
     row = await db.fetchone(conn, "SELECT data_json FROM event_outbox WHERE type='approval.created'")
     data = json.loads(row["data_json"])
     assert data == {"approval_id": r.json()["id"], "version": 1, "approver_uid": "lisi", "applicant_uid": "wangwu"}

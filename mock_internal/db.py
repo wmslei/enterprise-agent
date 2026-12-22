@@ -10,20 +10,24 @@ CREATE TABLE IF NOT EXISTS users(
   uid TEXT PRIMARY KEY, name TEXT NOT NULL, department_id TEXT NOT NULL REFERENCES departments(id),
   manager_uid TEXT, roles_json TEXT NOT NULL DEFAULT '["employee"]',
   status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','disabled')),
-  password_hash TEXT NOT NULL, created_at REAL NOT NULL);
+  password_hash TEXT NOT NULL, created_at REAL NOT NULL,
+  system TEXT NOT NULL, emp_no TEXT);
+CREATE TABLE IF NOT EXISTS hr_profiles(
+  emp_no TEXT PRIMARY KEY, position TEXT NOT NULL DEFAULT '', hire_date TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS oauth_clients(
-  client_id TEXT PRIMARY KEY, client_secret_hash TEXT NOT NULL, redirect_uris_json TEXT NOT NULL, name TEXT NOT NULL);
+  client_id TEXT PRIMARY KEY, client_secret_hash TEXT NOT NULL, redirect_uris_json TEXT NOT NULL, name TEXT NOT NULL,
+  system TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS auth_codes(
   code_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, uid TEXT NOT NULL, redirect_uri TEXT NOT NULL,
-  scope TEXT NOT NULL, expires_at REAL NOT NULL, used_at REAL);
+  scope TEXT NOT NULL, expires_at REAL NOT NULL, used_at REAL, system TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS tokens(
   token_hash TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('access','refresh')),
   uid TEXT NOT NULL, client_id TEXT NOT NULL, scope TEXT NOT NULL, expires_at REAL NOT NULL,
-  revoked_at REAL, chain_id TEXT NOT NULL, created_at REAL NOT NULL);
+  revoked_at REAL, chain_id TEXT NOT NULL, created_at REAL NOT NULL, system TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_tokens_uid ON tokens(uid);
 CREATE INDEX IF NOT EXISTS idx_tokens_chain ON tokens(chain_id);
 CREATE TABLE IF NOT EXISTS sessions(
-  sid_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, csrf TEXT NOT NULL, expires_at REAL NOT NULL);
+  sid_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, csrf TEXT NOT NULL, expires_at REAL NOT NULL, system TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS approvals(
   seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, type TEXT NOT NULL, title TEXT NOT NULL,
   reason TEXT NOT NULL DEFAULT '', amount REAL, applicant_uid TEXT NOT NULL, approver_uid TEXT NOT NULL,
@@ -47,7 +51,7 @@ CREATE TABLE IF NOT EXISTS chunks(
 CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(doc_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(tokens, chunk_id UNINDEXED, tokenize='unicode61');
 CREATE TABLE IF NOT EXISTS event_outbox(
-  event_id TEXT PRIMARY KEY, type TEXT NOT NULL, data_json TEXT NOT NULL,
+  event_id TEXT PRIMARY KEY, type TEXT NOT NULL, data_json TEXT NOT NULL, system TEXT NOT NULL DEFAULT 'oa',
   status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','sent','dead')),
   attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at REAL NOT NULL, last_error TEXT, created_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_outbox_due ON event_outbox(status, next_attempt_at);

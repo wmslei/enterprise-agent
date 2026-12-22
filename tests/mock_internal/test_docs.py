@@ -8,7 +8,7 @@ pytestmark = pytest.mark.anyio
 
 
 async def search(client, headers, q, k=10):
-    r = await client.post("/api/docs/search", headers=headers, json={"query": q, "top_k": k})
+    r = await client.post("/oa/api/docs/search", headers=headers, json={"query": q, "top_k": k})
     assert r.status_code == 200
     return r.json()["results"]
 
@@ -64,10 +64,10 @@ async def test_content_edit_reindexes(client, auth, conn):
 
 
 async def test_get_doc_404_when_not_allowed(client, auth):
-    assert (await client.get("/api/docs/doc_budget", headers=await auth("zhangsan"))).status_code == 404
-    assert (await client.get("/api/docs/doc_budget", headers=await auth("zhaoliu"))).status_code == 200
-    assert (await client.get("/api/docs/doc_legacy", headers=await auth("zhangsan"))).status_code == 404
-    assert (await client.get("/api/docs/nope", headers=await auth("zhangsan"))).status_code == 404
+    assert (await client.get("/oa/api/docs/doc_budget", headers=await auth("zhangsan"))).status_code == 404
+    assert (await client.get("/oa/api/docs/doc_budget", headers=await auth("zhaoliu"))).status_code == 200
+    assert (await client.get("/oa/api/docs/doc_legacy", headers=await auth("zhangsan"))).status_code == 404
+    assert (await client.get("/oa/api/docs/nope", headers=await auth("zhangsan"))).status_code == 404
 
 
 async def test_snippets_never_contain_forbidden_content(client, auth):

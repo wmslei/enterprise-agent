@@ -12,5 +12,5 @@ fieldset{margin:12px 0;border:1px solid #ddd} .bad{color:#b91c1c} .ok{color:#158
 <nav><strong style="color:#fff">mock_internal</strong>
 <a href="/admin/users">用户</a><a href="/admin/departments">部门</a><a href="/admin/documents">文档</a>
 <a href="/admin/approvals">审批</a><a href="/admin/events">事件</a>
-<form method="post" action="/logout">{{ sess.user_name }} <button>退出</button></form></nav>
+<form method="post" action="/oa/logout">{{ sess.user_name }} <button>退出</button></form></nav>
 <main>{% block body %}{% endblock %}</main></body></html>

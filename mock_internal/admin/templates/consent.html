@@ -3,12 +3,12 @@
 .who form{display:inline}.who button{border:none;background:none;color:#c62828;cursor:pointer;padding:0;font-size:13px}</style></head>
 <body><h2>授权请求</h2>
 <div class="who">当前用户：{{ user_name }}
-<form method="post" action="/logout">
+<form method="post" action="{{ base }}/logout">
 <input type="hidden" name="next" value="{{ after_login }}">
 <button type="submit">退出（切换用户）</button></form></div>
 <p><strong>{{ client_name }}</strong> 请求以 <strong>{{ user_name }}</strong> 的身份访问：</p>
 <ul>{% for s in scopes %}<li>{{ s }}</li>{% endfor %}</ul>
-<form method="post" action="/oauth/authorize">
+<form method="post" action="">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="client_id" value="{{ client_id }}">
 <input type="hidden" name="redirect_uri" value="{{ redirect_uri }}">

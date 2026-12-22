@@ -8,25 +8,38 @@ from mock_internal import db, users
 from mock_internal.approvals import service as approvals
 from mock_internal.auth.deps import Principal
 from mock_internal.auth.tokens import hash_token
-from mock_internal.config import Settings
+from mock_internal.config import SYSTEMS, SYSTEM_CLIENT_IDS, SYSTEM_CLIENT_SECRETS, Settings
 from mock_internal.docs.api import save_document
 
 PASSWORD = "ChangeMe123!"  # demo only
 
+# one shared employee identity per person: emp_no ties OA and HR accounts together (docs/10 §5)
+EMPLOYEES = [
+    # (emp_no, oa_uid, name, department, roles, manager_uid, status, position, hire_date)
+    ("E001", "admin", "管理员", "dept_tech", ["admin"], None, "active", "系统管理员", "2019-01-15"),
+    ("E002", "lisi", "李四", "dept_proc", ["manager"], None, "active", "采购部经理", "2020-03-01"),
+    ("E003", "zhangsan", "张三", "dept_proc", ["employee"], "lisi", "active", "采购专员", "2021-06-15"),
+    ("E004", "wangwu", "王五", "dept_proc", ["employee"], "lisi", "active", "采购专员", "2022-09-01"),
+    ("E005", "zhaoliu", "赵六", "dept_fin", ["finance", "manager"], None, "active", "财务经理", "2019-11-20"),
+    ("E006", "qianqi", "钱七", "dept_tech", ["employee"], None, "disabled", "工程师", "2023-02-06"),
+]
 
-async def ensure_oauth_client(conn, settings: Settings) -> None:
+
+async def ensure_oauth_clients(conn, settings: Settings) -> None:
     async with db.tx(conn):
-        await conn.execute(
-            "INSERT INTO oauth_clients(client_id,client_secret_hash,redirect_uris_json,name) VALUES(?,?,?,?) "
-            "ON CONFLICT(client_id) DO UPDATE SET client_secret_hash=excluded.client_secret_hash, "
-            "redirect_uris_json=excluded.redirect_uris_json",
-            (
-                settings.oauth_client_id,
-                hash_token(settings.oauth_client_secret),
-                json.dumps([settings.oauth_redirect_uri]),
-                "企业 Agent",
-            ),
-        )
+        for system in SYSTEMS:
+            await conn.execute(
+                "INSERT INTO oauth_clients(client_id,client_secret_hash,redirect_uris_json,name,system) "
+                "VALUES(?,?,?,?,?) ON CONFLICT(client_id) DO UPDATE SET client_secret_hash=excluded.client_secret_hash, "
+                "redirect_uris_json=excluded.redirect_uris_json",
+                (
+                    SYSTEM_CLIENT_IDS[system],
+                    hash_token(SYSTEM_CLIENT_SECRETS[system]),
+                    json.dumps([settings.oauth_redirect_uri]),
+                    f"企业 Agent（{system}）",
+                    system,
+                ),
+            )
 
 
 DOCS = [
@@ -72,20 +85,22 @@ async def seed(settings: Settings) -> None:
             os.remove(settings.db_path + suffix)
     await db.init_db(settings.db_path)
     conn = await db.connect(settings.db_path)
-    await ensure_oauth_client(conn, settings)
+    await ensure_oauth_clients(conn, settings)
 
     for did, name in [("dept_tech", "技术部"), ("dept_proc", "采购部"), ("dept_fin", "财务部")]:
         await users.create_department(conn, name, did)
-    spec = [
-        ("admin", "管理员", "dept_tech", ["admin"], None, "active"),
-        ("lisi", "李四", "dept_proc", ["manager"], None, "active"),
-        ("zhangsan", "张三", "dept_proc", ["employee"], "lisi", "active"),
-        ("wangwu", "王五", "dept_proc", ["employee"], "lisi", "active"),
-        ("zhaoliu", "赵六", "dept_fin", ["finance", "manager"], None, "active"),
-        ("qianqi", "钱七", "dept_tech", ["employee"], None, "disabled"),
-    ]
-    for uid, name, dept, roles, mgr, status in spec:
-        await users.create_user(conn, uid, name, dept, PASSWORD, roles, mgr, status)
+    for emp_no, uid, name, dept, roles, mgr, status, position, hire_date in EMPLOYEES:
+        await users.create_user(conn, uid, name, dept, PASSWORD, roles, mgr, status,
+                                system="oa", emp_no=emp_no)
+        # HR account mirrors the OA one; same emp_no is the merge key on the hub side
+        await users.create_user(conn, f"hr_{uid}", name, dept, PASSWORD, ["employee"], None, status,
+                                system="hr", emp_no=emp_no)
+        await db.run(
+            conn,
+            "INSERT INTO hr_profiles(emp_no,position,hire_date) VALUES(?,?,?) "
+            "ON CONFLICT(emp_no) DO UPDATE SET position=excluded.position, hire_date=excluded.hire_date",
+            emp_no, position, hire_date,
+        )
 
     for doc_id, title, vis, dept, role, owner, content in DOCS:
         await save_document(conn, doc_id=doc_id, title=title, content=content, visibility=vis,
@@ -107,4 +122,4 @@ async def seed(settings: Settings) -> None:
 if __name__ == "__main__":
     s = Settings.from_env()
     asyncio.run(seed(s))
-    print(f"seeded {s.db_path}; users: admin lisi zhangsan wangwu zhaoliu qianqi / password {PASSWORD}")
+    print(f"seeded {s.db_path}; oa+hr users for admin lisi zhangsan wangwu zhaoliu qianqi / password {PASSWORD}")

@@ -6,15 +6,16 @@ from fastapi import FastAPI
 from fastapi.templating import Jinja2Templates
 
 from common.errors import install_error_handlers
-from mock_internal import db, users
 from mock_internal.admin.routes import LoginRequired, login_required_handler
 from mock_internal.admin.routes import router as admin_router
 from mock_internal.approvals.api import router as approvals_router
-from mock_internal.auth.oauth import router as oauth_router
-from mock_internal.config import Settings
+from mock_internal.auth.oauth import build_router as build_oauth_router
+from mock_internal.config import SYSTEMS, Settings
+from mock_internal.hr.api import build_router as build_hr_router
+from mock_internal.seed import ensure_oauth_clients
+from mock_internal.users import build_router as build_users_router
 from mock_internal.docs.api import router as docs_router
 from mock_internal.events.outbox import Worker
-from mock_internal.seed import ensure_oauth_client
 
 TEMPLATES = Path(__file__).parent / "admin" / "templates"
 
@@ -26,7 +27,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         await db.init_db(settings.db_path)
         conn = await db.connect(settings.db_path)
-        await ensure_oauth_client(conn, settings)
+        await ensure_oauth_clients(conn, settings)
         await conn.close()
         worker = None
         if settings.worker_enabled:
@@ -41,8 +42,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.templates = Jinja2Templates(directory=str(TEMPLATES))  # autoescape is on for .html
     install_error_handlers(app)
     app.add_exception_handler(LoginRequired, login_required_handler)
-    for r in (oauth_router, users.router, approvals_router, docs_router, admin_router):
-        app.include_router(r)
+    # OA: login/oauth + approvals/docs + admin UI, all under /oa except the admin pages (docs/10 §4.3)
+    app.include_router(build_oauth_router("oa"), prefix="/oa")
+    app.include_router(build_users_router("oa"), prefix="/oa")
+    app.include_router(approvals_router, prefix="/oa")
+    app.include_router(docs_router, prefix="/oa")
+    # HR: login/oauth + employee read API under /hr (no admin UI in v1)
+    app.include_router(build_oauth_router("hr"), prefix="/hr")
+    app.include_router(build_users_router("hr"), prefix="/hr")
+    app.include_router(build_hr_router("hr"), prefix="/hr")
+    app.include_router(admin_router)
     return app
 
 
