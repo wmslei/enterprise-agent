@@ -10,6 +10,7 @@ import httpx
 
 from control_plane.errors import InternalError, OAuthRejected, Unavailable
 from control_plane.config import SystemConfig
+from control_plane.systems.keys import SYSTEM_HR, SYSTEM_OA
 
 
 class OAuthClient:
@@ -58,8 +59,14 @@ class SystemClient:
         self.vault = vault
         self.http = http
 
-    def for_user(self, agent_user_id: str) -> "UserSystem":
-        return UserSystem(self, agent_user_id)
+    def for_user(self, agent_user_id: str) -> "SystemHandler":
+        if self.system == SYSTEM_OA:
+            from control_plane.systems.oa import OaSystemHandler
+            return OaSystemHandler(self, agent_user_id)
+        if self.system == SYSTEM_HR:
+            from control_plane.systems.hr import HrSystemHandler
+            return HrSystemHandler(self, agent_user_id)
+        return SystemHandler(self, agent_user_id)
 
     async def me_with_token(self, access_token: str) -> dict:
         """Used during binding, before the token is stored."""
@@ -101,15 +108,19 @@ class SystemRegistry:
         except KeyError:
             raise KeyError(f"unknown system: {system}") from None
 
-    def for_user(self, agent_user_id: str, system: str) -> "UserSystem":
+    def for_user(self, agent_user_id: str, system: str) -> "SystemHandler":
         return self.get(system).for_user(agent_user_id)
 
     async def me_with_token(self, access_token: str, system: str) -> dict:
         return await self.get(system).me_with_token(access_token)
 
 
-class UserSystem:
-    """Per-user, per-system API handle. Token retrieval/refresh lives here."""
+class SystemHandler:
+    """Per-user, per-system API handle. Token retrieval/refresh lives here.
+
+    Business endpoints live in per-system subclasses (systems/oa.py, systems/hr.py);
+    SystemClient.for_user dispatches by configured key.
+    """
 
     def __init__(self, client: SystemClient, agent_user_id: str):
         self.c = client
@@ -138,51 +149,3 @@ class UserSystem:
 
     async def me(self) -> dict:
         return await self.request("GET", "/api/me")
-
-    # --- OA tools ----------------------------------------------------------------
-
-    async def search_docs(self, query: str, top_k: int = 5) -> dict:
-        return await self.request("POST", "/api/docs/search", json={"query": query, "top_k": top_k})
-
-    async def get_doc(self, doc_id: str) -> dict:
-        return await self.request("GET", f"/api/docs/{doc_id}")
-
-    async def list_approvals(self, role: str = "approver", status: str | None = "pending") -> dict:
-        params = {"role": role, "limit": 50}
-        if status:
-            params["status"] = status
-        return await self.request("GET", "/api/approvals", params=params)
-
-    async def get_approval(self, approval_id: str) -> dict:
-        return await self.request("GET", f"/api/approvals/{approval_id}")
-
-    async def create_approval(self, type_: str, title: str, reason: str = "",
-                              amount: float | None = None) -> dict:
-        return await self.request(
-            "POST", "/api/approvals",
-            json={"type": type_, "title": title, "reason": reason, "amount": amount},
-        )
-
-    async def update_approval(self, approval_id: str, *, title: str | None = None,
-                              reason: str | None = None, amount: float | None = None) -> dict:
-        return await self.request("PATCH", f"/api/approvals/{approval_id}",
-                                  json={"title": title, "reason": reason, "amount": amount})
-
-    async def withdraw_approval(self, approval_id: str) -> dict:
-        return await self.request("POST", f"/api/approvals/{approval_id}/withdraw")
-
-    async def decide(self, approval_id: str, decision: str, version: int, comment: str | None,
-                     idempotency_key: str) -> dict:
-        return await self.request(
-            "POST", f"/api/approvals/{approval_id}/decision",
-            json={"decision": decision, "version": version, "comment": comment},
-            headers={"Idempotency-Key": idempotency_key},
-        )
-
-    # --- HR tools ----------------------------------------------------------------
-
-    async def search_employees(self, query: str, top_k: int = 5) -> dict:
-        return await self.request("GET", "/employees", params={"query": query, "top_k": top_k})
-
-    async def get_employee(self, uid: str) -> dict:
-        return await self.request("GET", f"/employees/{uid}")

@@ -2,7 +2,7 @@
 pre-split agent_core/tools/builtin.py: names, descriptions (including the
 business rules — they travel with the tools per docs/05 §3.2) and argument
 schemas are unchanged. Handlers take a ResolvedUser; tokens never appear in
-results (UserSystem injects them at the HTTP layer)."""
+results (SystemHandler injects them at the HTTP layer)."""
 
 from typing import Literal
 

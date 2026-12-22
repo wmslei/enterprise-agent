@@ -249,6 +249,10 @@ hub **没有**跨系统按 uid 识别"同一人"的机制（各系统 uid 空间
 - `OAuthClient`：每系统一实例（`dict[system, OAuthClient]`）。
 - `InternalClient.for_user(uid, system)`：返回绑定该系统的
   UserInternal；token 取 `vault.get(uid, system)`。
+  各系统的业务端点不放在通用 `SystemHandler` 上，而是按系统子类化
+  （`systems/oa.py` 的 `OaSystemHandler`、`systems/hr.py` 的
+  `HrSystemHandler`），`SystemClient.for_user` 按配置 key 分发；
+  新增系统只需新增一个子类模块。
 - `IdentityService`：`external_uid(uid, system)`、`by_external_uid`
   不变语义加 system；`should_notify` 的 kind 增加
   `bind_required_<system>`（notices 限流按系统隔离）。
