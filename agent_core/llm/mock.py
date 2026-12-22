@@ -54,6 +54,8 @@ def demo_handler(messages: list[dict], tools: list[ToolSpec]) -> LLMResponse:
         return LLMResponse(text="（演示模式）已获取结果：\n" + last["content"][:600])
     if "待办" in q and find("list_pending_approvals"):
         return call(find("list_pending_approvals"))
+    if q.startswith("查员工") and find("search_employees"):
+        return call(find("search_employees"), query=q[3:].strip())
     m = re.search(r"ap_\d+", q)
     if m and find("get_approval"):
         return call(find("get_approval"), approval_id=m.group(0))

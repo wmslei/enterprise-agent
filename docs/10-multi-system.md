@@ -420,3 +420,28 @@ control_plane/mcp_server/
 - 按系统维度的配额/台账（usage_records 仍按 agent_user 聚合）；
 - A 映射（渠道绑定）按系统区分——渠道与内部系统授权正交；
 - mock 双进程部署。
+## 13. 实施偏差记录（实现完成后回写）
+
+实现与本文的差异，均为落地时的必要调整：
+
+1. **gateway 记录 system 的方式**：§9 写"confirm_binding 接收并记录
+   system（conversation metadata）"。实现为：`channel_bindings` 新增
+   `system` 列（绑定的事实来源），首条消息进入时由 gateway 把
+   `bound_system` 合并进 conversation metadata（`gateway/inbound.py`，
+   `setdefault` 不覆盖已有值）。metadata 仅作透传快照，不可单独作为
+   依据。
+2. **run.authorization_required 的 payload**：§7 写 `{system,
+   display_name}`。实现 payload 为 `{system, context, usage}`——
+   display_name 由 hub 在 `notify_bind` 时从 `settings.systems` 解析，
+   agent 侧不复制展示名。
+3. **reauth 限流粒度**：`notify_reauth(uid, system)` 按系统发卡，但
+   notices 限流 kind 仍为 `"reauth"`（每用户一个），未按系统拆分；
+   `bind_required_<system>` 按 §7 实现。
+4. **-32002 的 ticket 生命周期**：每次被门禁拦截的工具调用都新建
+   ticket（run 随即终止，不存在同 run 复用场景）。
+5. **测试环境默认系统**：tests/harness 与 tests/control_plane fixtures
+   设 `default_bind_system="oa"`（现有用例以 OA 为主）；生产默认仍为
+   `hr`。HR 默认/按需绑定由 C-38 专项用例覆盖。
+6. **demo LLM**：`agent_core/llm/mock.py` 的 demo_handler 增加
+   `查员工…` 关键词规则（调 search_employees），供无 key 演示与 e2e
+   使用。

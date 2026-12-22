@@ -2,8 +2,9 @@
 
 C-34 bind flow, C-35 permission-filtered RAG over the control-plane MCP tool
 plane, C-36 approval card → internal status sync, C-37 two clients on one
-account stay in sync, plus the acceptance invariants: disabled users rejected,
-injection samples rendered inert.
+account stay in sync, C-38 on-demand additional-system bind (docs/10 §7),
+plus the acceptance invariants: disabled users rejected, injection samples
+rendered inert.
 """
 import pytest
 
@@ -165,5 +166,24 @@ def test_disabled_internal_user_cannot_bind(services):
         guide = ws.recv_message(pred=lambda f: "绑定" in f.get("text", ""))
         with pytest.raises(AssertionError):
             h.browser_oauth_bind(h.extract_bind_link(guide["text"]), "qianqi")
+    finally:
+        ws.close()
+
+# --- C-38: on-demand additional-system bind (docs/10 §7) ---------------------------
+
+def test_c38_on_demand_hr_bind_on_tool_call(services):
+    """OA-only user asks an HR question: the tool gate returns -32002, the run
+    ends with run.authorization_required, the hub sends an hr bind link; after
+    binding (same emp_no merges into the same agent user) the retry works."""
+    ws, _ = h.bind_user(services, "e2e_c38", "zhangsan")  # default system: oa only
+    try:
+        ws.send("查员工张三")
+        bind = ws.recv_message(timeout=60, pred=lambda f: "还需要一次授权" in f.get("text", ""))
+        page = h.browser_oauth_bind(h.extract_bind_link(bind["text"]), "hr_zhangsan")
+        assert "绑定成功" in page
+        ws.send("查员工张三")
+        reply = ws.recv_message(timeout=60,
+                                pred=lambda f: f["id"] > bind["id"] and "已获取结果" in f.get("text", ""))
+        assert "张三" in reply["text"]
     finally:
         ws.close()

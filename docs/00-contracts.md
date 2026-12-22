@@ -10,6 +10,11 @@
 > （密钥名相应为 `K_GATEWAY_TO_HUB` 等，见 [.env.example](../.env.example)）。
 > 信封与事件模型（`common/`）本身不变。详见
 > [05](05-target-architecture.md) §4 与 [08](08-control-plane-impl.md)。
+>
+> **多系统注**（2026-12，见 [10](10-multi-system.md)）：`/webhooks/internal`
+> 已拆为 `/webhooks/systems/{system}`（oa/hr 各一，按系统独立签名密钥）；
+> OAuth 客户端与内部系统 API 地址不再用单数 env，统一由
+> `OAUTH_SYSTEMS_JSON` 提供；本文其余"内部系统"相关条目按此理解。
 
 ## 1. 总览
 

@@ -183,7 +183,8 @@ async def _attach_bind(hub, row, token: dict, me: dict, system: str):
 
     # 1. emp_no verification
     user = await hub.identity.get(uid)
-    mine, theirs = (user or {}).get("emp_no") or "", me.get("emp_no") or ""
+    mine = (user["emp_no"] if user is not None else None) or ""
+    theirs = me.get("emp_no") or ""
     if not mine and theirs:
         await hub.identity.adopt_emp_no(uid, theirs)  # no-op if another user holds it (logged)
     elif mine and theirs and mine != theirs:
