@@ -66,7 +66,7 @@ webhook_secret/scopes）。`api_url` 服务端调用地址、`public_url`
 
 OAuth 回调地址**全局唯一**（hub 级 env `OAUTH_REDIRECT_URI`，
 默认 `{hub_public_url}/oauth/callback`），不进 SystemConfig：
-所有系统的回调都打到同一端点，system 由 bind session 携带（§6），
+所有系统的回调都打到同一端点，system 由 ticket 携带（§6），
 无需按系统区分。
 
 **配置必须切换（无兼容合成）**：旧 env
@@ -139,7 +139,7 @@ approvals scope）。
 | 表 | 变更 |
 |---|---|
 | `agent_users` | 加 `emp_no TEXT`（可空，工号）+ **部分唯一索引** `UNIQUE(emp_no) WHERE emp_no IS NOT NULL`——归并语义即"一个工号至多对应一个 agent_user"，由 DB 强制（NULL 不限：无工号账号可多行） |
-| `bind_sessions` | 加 `system TEXT NOT NULL DEFAULT 'oa'`；`kind` 不变（bind/reauth） |
+| `bind_sessions` | **更名 `oauth_tickets`**（一次性 OAuth 授权流转记录，TTL + used_at 核销；与 `user_sessions`——agent_user↔对话 session 的持久映射——彻底区分，"session" 一词只保留对话语义）。主键 `oauth_state_hash` → `ticket_hash`；加 `system TEXT NOT NULL DEFAULT 'oa'`；`kind` 不变（bind/reauth）。service 方法同步：`create_bind_session`→`create_ticket` 等 |
 | `identity_map_b` | 无结构变更 |
 | `vault_tokens` | 无结构变更 |
 
@@ -181,7 +181,7 @@ hub **没有**跨系统按 uid 识别"同一人"的机制（各系统 uid 空间
   一人两身份；唯一索引保证至多命中一行）；无命中 → 新建；
   `/api/me` 返回的 emp_no 写入 `agent_users.emp_no`（为空则留空）；
   写入撞唯一索引（并发绑定竞态）→ 重查并 attach，不再新建；
-- **追加绑定**（按需触发，hub 发起）：bind session 创建时就带着当前
+- **追加绑定**（按需触发，hub 发起）：ticket 创建时就带着当前
   用户的 agent_user_id（与 reauth 同构），回调成功后按序校验：
   1. **工号核验**——调新系统 `/api/me` 拿 emp_no，与 agent_user 比对：
      - `agent_users.emp_no` 为空且新系统返回 emp_no → **采纳**，写入；
@@ -211,25 +211,25 @@ hub **没有**跨系统按 uid 识别"同一人"的机制（各系统 uid 空间
   可选，缺省取 env `DEFAULT_BIND_SYSTEM`（默认 `hr`，§3），显式参数
   优先。
 - `/oauth/bind?ticket=<ticket>&system=X`：hub 发起的**追加系统绑定**
-  （按需触发用，§7），ticket 为预创建的 bind session（与 reauth 的
-  ticket 模式同构）。state 与 ticket 互斥，同时给则拒绝。
-- `/oauth/reauth?ticket=`：不变；reauth session 自带 system，链接里
+  （按需触发用，§7），ticket 即预创建的 `oauth_tickets` 行（与
+  reauth 的 ticket 同构）。state 与 ticket 互斥，同时给则拒绝。
+- `/oauth/reauth?ticket=`：不变；reauth ticket 自带 system，链接里
   不再需要 system 参数。
 
 ### 6.2 跳转与回调
 
 - `_redirect_to_system(hub, system, ...)`：按 SystemConfig 跳
   `{public_url}/{system}/oauth/authorize`；nonce cookie 机制不变
-  （path=/oauth，单 cookie 足够——nonce 与 bind session 通过 state/
+  （path=/oauth，单 cookie 足够——nonce 与 ticket 通过 state/
   ticket 绑定）。
-- `/oauth/callback`：consume_bind_session 后从 session 行取 system，
+- `/oauth/callback`：consume_ticket 后从 ticket 行取 system，
   用该系统的 OAuthClient 换 token、调该系统的 `/api/me`。其余校验
   （status=active、reauth 时 uid 一致）不变。
-- `_finish_bind` 按 bind session 的来源分两路（§5.1）：
-  - session 带 `agent_user_id`（hub 发起的追加绑定）→ **attach**：
+- `_finish_bind` 按 ticket 的来源分两路（§5.1）：
+  - ticket 带 `agent_user_id`（hub 发起的追加绑定）→ **attach**：
     先做工号核验、再过 `(system, uid)` 账号冲突检查（§5.1 顺序），
     通过后插 `(system, uid)` 映射 + 存 vault，不新建 agent_user；
-  - session 不带（gateway 发起的首绑）→ `identity.ensure(system, uid,
+  - ticket 不带 `agent_user_id`（gateway 发起的首绑）→ `identity.ensure(system, uid,
     name)`：先按 `(system, uid)` 查（现状逻辑），未命中再按 emp_no
     归并（§5.1），emp_no 写入 `agent_users.emp_no`。
   `agent_users.display_name` 仅首绑创建时写入，追加绑定不覆盖（各系统
@@ -264,7 +264,7 @@ agent 调工具(需 system=X)
   → queue.py: run 以新终态事件 run.authorization_required 结束
               payload {system, display_name}（无模型反馈，同 authorization_lost）
   → hub consumer: notify_bind(uid, system)
-      创建 bind session（kind=bind, system, hub 发起 ticket）
+      创建 ticket（kind=bind, system, hub 发起）
       notices 限流 kind=bind_required_<system>
       回复："使用 HR 系统还需要一次授权，请点击链接完成：{bind_url}"
   → 用户点链接完成绑定 → 下一条消息重试即可
@@ -325,6 +325,7 @@ control_plane/mcp_server/
 | 现状 | 处理 |
 |---|---|
 | `identity/vault.py: SYSTEM = "internal"` | 删除常量，system 一律作参数传入（SystemConfig 的 key）；旧库删库重建，无 `"internal"` 存量数据（§5） |
+| `bind_sessions` 表 | 更名 `oauth_tickets`（一次性授权流转记录，与 `user_sessions` 对话会话区分；§5）；`create_bind_session`→`create_ticket`、`consume_bind_session`→`consume_ticket`、`bind_session_ttl`→`ticket_ttl` |
 | `internal/` 包（`InternalClient`/`OAuthClient`） | 更名 `systems/` 包；`SystemClient` 按 SystemConfig + vault 构造、携带 system；`OAuthClient` 同样按系统 |
 | `hub.internal` 及全部调用点 `hub.internal.for_user(uid)` | `hub.systems`；调用点改 `hub.systems.for_user(uid, system)`——工具 handler 显式传自身 `tool.system`（与 §8.1 注册表一致，OA 工具传 `"oa"`） |
 | `bind_oauth._redirect_to_internal`（读 `internal_public_url`） | 按 system 跳转，读 `systems[key].public_url` |
