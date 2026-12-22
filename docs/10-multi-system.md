@@ -17,8 +17,11 @@ client 全部硬编码单系统（`SYSTEM = "internal"`，一组 OAuth 凭证）
    个系统，提供真实的多系统测试场景；
 3. **按需绑定**：用户只在 agent 工具真正需要某系统数据、且尚无该系统
    有效授权时，才收到该系统的绑定引导（已确认的 UX 决策）；
-4. 全部现有单系统流程（首次绑定、reauth、禁用级联）回归无损；旧 env
-   配置向后兼容。
+4. 全部现有单系统流程（首次绑定、reauth、禁用级联）回归无损。
+   **配置必须切换**：旧 env（`INTERNAL_API_URL`/`INTERNAL_PUBLIC_URL`/
+   `OAUTH_CLIENT_ID`/`OAUTH_CLIENT_SECRET`/`OAUTH_SCOPES`/
+   `K_INTERNAL_TO_HUB`）全部删除，不做兼容合成；未配置
+   `OAUTH_SYSTEMS_JSON` 时服务启动失败（fail fast，§3）。
 
 ## 2. 术语与命名决策
 
@@ -43,37 +46,41 @@ client 全部硬编码单系统（`SYSTEM = "internal"`，一组 OAuth 凭证）
    "api_url": "http://localhost:8001",
    "public_url": "http://localhost:8001",
    "client_id": "enterprise-agent-hub-oa", "client_secret": "...",
+   "webhook_secret": "...",
    "scopes": "profile approvals:read approvals:write docs:read"},
   {"key": "hr", "display_name": "HR 系统",
    "api_url": "http://localhost:8001",
    "public_url": "http://localhost:8001",
    "client_id": "enterprise-agent-hub-hr", "client_secret": "...",
+   "webhook_secret": "...",
    "scopes": "profile employees:read"}
 ]
 ```
 
 解析为 `Settings.systems: dict[str, SystemConfig]`（key →
-key/display_name/api_url/public_url/client_id/client_secret/scopes）。
-`api_url` 服务端调用地址、`public_url` 浏览器跳转地址（授权页），
-沿用现有语义：`public_url` 缺省时取 `api_url`（mock 单进程两者相同；
-真实部署可不同）。
+key/display_name/api_url/public_url/client_id/client_secret/
+webhook_secret/scopes）。`api_url` 服务端调用地址、`public_url`
+浏览器跳转地址（授权页），沿用现有语义：`public_url` 缺省时取
+`api_url`（mock 单进程两者相同；真实部署可不同）。
+
+OAuth 回调地址**全局唯一**（hub 级 env `OAUTH_REDIRECT_URI`，
+默认 `{hub_public_url}/oauth/callback`），不进 SystemConfig：
+所有系统的回调都打到同一端点，system 由 bind session 携带（§6），
+无需按系统区分。
+
+**配置必须切换（无兼容合成）**：旧 env
+（`INTERNAL_API_URL`/`INTERNAL_PUBLIC_URL`/`OAUTH_CLIENT_ID`/
+`OAUTH_CLIENT_SECRET`/`OAUTH_SCOPES`/`K_INTERNAL_TO_HUB`）与
+Settings 上的单数命名字段（`internal_api_url`/`internal_public_url`/
+`oauth_client_id`/`oauth_client_secret`/`oauth_scopes`/
+`k_internal_to_hub`）**全部删除**；`OAUTH_SYSTEMS_JSON` 为唯一系统
+配置来源，缺失或为空时服务启动失败（fail fast）。
 
 新增 env `DEFAULT_BIND_SYSTEM`（默认 `hr`）：**首绑引导链接的默认
 系统**——`/oauth/bind` 缺省 `system` 参数时取该值（显式参数优先）。
 gateway 引导链接不带 system，由 hub 决定默认值（gateway 无需感知
 系统概念）。取值必须在已配置系统集合内；未配置或不在集合内时回退
-到唯一/首个系统（遗留单系统 oa 模式下自动为 oa，保持兼容）。
-
-**向后兼容**：`OAUTH_SYSTEMS_JSON` 未设置时，由现有 env
-（`INTERNAL_API_URL`/`INTERNAL_PUBLIC_URL`/`OAUTH_CLIENT_ID`/
-`OAUTH_CLIENT_SECRET`/`OAUTH_SCOPES`）合成单系统 `oa`
-（`INTERNAL_API_URL`→`api_url`、`INTERNAL_PUBLIC_URL`→`public_url`），
-行为与今天完全一致。**这两个旧 env 只在兼容合成函数内读取，
-`Settings` 上不再保留 `internal_api_url`/`internal_public_url`
-单数命名字段**，业务代码一律读 `Settings.systems[key]`。旧的
-`oauth_redirect_uri` 语义不变：回调统一打到
-`{hub_public_url}/oauth/callback`，system 由 bind session 携带（§6），
-不需要每系统单独 redirect_uri。
+到唯一/首个系统。
 
 `SystemConfig` 校验：key 非空、唯一、`[a-z0-9_]+`；display_name 用于
 用户可见文案（绑定链接、提示语）。
@@ -130,7 +137,7 @@ approvals scope）。
 
 | 表 | 变更 |
 |---|---|
-| `agent_users` | 加 `emp_no TEXT`（可空，工号；**不加唯一约束**——它是核验/归并锚点而非唯一键，历史数据与无工号账号允许同工号多行或为空） |
+| `agent_users` | 加 `emp_no TEXT`（可空，工号）+ **部分唯一索引** `UNIQUE(emp_no) WHERE emp_no IS NOT NULL`——归并语义即"一个工号至多对应一个 agent_user"，由 DB 强制（NULL 不限：无工号账号可多行）。迁移需先去重：同工号多行保留最早（`created_at, rowid` 最小）一行，其余置 NULL 并记日志，再建索引 |
 | `bind_sessions` | 加 `system TEXT NOT NULL DEFAULT 'oa'`；`kind` 不变（bind/reauth） |
 | `identity_map_b` | 无结构变更；数据迁移 `internal → oa` |
 | `vault_tokens` | 无结构变更；数据迁移 `internal → oa` |
@@ -167,14 +174,17 @@ hub **没有**跨系统按 uid 识别"同一人"的机制（各系统 uid 空间
   agent_user 为准，渠道只是入口；
 - **首次绑定**（gateway 发起）：渠道 state 确认时经 `ensure` 复用或创建
   agent_user 并落 `(system, uid)` 映射。`ensure` 在 `(system, uid)` 未
-  命中时**再按 emp_no 查**已有 agent_user：唯一命中 → attach（复用该
+  命中时**再按 emp_no 查**已有 agent_user：命中 → attach（复用该
   agent_user、插新映射，杜绝"新渠道首绑授权本人另一系统账号"造成
-  一人两身份）；多行命中或无命中 → 新建（多行命中记日志）；
+  一人两身份；唯一索引保证至多命中一行）；无命中 → 新建；
   `/api/me` 返回的 emp_no 写入 `agent_users.emp_no`（为空则留空）；
+  写入撞唯一索引（并发绑定竞态）→ 重查并 attach，不再新建；
 - **追加绑定**（按需触发，hub 发起）：bind session 创建时就带着当前
   用户的 agent_user_id（与 reauth 同构），回调成功后按序校验：
   1. **工号核验**——调新系统 `/api/me` 拿 emp_no，与 agent_user 比对：
      - `agent_users.emp_no` 为空且新系统返回 emp_no → **采纳**，写入；
+       若该 emp_no 已被**别的** agent_user 持有（唯一索引会拦）→
+       不采纳、保持为空并记日志（无法证明是同一人）；
      - 两者**一致** → **核验通过**；
      - 两者**不一致** → **拒绝**（`identity_conflict`，"工号不匹配，
        疑似绑定了他人账号"），防冒绑；
@@ -316,7 +326,7 @@ control_plane/mcp_server/
 | `internal/` 包（`InternalClient`/`OAuthClient`） | 更名 `systems/` 包；`SystemClient` 按 SystemConfig + vault 构造、携带 system；`OAuthClient` 同样按系统 |
 | `hub.internal` 及全部调用点 `hub.internal.for_user(uid)` | `hub.systems`；调用点改 `hub.systems.for_user(uid, system)`——工具 handler 显式传自身 `tool.system`（与 §8.1 注册表一致，OA 工具传 `"oa"`） |
 | `bind_oauth._redirect_to_internal`（读 `internal_public_url`） | 按 system 跳转，读 `systems[key].public_url` |
-| `Settings.internal_api_url / internal_public_url` | **删除字段**；旧 env `INTERNAL_API_URL`/`INTERNAL_PUBLIC_URL` 只在 §3 兼容合成函数内读取，折入 `systems["oa"].api_url/public_url` |
+| `Settings.internal_api_url / internal_public_url` 等单数字段 | **全部删除**（§3：无兼容合成）；系统配置唯一来源为 `Settings.systems[key]` |
 | webhook 链路：`/webhooks/internal`、`k_internal_to_hub`（env `K_INTERNAL_TO_HUB`）、`INTERNAL_EVENTS`（common）、audit `internal_event.ignored`、`source="internal"` | 按系统拆分，见 §8.3 |
 
 ### 8.3 Webhook 按系统拆分
@@ -333,8 +343,8 @@ control_plane/mcp_server/
   （否则 404）；`source` 记为该系统 key，audit 事件名
   `system_event.ignored`。
 - `SystemConfig` 加 `webhook_secret` 字段：各系统用自己的密钥
-  HMAC 签名，泄密半径按系统隔离。遗留兼容：合成 oa 时取旧 env
-  `K_INTERNAL_TO_HUB` 的值（全局 `k_internal_to_hub` 字段删除）。
+  HMAC 签名，泄密半径按系统隔离（旧 env `K_INTERNAL_TO_HUB`
+  删除，无兼容读取，§3）。
 - 事件类型注册表按系统拆分（common）：`SYSTEM_EVENTS:
   dict[str, dict[str, type]]`——`oa`: approval.created/changed、
   user.disabled；`hr`: v1 为空（HR 工具只读查询，无事件源），
@@ -350,7 +360,7 @@ control_plane/mcp_server/
 | 服务 | 改动 |
 |---|---|
 | mock_internal | 路径前缀拆分、users 加 system/emp_no、oauth_clients/tokens 等加 system、hr_profiles、HR API、/api/me 返回 emp_no、seed 更新（同工号不同 uid）；webhook 按系统签名发送（§8.3） |
-| control_plane | SystemConfig（含 api_url/public_url/webhook_secret）+ 向后兼容解析 + DEFAULT_BIND_SYSTEM；agent_users 加 emp_no；vault/identity/systems client/OAuthClient 按系统；bind 流程 system 化 + 工号核验；-32002；notify_bind；notices kind；tools/ 按系统拆模块（§8.1）；命名清理（§8.2：删 vault.SYSTEM 与 Settings 单数字段、internal/→systems/、hub.systems）；webhook 按系统拆分（§8.3）；HR 工具；迁移 internal→oa |
+| control_plane | SystemConfig（含 api_url/public_url/webhook_secret）+ 解析（**无兼容合成**，旧 env 与单数字段全删、缺失即启动失败；`oauth_redirect_uri` 保留为 hub 级全局配置）+ DEFAULT_BIND_SYSTEM；agent_users 加 emp_no；vault/identity/systems client/OAuthClient 按系统；bind 流程 system 化 + 工号核验；-32002；notify_bind；notices kind；tools/ 按系统拆模块（§8.1）；命名清理（§8.2：删 vault.SYSTEM、internal/→systems/、hub.systems）；webhook 按系统拆分（§8.3）；HR 工具；迁移 internal→oa |
 | agent_core | host.py 识别 -32002；queue.py 新终态事件 run.authorization_required（payload 带 system/display_name）；事件文案表加一项 |
 | gateway | confirm_binding 接收并记录 system（conversation metadata）；channel_bindings 加 (channel, agent_user_id) active 唯一索引 + confirm 409 + 迁移去重 |
 | common | models.py：AgentEvent 类型表加 run.authorization_required；事件注册表按系统拆分 `SYSTEM_EVENTS`（§8.3）；contracts（docs/00）同步 |
@@ -373,21 +383,26 @@ control_plane/mcp_server/
 - **按需触发**：无 hr 授权调 HR 工具 → -32002 → run.authorization_required
   → 收到含链接消息（二次触发被 notices 限流）；绑定后重试成功；
   revoked → 仍走 -32001 reauth。
-- **迁移**：含 internal 行的旧库启动后全部变 oa，流程不回归。
+- **迁移**：含 internal 行的旧库启动后全部变 oa，流程不回归；
+  同工号多行的旧库去重（保留最早一行，其余 emp_no 置 NULL）后
+  唯一索引生效。
+- **emp_no 唯一索引**：向已有工号的 agent_user 再写入相同工号 →
+  唯一索引拦截；首绑写入撞索引 → 重查 attach 不新建；采纳分支中
+  工号已被他人持有 → 不采纳、保持为空。
 - **webhook 按系统**（§8.3）：`/webhooks/systems/{system}` 未配置
   系统 → 404；用 oa 密钥签名的请求发往 hr 路径 → 验签失败；
   uid 反查按 `(system, uid)`（两系统同 uid 字符串不串人）。
 - **默认绑定系统**：首绑缺省 system → 取 DEFAULT_BIND_SYSTEM（默认
   hr）；遗留单系统（仅 oa）模式回退 oa；显式 system 参数优先。
-- **向后兼容**：无 OAUTH_SYSTEMS_JSON 时由旧 env 合成 oa 单系统，
-  现有测试全绿。
+- **配置切换**：无 OAUTH_SYSTEMS_JSON → 启动失败（fail fast）；
+  现有测试的 hub 配置改为显式构造 SystemConfig（harness 提供）。
 - **回归**：全量现有 271 用例 + 新增用例；dev 环境手工走一遍
   OA 聊天 → HR 查询 → 按需绑定 → 再查询。
 
 ## 11. 实施顺序（每步独立可测）
 
 1. mock_internal 拆分（§4）+ mock 测试；
-2. hub 配置层：SystemConfig + 向后兼容 + 迁移（§3/§5）；
+2. hub 配置层：SystemConfig + 解析（无兼容合成）+ 迁移（§3/§5）；
 3. hub 按系统化：vault/identity/internal client/callback（§6）+
    命名清理（§8.2）；
 4. tools/ 按系统拆模块（§8.1，纯重组、契约不变，现有工具测试直接
