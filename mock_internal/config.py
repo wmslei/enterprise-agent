@@ -6,6 +6,7 @@ log = logging.getLogger("mock_internal")
 
 # Two logical systems in one process (docs/10 §4): path-prefix namespaced.
 SYSTEMS = ("oa", "hr")
+DEMO_PASSWORD = "ChangeMe123!"  # seed/demo password, shown on the login page
 SYSTEM_CLIENT_IDS = {"oa": "enterprise-agent-hub-oa", "hr": "enterprise-agent-hub-hr"}
 SYSTEM_CLIENT_SECRETS = {"oa": "dev-only-oa-client-secret", "hr": "dev-only-hr-client-secret"}
 SYSTEM_WEBHOOK_SECRETS = {"oa": "dev-only-oa-to-hub-key", "hr": "dev-only-hr-to-hub-key"}

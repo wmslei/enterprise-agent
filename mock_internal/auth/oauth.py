@@ -19,6 +19,7 @@ from mock_internal import db
 from mock_internal.auth import sessions, tokens
 from mock_internal.auth.deps import get_conn
 from mock_internal.auth.passwords import burn_time, verify_password
+from mock_internal.config import DEMO_PASSWORD
 
 
 def _render(request: Request, name: str, status: int = 200, **ctx) -> HTMLResponse:
@@ -63,8 +64,20 @@ def build_router(system: str) -> APIRouter:
         return client, " ".join(requested), None
 
     @router.get("/login")
-    async def login_page(request: Request, next: str = "/admin"):
-        return _render(request, "login.html", next=safe_next(next), error=None, base=base)
+    async def login_page(request: Request, next: str = "/admin",
+                         conn: aiosqlite.Connection = Depends(get_conn)):
+        return _render(request, "login.html", next=safe_next(next), error=None, base=base,
+                       demo_hint=await _demo_hint(conn))
+
+    async def _demo_hint(conn: aiosqlite.Connection) -> str:
+        """Login page aid: a few real usernames of this system plus the demo password.
+        Seeded non-OA accounts carry a "<system>_" prefix (mock_internal.seed) —
+        forgetting it is the most common cause of a 401 on this page."""
+        rows = await db.fetchall(
+            conn, "SELECT uid FROM users WHERE system=? AND status='active' ORDER BY rowid LIMIT 3", system)
+        if not rows:
+            return ""
+        return "、".join(r["uid"] for r in rows) + f" 等；密码 {DEMO_PASSWORD}"
 
     @router.post("/login")
     async def login(
@@ -81,7 +94,8 @@ def build_router(system: str) -> APIRouter:
         else:
             burn_time(password)
         if not ok or user["status"] != "active":
-            return _render(request, "login.html", 401, next=safe_next(next), error="用户名或密码错误", base=base)
+            return _render(request, "login.html", 401, next=safe_next(next), error="用户名或密码错误",
+                           base=base, demo_hint=await _demo_hint(conn))
         async with db.tx(conn):
             sid, _ = await sessions.create(conn, user["uid"], system)
         resp = RedirectResponse(safe_next(next), status_code=303)

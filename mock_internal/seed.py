@@ -8,10 +8,11 @@ from mock_internal import db, users
 from mock_internal.approvals import service as approvals
 from mock_internal.auth.deps import Principal
 from mock_internal.auth.tokens import hash_token
-from mock_internal.config import SYSTEMS, SYSTEM_CLIENT_IDS, SYSTEM_CLIENT_SECRETS, Settings
+from mock_internal.config import (SYSTEMS, SYSTEM_CLIENT_IDS, SYSTEM_CLIENT_SECRETS,
+                                  DEMO_PASSWORD, Settings)
 from mock_internal.docs.api import save_document
 
-PASSWORD = "ChangeMe123!"  # demo only
+PASSWORD = DEMO_PASSWORD  # demo only; kept as module alias for tests
 
 # one shared employee identity per person: emp_no ties OA and HR accounts together (docs/10 §5)
 EMPLOYEES = [
@@ -122,4 +123,8 @@ async def seed(settings: Settings) -> None:
 if __name__ == "__main__":
     s = Settings.from_env()
     asyncio.run(seed(s))
-    print(f"seeded {s.db_path}; oa+hr users for admin lisi zhangsan wangwu zhaoliu qianqi / password {PASSWORD}")
+    uids = " ".join(uid for _, uid, *_ in EMPLOYEES)
+    print(f"seeded {s.db_path}; password {PASSWORD}")
+    print(f"OA login usernames: {uids}")
+    print(f"HR login usernames: same with an hr_ prefix (e.g. hr_{EMPLOYEES[1][1]}); "
+          "accounts are per-system, the hub merges them by emp_no")
