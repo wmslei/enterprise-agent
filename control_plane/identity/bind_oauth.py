@@ -25,7 +25,7 @@ def _redirect_to_system(hub, system: str, raw_ticket: str, nonce: str) -> Redire
     cfg = hub.s.systems[system]
     q = urlencode({"client_id": cfg.client_id, "redirect_uri": hub.s.oauth_redirect_uri,
                    "state": raw_ticket, "scope": cfg.scopes, "response_type": "code"})
-    resp = RedirectResponse(f"{cfg.public_url}/{system}/oauth/authorize?{q}", status_code=302)
+    resp = RedirectResponse(f"{cfg.public_url}/oauth/authorize?{q}", status_code=302)
     resp.set_cookie(COOKIE, nonce, httponly=True, samesite="lax", path="/oauth", max_age=hub.s.ticket_ttl,
                     secure=hub.s.hub_public_url.startswith("https://"))
     return resp

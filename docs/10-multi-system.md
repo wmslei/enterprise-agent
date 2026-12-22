@@ -44,14 +44,14 @@ client 全部硬编码单系统（`SYSTEM = "internal"`，一组 OAuth 凭证）
 ```json
 [
   {"key": "oa", "display_name": "OA 系统",
-   "api_url": "http://localhost:8001",
-   "public_url": "http://localhost:8001",
+   "api_url": "http://localhost:8001/oa",
+   "public_url": "http://localhost:8001/oa",
    "client_id": "enterprise-agent-hub-oa", "client_secret": "...",
    "webhook_secret": "...",
    "scopes": "profile approvals:read approvals:write docs:read"},
   {"key": "hr", "display_name": "HR 系统",
-   "api_url": "http://localhost:8001",
-   "public_url": "http://localhost:8001",
+   "api_url": "http://localhost:8001/hr",
+   "public_url": "http://localhost:8001/hr",
    "client_id": "enterprise-agent-hub-hr", "client_secret": "...",
    "webhook_secret": "...",
    "scopes": "profile employees:read"}
@@ -62,7 +62,10 @@ client 全部硬编码单系统（`SYSTEM = "internal"`，一组 OAuth 凭证）
 key/display_name/api_url/public_url/client_id/client_secret/
 webhook_secret/scopes）。`api_url` 服务端调用地址、`public_url`
 浏览器跳转地址（授权页），沿用现有语义：`public_url` 缺省时取
-`api_url`（mock 单进程两者相同；真实部署可不同）。
+`api_url`（mock 单进程两者相同；真实部署可不同）。**两者都是完整
+基址，含路径命名空间**（如 mock 的 `/{system}` 前缀）：代码只在
+基址后拼业务 path（`/oauth/token`、`/api/me`…），不拼 `/{system}`
+——前缀属于"系统在哪"的部署信息，真实系统可以是独立域名根路径。
 
 OAuth 回调地址**全局唯一**（hub 级 env `OAUTH_REDIRECT_URI`，
 默认 `{hub_public_url}/oauth/callback`），不进 SystemConfig：
@@ -100,6 +103,8 @@ hub 侧多系统处理，与 mock 进程数无关；拆两进程维护量翻倍�
 | `/hr/*` | HR（新增） | `/hr/oauth/authorize|token|revoke`、`/hr/api/me`、`/hr/employees/{uid}`、`/hr/employees?query=` |
 
 旧无前缀路径**硬切**删除（dev 阶段，hub 配置同步更新；不做别名过渡）。
+前缀是 mock 单进程模拟多系统的服务端命名空间，**由 hub 的
+`api_url`/`public_url` 配置携带**（§3），control_plane 代码不拼前缀。
 webhook 外发（`/webhooks/internal`）与 idempotency 机制不变。
 
 ### 4.2 用户目录：按系统分账号，uid 不要求相同
@@ -219,7 +224,8 @@ hub **没有**跨系统按 uid 识别"同一人"的机制（各系统 uid 空间
 ### 6.2 跳转与回调
 
 - `_redirect_to_system(hub, system, ...)`：按 SystemConfig 跳
-  `{public_url}/{system}/oauth/authorize`；nonce cookie 机制不变
+  `{public_url}/oauth/authorize`（public_url 已含命名空间前缀，§3）；
+  nonce cookie 机制不变
   （path=/oauth，单 cookie 足够——nonce 与 ticket 通过 state/
   ticket 绑定）。
 - `/oauth/callback`：consume_ticket 后从 ticket 行取 system，
@@ -452,3 +458,8 @@ control_plane/mcp_server/
 6. **demo LLM**：`agent_core/llm/mock.py` 的 demo_handler 增加
    `查员工…` 关键词规则（调 search_employees），供无 key 演示与 e2e
    使用。
+7. **api_url/public_url 为完整基址**：初版实现由代码拼
+   `{api_url}/{system}/{业务 path}`；后改为命名空间前缀（mock 的
+   `/{system}`）进配置基址，代码只拼业务 path——前缀属部署信息，
+   真实系统可为独立域名根路径。§3/§4.1/§6.2 已按此更新，
+   `.env.example`/测试 fixtures 同步。

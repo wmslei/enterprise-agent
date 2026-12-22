@@ -1,7 +1,9 @@
 """Per-system API and OAuth clients (docs/10 §6.3, renamed from internal/).
 
-Every logical system (oa, hr, ...) gets its own OAuthClient and its own
-path prefix ({api_url}/{system}/...). Tokens never leave this layer.
+Every logical system (oa, hr, ...) gets its own OAuthClient. `api_url` is the
+system's full base URL — any path namespace (e.g. the mock's /{system} prefix)
+is part of the configured URL, never assembled in code; the code only appends
+business paths. Tokens never leave this layer.
 """
 
 import httpx
@@ -22,7 +24,7 @@ class OAuthClient:
     async def _post(self, path: str, data: dict) -> httpx.Response:
         data = {**data, "client_id": self.cfg.client_id, "client_secret": self.cfg.client_secret}
         try:
-            return await self.http.post(f"{self.cfg.api_url}/{self.system}{path}", data=data)
+            return await self.http.post(f"{self.cfg.api_url}{path}", data=data)
         except httpx.HTTPError as e:
             raise Unavailable(f"{type(e).__name__}") from e
 
@@ -66,7 +68,7 @@ class SystemClient:
     async def _send(self, method: str, path: str, token: str, *, json=None, params=None, headers=None):
         try:
             r = await self.http.request(
-                method, f"{self.cfg.api_url}/{self.system}{path}", json=json, params=params,
+                method, f"{self.cfg.api_url}{path}", json=json, params=params,
                 headers={"Authorization": f"Bearer {token}", **(headers or {})},
             )
         except httpx.HTTPError as e:

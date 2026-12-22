@@ -23,7 +23,10 @@ class SystemConfig:
     """One logical internal system the hub can talk to (docs/10 §3).
 
     api_url: server-side calls; public_url: browser-facing (authorize pages).
-    public_url defaults to api_url — same in the mock, may differ in real deploys.
+    Both are full base URLs including any path namespace (e.g.
+    http://host:8001/oa) — code appends business paths only, never a
+    /{system} prefix. public_url defaults to api_url — same in the mock,
+    may differ in real deploys.
     """
     key: str
     display_name: str

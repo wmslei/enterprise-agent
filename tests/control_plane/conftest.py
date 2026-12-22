@@ -204,7 +204,7 @@ async def hub_settings(tmp_path):
     # default_bind_system stays "oa" here: these tests are OA-centric; the hr
     # default is covered by dedicated tests.
     systems = {key: SystemConfig(
-        key=key, display_name=f"{key.upper()} 系统", api_url="http://internal",
+        key=key, display_name=f"{key.upper()} 系统", api_url=f"http://internal/{key}",
         client_id=SYSTEM_CLIENT_IDS[key], client_secret=SYSTEM_CLIENT_SECRETS[key],
         webhook_secret=SYSTEM_WEBHOOK_SECRETS[key], scopes=" ".join(MI_SCOPES[key]),
     ) for key in SYSTEMS}

@@ -81,7 +81,7 @@ class FourServices:
             webhook_base=f"{hub_url}/webhooks/systems",
         )
         systems = {key: hub_config.SystemConfig(
-            key=key, display_name=f"{key.upper()} 系统", api_url=internal_url,
+            key=key, display_name=f"{key.upper()} 系统", api_url=f"{internal_url}/{key}",
             client_id=internal_config.SYSTEM_CLIENT_IDS[key],
             client_secret=internal_config.SYSTEM_CLIENT_SECRETS[key],
             webhook_secret=internal_config.SYSTEM_WEBHOOK_SECRETS[key],
@@ -118,7 +118,7 @@ class FourServices:
             assert cfg.client_id == internal_config.SYSTEM_CLIENT_IDS[key]
             assert cfg.client_secret == internal_config.SYSTEM_CLIENT_SECRETS[key]
             assert cfg.webhook_secret == internal_config.SYSTEM_WEBHOOK_SECRETS[key]
-            assert cfg.api_url == internal_url
+            assert cfg.api_url == f"{internal_url}/{key}"  # namespace prefix lives in the base URL
         assert hub.oauth_redirect_uri == f"{hub_url}/oauth/callback" == internal.oauth_redirect_uri
 
         if self.seed_data:
