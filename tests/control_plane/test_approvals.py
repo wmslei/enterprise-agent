@@ -21,7 +21,7 @@ async def pa(env):
 
 
 async def created(env, data=CREATED, event_id=None):
-    r = await env.webhook("internal", "approval.created", data, event_id=event_id)
+    r = await env.webhook("oa", "approval.created", data, event_id=event_id)
     assert r.status_code == 202
     await env.settle()
 
@@ -146,8 +146,8 @@ async def test_network_error_keeps_executing_and_retries_with_same_key(env, adva
                 raise Unavailable("down")
             return await self.inner.decide(*a)
 
-    orig = env.hub.internal.for_user
-    env.hub.internal.for_user = lambda uid: Flaky(orig(uid))
+    orig = env.hub.systems.for_user
+    env.hub.systems.for_user = lambda uid, system: Flaky(orig(uid, system))
     await env.click("lisi", tok, "approve")
     await env.settle()
     assert (await pa(env))[0]["status"] == "executing" and await status(env) == "pending"
@@ -162,15 +162,15 @@ async def test_changed_event_invalidates_cards(env):
     await created(env)
     base = {"approval_id": "ap_1001", "operator_uid": "zhangsan", "applicant_uid": "zhangsan"}
     # older/equal version: ignored
-    await env.webhook("internal", "approval.changed", {**base, "version": 1, "status": "withdrawn"})
+    await env.webhook("oa", "approval.changed", {**base, "version": 1, "status": "withdrawn"})
     await env.settle()
     assert (await pa(env))[0]["status"] == "pending"
     # unrelated approval: ignored
-    await env.webhook("internal", "approval.changed",
+    await env.webhook("oa", "approval.changed",
                       {**base, "approval_id": "ap_1003", "version": 5, "status": "withdrawn"})
     await env.settle()
     assert (await pa(env))[0]["status"] == "pending"
-    await env.webhook("internal", "approval.changed", {**base, "version": 3, "status": "withdrawn"})
+    await env.webhook("oa", "approval.changed", {**base, "version": 3, "status": "withdrawn"})
     await env.settle()
     assert (await pa(env))[0]["status"] == "superseded"
     assert "撤回" in str(env.conn.updates[-1][1]["message"])
@@ -179,7 +179,7 @@ async def test_changed_event_invalidates_cards(env):
 async def test_processed_in_internal_system_updates_card(env):
     await env.bind("lisi")
     await created(env)
-    await env.webhook("internal", "approval.changed",
+    await env.webhook("oa", "approval.changed",
                       {"approval_id": "ap_1001", "version": 2, "status": "approved",
                        "operator_uid": "lisi", "applicant_uid": "zhangsan"})
     await env.settle()
@@ -211,7 +211,7 @@ async def test_applicant_notified_on_decision(env):
     # the changed event sits in the mock's outbox (worker disabled in tests); deliver it manually
     evt = await db.fetchone(
         env.mi, "SELECT data_json FROM event_outbox WHERE type='approval.changed' ORDER BY rowid DESC LIMIT 1")
-    await env.webhook("internal", "approval.changed", json.loads(evt["data_json"]))
+    await env.webhook("oa", "approval.changed", json.loads(evt["data_json"]))
     await env.settle()
     assert any("采购办公电脑" in t and "同意" in t for t in env.conn.texts(env.users["zhangsan"]))
 
@@ -221,7 +221,7 @@ async def test_applicant_not_notified_for_own_actions(env):
     await env.bind("zhangsan")
     await created(env, {**CREATED, "approver_uid": "lisi"})
     before = len(env.conn.to(env.users["zhangsan"]))
-    await env.webhook("internal", "approval.changed",
+    await env.webhook("oa", "approval.changed",
                       {"approval_id": "ap_1001", "version": 2, "status": "withdrawn",
                        "operator_uid": "zhangsan", "applicant_uid": "zhangsan"})
     await env.settle()
@@ -234,7 +234,7 @@ async def test_edit_of_pending_approval_reissues_card(env):
     await created(env)
     old_token = env.tokens_of("lisi")[-1]
     await env.mi_exec("UPDATE approvals SET title='采购办公电脑（改）', version=2 WHERE id='ap_1001'")
-    await env.webhook("internal", "approval.changed",
+    await env.webhook("oa", "approval.changed",
                       {"approval_id": "ap_1001", "version": 2, "status": "pending",
                        "operator_uid": "zhangsan", "applicant_uid": "zhangsan"})
     await env.settle()
@@ -249,11 +249,11 @@ async def test_edit_reissue_keeps_original_actions(env):
     """Re-issued card after an edit keeps the original action set (model-issued cards carry cancel)."""
     await env.bind("lisi")
     uid = env.users["lisi"]
-    approval = await env.hub.internal.for_user(uid).get_approval("ap_1001")
+    approval = await env.hub.systems.for_user(uid, "oa").get_approval("ap_1001")
     await approvals.issue_card(env.hub, uid, approval, ["approve", "reject", "cancel"], "workflow")
     await env.settle()
     await env.mi_exec("UPDATE approvals SET version=2 WHERE id='ap_1001'")
-    await env.webhook("internal", "approval.changed",
+    await env.webhook("oa", "approval.changed",
                       {"approval_id": "ap_1001", "version": 2, "status": "pending",
                        "operator_uid": "zhangsan", "applicant_uid": "zhangsan"})
     await env.settle()

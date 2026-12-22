@@ -67,9 +67,12 @@ class Inbound:
             await self.hub.binding_flow.guide(ib.channel, ib.channel_user_id, ib.conversation_ref)
             return
 
+        metadata = dict(ib.metadata or {})
+        if binding["system"]:  # record-only (docs/10 §6.2)
+            metadata.setdefault("bound_system", binding["system"])
         conversation_id = await conversations.upsert(
             self.conn, ib.channel, ib.channel_user_id, binding["agent_user_id"],
-            ib.conversation_ref, ib.scope, ib.metadata)
+            ib.conversation_ref, ib.scope, metadata)
         message_id = (await db.fetchone(
             self.conn, "SELECT message_id FROM inbound_dedupe WHERE channel=? AND channel_message_id=?",
             (ib.channel, ib.channel_message_id)))["message_id"]

@@ -17,6 +17,7 @@ import agent_core.config as agent_config
 import gateway.config as gateway_config
 import control_plane.config as hub_config
 import mock_internal.config as internal_config
+from mock_internal.auth.tokens import SCOPES as MI_SCOPES
 from agent_core.app import create_app as create_agent_app
 from gateway.app import create_app as create_gateway_app
 from control_plane.app import create_app as create_hub_app
@@ -76,15 +77,24 @@ class FourServices:
 
         internal = internal_config.Settings(
             db_path=f"{self.tmpdir}/internal.db",
-            internal_webhook=f"{hub_url}/webhooks/internal",
             oauth_redirect_uri=f"{hub_url}/oauth/callback",
+            webhook_base=f"{hub_url}/webhooks/systems",
         )
+        systems = {key: hub_config.SystemConfig(
+            key=key, display_name=f"{key.upper()} 系统", api_url=internal_url,
+            client_id=internal_config.SYSTEM_CLIENT_IDS[key],
+            client_secret=internal_config.SYSTEM_CLIENT_SECRETS[key],
+            webhook_secret=internal_config.SYSTEM_WEBHOOK_SECRETS[key],
+            scopes=" ".join(MI_SCOPES[key]),
+        ) for key in internal_config.SYSTEMS}
         hub = hub_config.Settings(**{
             "db_path": f"{self.tmpdir}/control_plane.db",
             "agent_api_url": agent_url,
             "gateway_api_url": gateway_url,
-            "internal_api_url": internal_url,
             "hub_public_url": hub_url,
+            "systems": systems,
+            # e2e flows are OA-centric; the hr default is covered by dedicated tests
+            "default_bind_system": "oa",
             **self.hub_overrides,
         })
         agent = agent_config.Settings(**{
@@ -104,9 +114,11 @@ class FourServices:
         assert hub.k_agent_mcp == agent_config.DEV_K_AGENT_MCP == agent.k_agent_mcp
         assert hub.k_gateway_to_hub == gateway_config.DEV_K_GATEWAY_TO_HUB == gateway.k_gateway_to_hub
         assert hub.k_hub_to_gateway == gateway_config.DEV_K_HUB_TO_GATEWAY == gateway.k_hub_to_gateway
-        assert hub.k_internal_to_hub == internal_config._DEV_KEY == internal.k_internal_to_hub
-        assert hub.oauth_client_secret == internal_config._DEV_SECRET == internal.oauth_client_secret
-        assert hub.oauth_client_id == internal.oauth_client_id == "enterprise-agent-hub"
+        for key, cfg in hub.systems.items():  # per-system oauth + webhook secrets match the mock
+            assert cfg.client_id == internal_config.SYSTEM_CLIENT_IDS[key]
+            assert cfg.client_secret == internal_config.SYSTEM_CLIENT_SECRETS[key]
+            assert cfg.webhook_secret == internal_config.SYSTEM_WEBHOOK_SECRETS[key]
+            assert cfg.api_url == internal_url
         assert hub.oauth_redirect_uri == f"{hub_url}/oauth/callback" == internal.oauth_redirect_uri
 
         if self.seed_data:

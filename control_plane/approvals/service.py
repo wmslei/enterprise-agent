@@ -48,9 +48,9 @@ async def on_created(hub, uid: str, data: dict) -> None:
     if await hub.identity.status(uid) != "active":
         return
     try:
-        approval = await hub.internal.for_user(uid).get_approval(data["approval_id"])
+        approval = await hub.systems.for_user(uid, "oa").get_approval(data["approval_id"])
     except AuthorizationLost:
-        await hub.notify_reauth(uid)
+        await hub.notify_reauth(uid, "oa")
         return
     except InternalError:
         await hub.audit.write(uid, "workflow", "approval.fetch_denied", data["approval_id"])
@@ -59,7 +59,7 @@ async def on_created(hub, uid: str, data: dict) -> None:
         return
     if approval["version"] > data["version"]:  # stale event; the newer state has its own event
         return
-    if approval.get("approver_uid") != await hub.identity.external_uid(uid):
+    if approval.get("approver_uid") != await hub.identity.external_uid(uid, "oa"):
         return
     await issue_card(hub, uid, approval, ["approve", "reject"], "workflow")
 
@@ -79,9 +79,9 @@ async def on_changed(hub, uid: str, data: dict) -> None:
             # 审批人无需等模型重新发起。沿用旧卡的动作集（模型发起的卡带取消）。
             await _update_card(hub, row, "cancelled", "单据已变更，已按最新内容重新发送确认")
             try:
-                approval = await hub.internal.for_user(uid).get_approval(data["approval_id"])
+                approval = await hub.systems.for_user(uid, "oa").get_approval(data["approval_id"])
             except AuthorizationLost:
-                await hub.notify_reauth(uid)
+                await hub.notify_reauth(uid, "oa")
                 continue
             except InternalError:
                 await hub.audit.write(uid, "workflow", "approval.fetch_denied", data["approval_id"])
@@ -91,7 +91,7 @@ async def on_changed(hub, uid: str, data: dict) -> None:
         elif data["status"] == "withdrawn":
             text = "申请已被撤回"
         else:
-            op = await hub.identity.by_external_uid(data["operator_uid"])
+            op = await hub.identity.by_external_uid("oa", data["operator_uid"])
             who = "你" if op == uid else ((await hub.identity.get(op))["display_name"] if op else "其他人")
             text = f"已由{who or '其他人'}处理"
         await _update_card(hub, row, "cancelled", text)
@@ -99,20 +99,20 @@ async def on_changed(hub, uid: str, data: dict) -> None:
     # Applicant notification: someone else decided their approval (deterministic text, no LLM).
     if data["status"] not in ("approved", "rejected"):
         return
-    external = await hub.identity.external_uid(uid)
+    external = await hub.identity.external_uid(uid, "oa")
     if data["applicant_uid"] != external or data["operator_uid"] == external:
         return
     if await hub.identity.status(uid) != "active":
         return
     try:
-        approval = await hub.internal.for_user(uid).get_approval(data["approval_id"])
+        approval = await hub.systems.for_user(uid, "oa").get_approval(data["approval_id"])
     except AuthorizationLost:
-        await hub.notify_reauth(uid)
+        await hub.notify_reauth(uid, "oa")
         return
     except InternalError:
         await hub.audit.write(uid, "workflow", "approval.fetch_denied", data["approval_id"])
         return
-    op = await hub.identity.by_external_uid(data["operator_uid"])
+    op = await hub.identity.by_external_uid("oa", data["operator_uid"])
     who = (await hub.identity.get(op))["display_name"] if op else ""
     verb = "同意" if data["status"] == "approved" else "拒绝"
     title = approval.get("title") or data["approval_id"]
@@ -167,7 +167,7 @@ async def execute(hub, row) -> None:
     uid, th = row["agent_user_id"], row["token_hash"]
     approval_id = row["target"]
     decision = row["chosen_action"]
-    internal = hub.internal.for_user(uid)
+    internal = hub.systems.for_user(uid, "oa")
     params = json.loads(row["params_json"])
     try:
         approval = await internal.get_approval(approval_id)
@@ -175,7 +175,7 @@ async def execute(hub, row) -> None:
         if stale:
             await hub.pending.finish(th, "superseded", {"reason": "version_changed"}, from_status=("executing",))
             await _update_card(hub, row, "cancelled", "单据已变更，请重新确认")
-            if approval["status"] == "pending" and approval.get("approver_uid") == await hub.identity.external_uid(uid):
+            if approval["status"] == "pending" and approval.get("approver_uid") == await hub.identity.external_uid(uid, "oa"):
                 await issue_card(hub, uid, approval, ["approve", "reject"], "workflow")
             return
         await internal.decide(approval_id, decision, row["source_version"], params.get("comment"),
@@ -183,7 +183,7 @@ async def execute(hub, row) -> None:
     except AuthorizationLost:
         await hub.pending.finish(th, "failed", {"reason": "authorization_lost"}, from_status=("executing",))
         await _update_card(hub, row, "failed", "授权已失效，请重新授权后再试")
-        await hub.notify_reauth(uid)
+        await hub.notify_reauth(uid, "oa")
         return
     except Unavailable:
         return  # stays `executing`; recovery retries with the same key
@@ -193,7 +193,7 @@ async def execute(hub, row) -> None:
             await _update_card(hub, row, "cancelled", "单据已变更，请重新确认")
             try:
                 latest = await internal.get_approval(approval_id)
-                if latest["status"] == "pending" and latest.get("approver_uid") == await hub.identity.external_uid(uid):
+                if latest["status"] == "pending" and latest.get("approver_uid") == await hub.identity.external_uid(uid, "oa"):
                     await issue_card(hub, uid, latest, ["approve", "reject"], "workflow")
             except Exception:
                 pass

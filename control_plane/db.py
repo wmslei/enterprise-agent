@@ -12,7 +12,10 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent_users(
   agent_user_id TEXT PRIMARY KEY, display_name TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','disabled')),
-  created_at REAL NOT NULL, disabled_at REAL);
+  created_at REAL NOT NULL, disabled_at REAL, emp_no TEXT);
+-- emp_no is the cross-system merge key (docs/10 §5); partial unique keeps NULLs free
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_users_emp_no ON agent_users(emp_no)
+  WHERE emp_no IS NOT NULL AND emp_no <> '';
 CREATE TABLE IF NOT EXISTS identity_map_b(
   agent_user_id TEXT NOT NULL, system TEXT NOT NULL, external_uid TEXT NOT NULL, created_at REAL NOT NULL,
   UNIQUE(system, external_uid), UNIQUE(agent_user_id, system));
@@ -20,10 +23,11 @@ CREATE TABLE IF NOT EXISTS vault_tokens(
   agent_user_id TEXT NOT NULL, system TEXT NOT NULL, access_token_enc BLOB, refresh_token_enc BLOB,
   access_expires_at REAL, scope TEXT, status TEXT NOT NULL CHECK(status IN ('pending_bind','active','revoked')),
   created_at REAL NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY(agent_user_id, system));
-CREATE TABLE IF NOT EXISTS bind_sessions(
-  oauth_state_hash TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('bind','reauth')),
-  bind_state TEXT, agent_user_id TEXT, nonce_hash TEXT, created_at REAL NOT NULL, expires_at REAL NOT NULL,
-  used_at REAL);
+-- One-shot OAuth flow tickets (renamed from bind_sessions, docs/10 §5): kind + system
+CREATE TABLE IF NOT EXISTS oauth_tickets(
+  ticket_hash TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('bind','reauth')),
+  system TEXT NOT NULL, bind_state TEXT, agent_user_id TEXT, nonce_hash TEXT, created_at REAL NOT NULL,
+  expires_at REAL NOT NULL, used_at REAL);
 -- agent_user <-> session mapping (v1: one session per user; schema allows more later)
 CREATE TABLE IF NOT EXISTS user_sessions(
   agent_user_id TEXT PRIMARY KEY, session_id TEXT NOT NULL UNIQUE,

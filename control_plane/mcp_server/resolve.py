@@ -1,10 +1,13 @@
 """MCP session resolution (docs/08 §5.2).
 
-X-Session-Id → agent_user_id, then a LIVE authorization check on every call.
+X-Session-Id → agent_user_id, then a LIVE user-level check on every call.
 The session→user mapping may be cached for the lifetime of a run (keyed by
-X-Run-Id); authorization is NEVER cached so revocation takes effect on the
-next tool call. Any failed step raises AuthorizationLost, which the router
-turns into the structured -32001 error the agent handles deterministically.
+X-Run-Id); checks are NEVER cached so revocation takes effect on the next
+tool call. Any failed step raises AuthorizationLost, which the router turns
+into the structured -32001 error the agent handles deterministically.
+
+Per-system vault status is NOT checked here (docs/10 §8.1): tools declare
+their system and the router checks vault.status(uid, tool.system) at dispatch.
 """
 
 from collections import OrderedDict
@@ -33,10 +36,8 @@ class Resolver:
             if not uid:
                 raise AuthorizationLost(session_id)
             self._cache(run_id, uid)
-        # live checks, never cached (docs/08 §5.2/§7.3)
+        # live user-level check, never cached (docs/08 §5.2/§7.3)
         if await self.hub.identity.status(uid) != "active":
-            raise AuthorizationLost(uid)
-        if await self.hub.vault.status(uid) != "active":
             raise AuthorizationLost(uid)
         return ResolvedUser(agent_user_id=uid, run_id=run_id)
 

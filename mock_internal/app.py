@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from fastapi.templating import Jinja2Templates
 
 from common.errors import install_error_handlers
+from mock_internal import db
 from mock_internal.admin.routes import LoginRequired, login_required_handler
 from mock_internal.admin.routes import router as admin_router
 from mock_internal.approvals.api import router as approvals_router

@@ -94,11 +94,17 @@ class UserToggled(Strict):
     uid: str
 
 
-INTERNAL_EVENTS: dict[str, type[BaseModel]] = {
-    "approval.created": ApprovalCreated,
-    "approval.changed": ApprovalChanged,
-    "user.disabled": UserToggled,
-    "user.enabled": UserToggled,
+# Event type registry per system (docs/10 §8.3): the webhook route carries the
+# system, so payloads with bare uids can never be attributed to the wrong system.
+SYSTEM_EVENTS: dict[str, dict[str, type[BaseModel]]] = {
+    "oa": {
+        "approval.created": ApprovalCreated,
+        "approval.changed": ApprovalChanged,
+        "user.disabled": UserToggled,
+        "user.enabled": UserToggled,
+    },
+    # v1: HR is read-only queries, no event source; structure kept for the future
+    "hr": {},
 }
 
 
@@ -193,6 +199,7 @@ class BindingDisplay(Strict):
 class BindingConfirmRequest(Strict):
     state: str
     agent_user_id: str
+    system: str | None = None  # which internal system was authorized (docs/10 §6.2, record-only)
     display: BindingDisplay
 
 

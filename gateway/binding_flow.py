@@ -96,7 +96,8 @@ class BindingFlow:
 
     # --- confirm (contracts §5.3) -----------------------------------------------
 
-    async def confirm(self, state: str, agent_user_id: str, display_name: str) -> bool:
+    async def confirm(self, state: str, agent_user_id: str, display_name: str,
+                      system: str | None = None) -> bool:
         h = _hash(state)
         row = await db.fetchone(self.conn, "SELECT * FROM binding_states WHERE state_hash=?", (h,))
         if row is None:
@@ -105,6 +106,13 @@ class BindingFlow:
         identity_bound = await bindings.get_active(self.conn, row["channel"], row["channel_user_id"])
         if identity_bound and identity_bound["agent_user_id"] != agent_user_id:
             raise ApiError(409, "conflict", "this channel identity is already bound to another account")
+        # one agent_user holds one active binding per channel (docs/10 §5.1)
+        agent_bound = await db.fetchone(
+            self.conn,
+            "SELECT channel_user_id FROM channel_bindings WHERE channel=? AND agent_user_id=? AND status='active'",
+            (row["channel"], agent_user_id))
+        if agent_bound and agent_bound["channel_user_id"] != row["channel_user_id"]:
+            raise ApiError(409, "conflict", "this account is already bound on this channel; unbind first")
         if row["used_at"] is not None or row["expires_at"] <= now:
             if identity_bound and identity_bound["agent_user_id"] == agent_user_id:
                 return True  # idempotent replay of the same confirmation
@@ -112,7 +120,8 @@ class BindingFlow:
 
         async with db.tx(self.conn):
             await db.run(self.conn, "UPDATE binding_states SET used_at=? WHERE state_hash=?", now, h)
-            await bindings.create(self.conn, row["channel"], row["channel_user_id"], agent_user_id, display_name)
+            await bindings.create(self.conn, row["channel"], row["channel_user_id"], agent_user_id,
+                                  display_name, system=system)
 
         # Notifications (docs/02 §6.2 steps 5-6): failures never roll back the binding.
         try:
