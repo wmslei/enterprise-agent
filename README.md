@@ -7,17 +7,18 @@
 
 | 目录 | 说明 |
 |------|------|
-| `mock_internal/` | 模拟内部系统：用户与 OAuth 认证、审批、文档库与 RAG |
-| `control_plane/` | 控制面（业务层，:8003）：身份绑定、凭证 vault、入站路由、agent 事件消费、审批卡、出站投递 |
+| `mock_internal/` | 模拟内部系统（OA / HR 两套）：用户与 OAuth 认证、审批、文档库与 RAG |
+| `control_plane/` | 控制面（业务层，:8003）：多系统身份绑定、凭证 vault、入站路由、agent 事件消费、审批卡、出站投递 |
 | `agent_core/` | Agent 执行面（:8000）：session、run 队列、tool loop（身份/vault 已迁至控制面） |
 | `gateway/` | 网关模块：外部身份映射、绑定流程、渠道选择；`adapters/simple_chat/` 为简单聊天 adapter |
 | `clients/cli/`、`clients/web/` | 命令行与 Web 聊天客户端（连 simple_chat adapter） |
 | `common/` | 共享契约（webhook 事件、操作 API 数据结构） |
 
-> 实现状态：目标架构（控制面化）已全部落地——四服务与 CLI/Web 客户端均可用，
-> 端到端验收在 `tests/e2e/`；实施规划与阶段验收见
+> 实现状态：目标架构（控制面化）与多内部系统支持（OA + HR，见
+> [docs/10-multi-system.md](docs/10-multi-system.md)）均已落地——四服务与
+> CLI/Web 客户端均可用，端到端验收在 `tests/e2e/`；实施规划与阶段验收见
 > [docs/06-implementation-plan.md](docs/06-implementation-plan.md)，模块实现细节见
-> docs/07–09。
+> docs/07–10。
 
 ## 文档
 
@@ -32,6 +33,7 @@
 - [docs/07-agent-impl.md](docs/07-agent-impl.md)：Agent 实现（v1）——schema、DB run 队列、事件 emitter、MCP host
 - [docs/08-control-plane-impl.md](docs/08-control-plane-impl.md)：控制面实现（v1）——搬表、入站路由、事件消费、MCP server、HITL
 - [docs/09-gateway-impl.md](docs/09-gateway-impl.md)：Gateway 改造（v1）——纯渠道网关、hub_outbox、绑定流切换
+- [docs/10-multi-system.md](docs/10-multi-system.md)：多内部系统支持（工号锚点、按系统绑定/授权、工具与 webhook 拆分、配置注册）
 
 ## 环境要求
 
@@ -94,10 +96,13 @@ uv run python -m clients.cli --server http://localhost:8002
 
 ## 配置
 
-通过环境变量配置，不要把 key 提交到仓库：
+通过环境变量配置，不要把 key 提交到仓库。完整变量及注释见
+[.env.example](.env.example)；关键项：
 
 ```
-LLM_BASE_URL=   # OpenAI 兼容接口地址
+LLM_BASE_URL=   # OpenAI 兼容接口地址（agent_core）
 LLM_API_KEY=
 LLM_MODEL=
+OAUTH_SYSTEMS_JSON=   # 内部系统注册（必填，缺失/畸形启动即失败；本地演示用 mock 默认值即可）
+DEFAULT_BIND_SYSTEM=  # /oauth/bind 未带 system 参数时的默认系统（默认 hr）
 ```
