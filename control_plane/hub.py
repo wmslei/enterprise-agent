@@ -15,7 +15,7 @@ from control_plane.config import Settings
 from control_plane.identity.service import IdentityService
 from control_plane.identity.vault import Vault
 from control_plane.inbox import Inbox
-from control_plane.internal.client import InternalClient, OAuthClient
+from control_plane.systems.client import OAuthClient, SystemRegistry
 from control_plane.lifecycle import on_binding_removed, on_disabled, on_enabled
 from control_plane.mcp_server.resolve import Resolver
 from control_plane.outbox import Outbox
@@ -38,9 +38,10 @@ class Hub:
         self.http = http or httpx.AsyncClient(timeout=15)
         self.agent_http = agent_http or self.http
         self.audit = Audit(self.conn)
-        self.oauth = OAuthClient(settings, self.http)
+        self.oauth = {key: OAuthClient(cfg, settings.oauth_redirect_uri, self.http)
+                      for key, cfg in settings.systems.items()}
         self.vault = Vault(self.conn, settings, self.oauth, self.audit)
-        self.internal = InternalClient(settings, self.vault, self.http)
+        self.systems = SystemRegistry(settings, self.vault, self.http)
         self.gateway_client = GatewayClient(settings, self.http)
         self.identity = IdentityService(self.conn, settings, self.audit)
         self.outbox = Outbox(self.conn, self.gateway_client, self.audit)
@@ -64,13 +65,24 @@ class Hub:
         return await self.outbox.send(uid, {"type": "text", "text": text}, context,
                                       mode="reply" if context else "push")
 
-    async def notify_reauth(self, uid: str, force: bool = False) -> None:
+    async def notify_reauth(self, uid: str, system: str, force: bool = False) -> None:
         if not force and not await self.identity.should_notify(uid, "reauth"):
             return
-        ticket = await self.identity.create_bind_session("reauth", agent_user_id=uid)
+        ticket = await self.identity.create_ticket("reauth", system, agent_user_id=uid)
         link = f"{self.s.hub_public_url}/oauth/reauth?ticket={ticket}"
-        await self.audit.write(uid, "hub", "identity.reauth_requested")
+        await self.audit.write(uid, "hub", "identity.reauth_requested", None, {"system": system})
         await self.reply(uid, f"你的内部系统授权已失效，请点击链接重新授权：{link}")
+
+    async def notify_bind(self, uid: str, system: str) -> None:
+        """On-demand additional-system bind (docs/10 §7): triggered by -32002."""
+        kind = f"bind_required_{system}"
+        if not await self.identity.should_notify(uid, kind):
+            return
+        ticket = await self.identity.create_ticket("bind", system, agent_user_id=uid)
+        link = f"{self.s.hub_public_url}/oauth/bind?ticket={ticket}"
+        display = self.s.systems[system].display_name
+        await self.audit.write(uid, "hub", "identity.bind_requested", None, {"system": system})
+        await self.reply(uid, f"使用{display}还需要一次授权，请点击链接完成：{link}")
 
     # --- event dispatch (inbox consumer) ----------------------------------------------
 
@@ -85,7 +97,8 @@ class Hub:
                 await approvals.on_action(self, uid, data)
             elif t == "binding.removed":
                 await on_binding_removed(self, uid, data)
-        elif source == "internal":
+        elif source in self.s.systems:
+            # system events; the webhook layer already filtered by SYSTEM_EVENTS registry
             if t == "approval.created":
                 await approvals.on_created(self, uid, data)
             elif t == "approval.changed":

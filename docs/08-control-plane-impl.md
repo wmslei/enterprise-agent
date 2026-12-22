@@ -4,6 +4,12 @@
 > 与 [06-implementation-plan.md](06-implementation-plan.md) Phase A/B/C 中
 > 控制面侧的任务。**新建服务 `control_plane`，端口 8003**。
 > 整理日期：2026-12-21。
+>
+> **多系统注**（见 [10](10-multi-system.md)）：本文成文于单系统时期；
+> 多系统落地后的差异以 10 为准——`internal/` 已更名 `systems/`、
+> `tools.py` 拆为 `tools/` 包、`bind_sessions` 更名 `oauth_tickets`、
+> 内部系统 webhook 拆为 `/webhooks/systems/{system}`、OAuth/api 地址
+> 统一由 `OAUTH_SYSTEMS_JSON` 提供。本文相关条目按此理解。
 
 ---
 
@@ -131,7 +137,7 @@ CREATE INDEX idx_usage_user_day ON usage_records(agent_user_id, day);
 | `run.queued` | 忽略（v1 不提示排队位置） |
 | `run.started` | 更新占位（可选：outbox 发"正在处理…"） |
 | `run.heartbeat` | 忽略（仅活性/观测用；对账不依赖它，见下） |
-| `message.completed` | outbox 发渠道消息（带原 context 回复） |
+| `message.completed` | outbox 发渠道消息（带原 context 回复）；若该 run 已发确认卡片（`pending_actions.origin='run:<id>'`）则丢弃，卡片即交付物 |
 | `run.authorization_lost` | → reauth 卡（`notify_reauth` 限流）；授权丢失专用事件（07 §4.1） |
 | `run.failed` | 按 error 渲染兜底文案（`authorization_lost` 已走专用事件，此为旧发射器兜底） |
 | `run.succeeded` / `run.cancelled` / `run.interrupted` | 收尾占位/忽略 |
@@ -197,10 +203,12 @@ X-Session-Id → user_sessions 反查 agent_user_id
 - 任一步失败 → 返回结构化 `{"error": "authorization_lost"}`（agent 侧
   走确定性路径，不喂模型）。
 
-### 5.3 工具清单（tools.py）
+### 5.3 工具清单（tools/ 包）
 
 现有 9 个业务工具原样迁移（实现从 `agent_core/tools/builtin.py` +
-`handlers/approvals.py` 改造，ToolContext 换成 ResolvedUser）：
+`handlers/approvals.py` 改造，ToolContext 换成 ResolvedUser）；
+多系统后按系统拆为 `tools/oa.py`、`tools/hr.py`（10 §8.1），并新增
+HR 工具 `get_employee_info`、`search_employees`（10 §8）：
 
 | 工具 | 风险级 | 实现来源 |
 |---|---|---|
@@ -228,7 +236,8 @@ active 用户看到同一集合，过滤逻辑留扩展点）。
 
 ## 7. 内部系统事件与 OAuth
 
-- `POST /webhooks/internal`（HMAC `K_INTERNAL_TO_HUB`）：
+- `POST /webhooks/systems/{system}`（原 `/webhooks/internal`，按系统
+  独立 HMAC 密钥，10 §8.3）：
   `approval.created/changed`（map B 反查 uid → 更新卡片/通知申请人）、
   `user.disabled/enabled`（迁自 agent_core/webhooks.py `_route` 的
   internal 分支 + dispatch 的 on_disabled/on_enabled：停用 → 标记
@@ -247,10 +256,11 @@ active 用户看到同一集合，过滤逻辑留扩展点）。
 | `k_to_agent` | dev-only | 调 agent API 的 Bearer（控制面持有） |
 | `k_agent_to_hub` | dev-only | 验 agent 事件 webhook HMAC |
 | `k_gateway_to_hub` | dev-only | 验 gateway 入站 webhook HMAC |
-| `k_internal_to_hub` | dev-only | 验内部系统事件 HMAC（原 k_internal_to_core 换持有方） |
+| ~~`k_internal_to_hub`~~ | — | 已按系统拆分：`OAUTH_SYSTEMS_JSON` 各系统的 `webhook_secret`（10 §3） |
 | `k_agent_mcp` | dev-only | MCP server 验 agent 服务凭证 |
-| `gateway_api_url` / `internal_api_url` | 8002 / 8001 | |
-| `vault_key`、`oauth_*` | 迁移 | OAuthClient 凭证归控制面持有 |
+| `gateway_api_url` | 8002 | |
+| ~~`internal_api_url` / `oauth_*` 单数项~~ | — | 已并入 `OAUTH_SYSTEMS_JSON`（api_url/public_url/client 凭证/webhook_secret，10 §3） |
+| `vault_key` | 迁移 | vault 加解密密钥保留在 hub 级 |
 | `pending_ttl`、`notice_interval`、`run 无关 maintenance 间隔` | 迁移 | |
 | `daily_token_quota` | 0（不限） | 按用户日 token 配额，超限快速路径拒绝（§4.4，05 §12.4） |
 
@@ -261,7 +271,8 @@ active 用户看到同一集合，过滤逻辑留扩展点）。
 
 - REST 接口（/oauth/*、/api/*、审批、文档检索）全部不动；
 - 仅配置变更：内部系统事件 webhook 目标从 agent_core 改指
-  `control_plane /webhooks/internal`（mock_internal 的推送地址配置/seed）；
+  `control_plane /webhooks/systems/{system}`（mock_internal 的推送地址
+  配置/seed）；
 - RAG：`docs/api.py` 检索接口即 v1 知识层底座，`search_docs` 工具经
   用户 token 调用，权限过滤沿用现状。
 

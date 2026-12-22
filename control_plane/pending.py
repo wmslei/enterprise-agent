@@ -97,6 +97,12 @@ class PendingService:
                                        result or {})
             return ok
 
+    async def card_issued_in_run(self, run_id: str) -> bool:
+        """True if a confirm card was queued during this run (origin='run:<id>')."""
+        r = await db.fetchone(self.conn, "SELECT COUNT(*) c FROM pending_actions WHERE origin=?",
+                              (f"run:{run_id}",))
+        return r["c"] > 0
+
     async def pending_for_target(self, type_: str, target: str) -> list:
         return await db.fetchall(
             self.conn,

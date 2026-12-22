@@ -10,7 +10,7 @@ pytestmark = pytest.mark.anyio
 
 async def browser(app, uid, password="ChangeMe123!"):
     c = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://mi")
-    await c.post("/login", data={"username": uid, "password": password, "next": "/admin"})
+    await c.post("/oa/login", data={"username": uid, "password": password, "next": "/admin"})
     return c
 
 
@@ -27,7 +27,7 @@ async def test_non_admin_is_rejected(app):
 async def test_anonymous_is_redirected_to_login(app):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://mi") as c:
         r = await c.get("/admin/users")
-    assert r.status_code == 303 and r.headers["location"].startswith("/login")
+    assert r.status_code == 303 and r.headers["location"].startswith("/oa/login")
 
 
 async def test_admin_creates_user_dept_doc_and_approval_visible_via_api(app, client, auth):
@@ -45,10 +45,10 @@ async def test_admin_creates_user_dept_doc_and_approval_visible_via_api(app, cli
                "amount": "100", "reason": "x"})
     assert r.status_code == 303
 
-    items = (await client.get("/api/approvals?role=approver", headers=await auth("lisi"))).json()["items"]
+    items = (await client.get("/oa/api/approvals?role=approver", headers=await auth("lisi"))).json()["items"]
     assert any(i["applicant_uid"] == "sunba" for i in items)
     assert any(r["title"] == "市场活动指南" for r in (await client.post(
-        "/api/docs/search", headers=await auth("wangwu"), json={"query": "活动"})).json()["results"])
+        "/oa/api/docs/search", headers=await auth("wangwu"), json={"query": "活动"})).json()["results"])
     await c.aclose()
 
 
@@ -63,7 +63,7 @@ async def test_admin_disable_user_emits_event_and_revokes(app, client, auth, con
     h = await auth("zhangsan")
     c = await browser(app, "admin")
     await c.post("/admin/users/zhangsan/status", data={"csrf": await csrf_of(c), "status": "disabled"})
-    assert (await client.get("/api/me", headers=h)).status_code == 401
+    assert (await client.get("/oa/api/me", headers=h)).status_code == 401
     row = await db.fetchone(conn, "SELECT COUNT(*) n FROM event_outbox WHERE type='user.disabled'")
     assert row["n"] == 1
     await c.aclose()

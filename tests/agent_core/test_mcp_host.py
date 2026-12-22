@@ -27,10 +27,12 @@ MCP_URL = "http://hub.test/mcp"
 class FakeMCP:
     """Minimal JSON-RPC responder mirroring the control plane's v1 server."""
 
-    def __init__(self, *, auth_lost_at: str | None = None, http_status: int = 200):
+    def __init__(self, *, auth_lost_at: str | None = None, auth_required_at: str | None = None,
+                 http_status: int = 200):
         self.requests: list[httpx.Request] = []
         self.bodies: list[dict] = []
         self.auth_lost_at = auth_lost_at  # "tools/list" | "tools/call" | None
+        self.auth_required_at = auth_required_at  # "tools/call" | None (docs/10 §7)
         self.http_status = http_status
         self.tool = {"name": "search_docs", "description": "检索文档",
                      "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}}}
@@ -59,6 +61,9 @@ class FakeMCP:
         if method == "tools/call":
             if self.auth_lost_at == "tools/call":
                 return self._err(body["id"], "authorization_lost")
+            if self.auth_required_at == "tools/call":
+                return self._err(body["id"], "authorization_required", data={
+                    "system": "hr", "bind_url": "http://hub.test/oauth/bind?ticket=t1"})
             out = {"content": [{"type": "text",
                                 "text": json.dumps(self.call_out, ensure_ascii=False)}], "isError": False}
             return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": out})
@@ -66,10 +71,12 @@ class FakeMCP:
             "code": -32601, "message": "method not found"}})
 
     @staticmethod
-    def _err(rid, code):
-        return httpx.Response(200, json={"jsonrpc": "2.0", "id": rid,
-                                         "error": {"code": -32001 if code == "authorization_lost" else -32601,
-                                                   "message": code}})
+    def _err(rid, code, data=None):
+        rpc_code = {"authorization_lost": -32001, "authorization_required": -32002}.get(code, -32601)
+        err = {"code": rpc_code, "message": code}
+        if data:
+            err["data"] = data
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": rid, "error": err})
 
     def methods(self):
         return [b.get("method") for b in self.bodies]
@@ -192,6 +199,26 @@ async def test_auth_lost_mid_loop_fails_run(mcp_settings):
         # dedicated run.authorization_lost(stage=tool_call), not run.failed.
         assert [t for t, _ in ev_list] == ["run.queued", "run.started", "run.authorization_lost"]
         assert evs["run.authorization_lost"]["stage"] == "tool_call"
+    finally:
+        await agent.stop()
+
+
+async def test_auth_required_mid_loop_emits_run_authorization_required(mcp_settings):
+    # docs/10 §7: the tool's system was never bound -> -32002 ends the run with
+    # run.authorization_required(system=...); the hub turns it into a bind link.
+    fake = FakeMCP(auth_required_at="tools/call")
+    llm = MockLLM(script=[call(TOOL_PREFIX + "search_docs", query="张三"), text("不该发生")])
+    agent = await make_agent(mcp_settings, llm, fake)
+    try:
+        status, body = await agent.runs.submit("s_mcp", msg("查一下张三", "k1"))
+        await agent.runs.drain()
+        run = await db.fetchone(agent.conn, "SELECT status, error FROM runs WHERE run_id=?", (body["run_id"],))
+        assert run["status"] == "failed" and run["error"] == "authorization_required"
+        assert len(llm.calls) == 1  # second turn never happened
+        ev_list = await events_of(agent, body["run_id"])
+        evs = dict(ev_list)
+        assert [t for t, _ in ev_list] == ["run.queued", "run.started", "run.authorization_required"]
+        assert evs["run.authorization_required"]["system"] == "hr"
     finally:
         await agent.stop()
 

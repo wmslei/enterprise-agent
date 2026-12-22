@@ -14,7 +14,7 @@ from mock_internal.docs.retriever import FtsRetriever, visible_docs_clause
 from mock_internal.docs.tokenizer import tokenize
 
 router = APIRouter(prefix="/api/docs")
-read = principal_dep("docs:read")
+read = principal_dep("docs:read", system="oa")
 
 
 async def _reindex(conn: aiosqlite.Connection, doc_id: str, title: str, content: str) -> None:

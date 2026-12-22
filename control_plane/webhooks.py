@@ -1,7 +1,9 @@
-"""Webhook endpoints (docs/08 §4): gateway / internal / agent event ingestion.
+"""Webhook endpoints (docs/08 §4, docs/10 §8.3): gateway / system / agent event ingestion.
 
 Each endpoint verifies its own per-direction HMAC secret, validates the envelope,
 dedupes via the inbox, resolves the agent_user, then enqueues for serial consumption.
+System events arrive at the dynamic /webhooks/systems/{system} route, one secret
+and one event registry per configured system.
 """
 
 import json
@@ -11,7 +13,7 @@ from pydantic import ValidationError
 
 from common import signing
 from common.errors import ApiError
-from common.models import (CONNECTION_EVENTS, INTERNAL_EVENTS, AgentEvent, Envelope)
+from common.models import (CONNECTION_EVENTS, SYSTEM_EVENTS, AgentEvent, Envelope)
 
 router = APIRouter()
 
@@ -39,6 +41,8 @@ async def _receive(request: Request, source: str, secret: str, registry: dict | 
     if registry is not None:
         model = registry.get(env.type)
         if model is None:
+            await hub.audit.write(None, "webhook", "system_event.ignored", source,
+                                  {"reason": "unknown_event_type", "type": env.type})
             raise ApiError(422, "unknown_event_type", f"unknown event type for this endpoint: {env.type}")
         data = _validate(model, env.data)
     else:
@@ -76,20 +80,20 @@ async def _route(hub, source: str, env: Envelope, data: dict, session_id: str | 
             await put(uid)
         return
 
-    # internal events carry internal uids; map them to agent users (map B)
+    # system events carry per-system uids; map them to agent users (map B)
     if env.type == "approval.changed":
         rows = await hub.pending.pending_for_target(APPROVAL_TARGET_TYPE, data["approval_id"])
         uids = {r["agent_user_id"] for r in rows}
-        applicant = await hub.identity.by_external_uid(data["applicant_uid"])
+        applicant = await hub.identity.by_external_uid(source, data["applicant_uid"])
         if applicant:
             uids.add(applicant)  # notify the applicant of the outcome, not just the card holder
         uids = sorted(uids)
     else:
         key = "approver_uid" if env.type == "approval.created" else "uid"
-        mapped = await hub.identity.by_external_uid(data[key])
+        mapped = await hub.identity.by_external_uid(source, data[key])
         uids = [mapped] if mapped else []
     if not uids:
-        await hub.audit.write(None, "webhook", "internal_event.ignored", env.type, {"reason": "no_mapping"})
+        await hub.audit.write(None, "webhook", "system_event.ignored", env.type, {"reason": "no_mapping"})
         await put(None, "ignored")
         return
     for u in uids:
@@ -102,10 +106,13 @@ async def gateway_webhook(request: Request):
     return await _receive(request, "gateway", hub.s.k_gateway_to_hub, CONNECTION_EVENTS)
 
 
-@router.post("/webhooks/internal", status_code=202)
-async def internal_webhook(request: Request):
+@router.post("/webhooks/systems/{system}", status_code=202)
+async def system_webhook(request: Request, system: str):
     hub = request.app.state.hub
-    return await _receive(request, "internal", hub.s.k_internal_to_hub, INTERNAL_EVENTS)
+    cfg = hub.s.systems.get(system)
+    if cfg is None:
+        raise ApiError(404, "not_found", f"unknown system: {system}")
+    return await _receive(request, system, cfg.webhook_secret, SYSTEM_EVENTS.get(system, {}))
 
 
 @router.post("/webhooks/agent", status_code=202)

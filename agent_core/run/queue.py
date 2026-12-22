@@ -5,7 +5,7 @@ import logging
 from agent_core import db
 from agent_core.events.store import EventStore
 from agent_core.llm.base import LLMError
-from agent_core.mcp.host import MCPAuthorizationLost, MCPError
+from agent_core.mcp.host import MCPAuthorizationLost, MCPAuthorizationRequired, MCPError
 from agent_core.run.loop import STEP_LIMIT_TEXT, RunUsage, run_tools_loop
 from common import clock
 from common.ids import new_id
@@ -169,6 +169,7 @@ class RunManager:
         run_id, text, context = item["run_id"], item["text"], item["context"]
         status, error, reply = "succeeded", None, None
         auth_stage = "tool_call"
+        auth_required_system: str | None = None
         hb: asyncio.Task | None = None
         usage = RunUsage()  # attached to the terminal event (docs/05 §12.4)
 
@@ -193,6 +194,11 @@ class RunManager:
             # turns run.authorization_lost into a reauth prompt (docs/05 §5.4)
             auth_stage = getattr(e, "stage", "tool_call")
             status, error = "failed", "authorization_lost"
+        except MCPAuthorizationRequired as e:
+            # system never bound: the control plane turns run.authorization_required
+            # into an on-demand bind link (docs/10 §7)
+            auth_required_system = e.system
+            status, error = "failed", "authorization_required"
         except MCPError:
             status, error = "failed", "mcp_unavailable"
         except LLMError as e:
@@ -214,6 +220,10 @@ class RunManager:
                 if error == "authorization_lost":
                     await self.events.emit(run_id, session_id, "run.authorization_lost",
                                            {"stage": auth_stage, "context": context, "usage": usage.to_dict()})
+                elif error == "authorization_required":
+                    await self.events.emit(run_id, session_id, "run.authorization_required",
+                                           {"system": auth_required_system, "context": context,
+                                            "usage": usage.to_dict()})
                 else:
                     await self.events.emit(run_id, session_id, "run.failed",
                                            {"error": {"code": error, "message": _fail_text(error)},

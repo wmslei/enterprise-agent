@@ -53,20 +53,21 @@ def read_rows(db_path: str, sql: str, args=()) -> list[dict]:
         conn.close()
 
 
-def internal_token(services, uid: str, password: str = PASSWORD) -> str:
+def internal_token(services, uid: str, password: str = PASSWORD, system: str = "oa") -> str:
     """Drive the OAuth authorization-code flow directly against mock_internal
-    and return an access token for `uid` (full default scopes)."""
+    and return an access token for `uid` (full default scopes for `system`)."""
+    cfg = services.hub.systems[system]
     c = httpx.Client(base_url=services.internal_url, follow_redirects=False, timeout=15)
     try:
-        r = c.get("/oauth/authorize", params={
-            "client_id": services.internal.oauth_client_id,
+        r = c.get(f"/{system}/oauth/authorize", params={
+            "client_id": cfg.client_id,
             "redirect_uri": services.internal.oauth_redirect_uri,
             "state": f"st_{uuid.uuid4().hex}",
             "response_type": "code",
         })
-        assert r.status_code == 303 and r.headers["location"].startswith("/login"), r.text
+        assert r.status_code == 303 and r.headers["location"].startswith(f"/{system}/login"), r.text
         nxt = parse_qs(urlparse(r.headers["location"]).query)["next"][0]
-        r = c.post("/login", data={"username": uid, "password": password, "next": nxt})
+        r = c.post(f"/{system}/login", data={"username": uid, "password": password, "next": nxt})
         assert r.status_code == 303, r.text
         r = c.get(r.headers["location"])  # authorize with session -> consent page
         assert r.status_code == 200, r.text
@@ -75,11 +76,11 @@ def internal_token(services, uid: str, password: str = PASSWORD) -> str:
         r = c.post(str(r.url), data={**fields, "decision": "allow"})
         assert r.status_code == 302, r.text
         code = parse_qs(urlparse(r.headers["location"]).query)["code"][0]
-        r = c.post("/oauth/token", data={
+        r = c.post(f"/{system}/oauth/token", data={
             "grant_type": "authorization_code", "code": code,
             "redirect_uri": services.internal.oauth_redirect_uri,
-            "client_id": services.internal.oauth_client_id,
-            "client_secret": services.internal.oauth_client_secret,
+            "client_id": cfg.client_id,
+            "client_secret": cfg.client_secret,
         })
         assert r.status_code == 200, r.text
         return r.json()["access_token"]

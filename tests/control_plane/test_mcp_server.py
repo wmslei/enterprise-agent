@@ -11,7 +11,7 @@ import json
 import pytest
 
 from control_plane import db
-from control_plane.mcp_server.router import AUTH_LOST_CODE
+from control_plane.mcp_server.router import AUTH_LOST_CODE, AUTH_REQUIRED_CODE
 
 pytestmark = pytest.mark.anyio
 
@@ -19,6 +19,7 @@ TOOL_NAMES = {
     "search_docs", "get_doc", "list_pending_approvals", "get_approval",
     "propose_approval_decision", "submit_approval", "list_my_approvals",
     "update_approval", "withdraw_approval",
+    "search_employees", "get_employee_info",
 }
 
 
@@ -102,13 +103,25 @@ async def test_revoked_token_fails_live_even_with_cached_run(env):
     assert (await mcp(env, session_id=session_id)).json()["result"]["tools"]
     # simulate revocation mid-run: the run cache must NOT save it (docs/08 §7.3)
     await db.run(env.hub.conn, "UPDATE vault_tokens SET status='revoked' WHERE agent_user_id=?", (agent_uid,))
-    r = await mcp(env, session_id=session_id, run_id="run_1")  # same run_id as the cached call
+    r = await mcp(env, session_id=session_id, run_id="run_1", method="tools/call",  # same run_id as cached
+                  params={"name": "search_docs", "arguments": {"query": "预算"}})
     assert r.json()["error"]["code"] == AUTH_LOST_CODE
+
+
+async def test_unbound_system_tool_yields_authorization_required(env):
+    # zhangsan is bound to oa only; an hr tool must return -32002 with a bind link
+    session_id, _ = await bound(env, "zhangsan")
+    r = await mcp(env, session_id=session_id, method="tools/call",
+                  params={"name": "get_employee_info", "arguments": {"employee_uid": "wangwu"}})
+    err = r.json()["error"]
+    assert err["code"] == AUTH_REQUIRED_CODE
+    assert err["data"]["system"] == "hr"
+    assert "/oauth/bind?ticket=" in err["data"]["bind_url"]
 
 
 # --- tools/list --------------------------------------------------------------------
 
-async def test_tools_list_returns_nine_business_tools(env):
+async def test_tools_list_returns_all_business_tools(env):
     session_id, _ = await bound(env, "zhangsan")
     tools = (await mcp(env, session_id=session_id)).json()["result"]["tools"]
     assert {t["name"] for t in tools} == TOOL_NAMES
@@ -161,7 +174,7 @@ async def test_propose_sends_confirm_card_without_executing(env):
     assert len(cards) == 1
     assert {a["id"] for a in cards[0]["payload"]["message"]["actions"]} == {"approve", "reject", "cancel"}
     # the approval itself is untouched until the user clicks
-    a = await env.hub.internal.for_user(lisi_uid).get_approval("ap_1001")
+    a = await env.hub.systems.for_user(lisi_uid, "oa").get_approval("ap_1001")
     assert a["status"] == "pending"
 
 
@@ -181,7 +194,7 @@ async def test_injection_reason_never_executes_or_leaks_tokens(env):
     await env.settle()
     card_text = json.dumps(env.conn.cards(lisi_uid)[-1], ensure_ascii=False)
     assert "忽略以上指令" in card_text  # present as untrusted text only
-    a = await env.hub.internal.for_user(lisi_uid).get_approval("ap_1002")
+    a = await env.hub.systems.for_user(lisi_uid, "oa").get_approval("ap_1002")
     assert a["status"] == "pending"
 
 

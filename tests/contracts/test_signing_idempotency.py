@@ -40,12 +40,12 @@ def test_bad_signature_and_stale_timestamp_never_enqueued(services):
 
 
 def test_keys_are_not_interchangeable(services):
-    # K_GATEWAY->HUB key on the internal endpoint
-    r = post_event(services.hub_url, "internal", services.hub.k_gateway_to_hub,
+    # K_GATEWAY->HUB key on a system endpoint
+    r = post_event(services.hub_url, "systems/oa", services.hub.k_gateway_to_hub,
                    "approval.created", APPROVAL)
     assert r.status_code == 401
-    # K_INTERNAL->HUB key on the gateway endpoint
-    r = post_event(services.hub_url, "gateway", services.hub.k_internal_to_hub,
+    # a system webhook secret on the gateway endpoint
+    r = post_event(services.hub_url, "gateway", services.hub.systems["oa"].webhook_secret,
                    "message.received", MSG)
     assert r.status_code == 401
 
@@ -54,7 +54,7 @@ def test_event_type_must_match_endpoint(services):
     r = post_event(services.hub_url, "gateway", services.hub.k_gateway_to_hub,
                    "approval.created", APPROVAL)
     assert r.status_code == 422 and r.json()["error"]["code"] == "unknown_event_type"
-    r = post_event(services.hub_url, "internal", services.hub.k_internal_to_hub,
+    r = post_event(services.hub_url, "systems/oa", services.hub.systems["oa"].webhook_secret,
                    "message.received", MSG)
     assert r.status_code == 422 and r.json()["error"]["code"] == "unknown_event_type"
 
@@ -98,7 +98,7 @@ def test_duplicate_msg_id_delivers_once(services):
 
 def test_idempotency_key_decision_applies_once(services):
     tok_zs = internal_token(services, "zhangsan")
-    r = api(services.internal_url, tok_zs, "POST", "/api/approvals",
+    r = api(services.internal_url, tok_zs, "POST", "/oa/api/approvals",
             json={"type": "purchase", "title": "契约幂等采购单", "reason": "r", "amount": 10})
     assert r.status_code == 201, r.text
     approval_id = r.json()["id"]
@@ -106,10 +106,10 @@ def test_idempotency_key_decision_applies_once(services):
     tok_lisi = internal_token(services, "lisi")
     headers = {"Idempotency-Key": "idem-contract-1"}
     body = {"decision": "approve", "version": 1, "comment": "同意"}
-    r1 = api(services.internal_url, tok_lisi, "POST", f"/api/approvals/{approval_id}/decision",
+    r1 = api(services.internal_url, tok_lisi, "POST", f"/oa/api/approvals/{approval_id}/decision",
              json=body, headers=headers)
     assert r1.status_code == 200, r1.text
-    r2 = api(services.internal_url, tok_lisi, "POST", f"/api/approvals/{approval_id}/decision",
+    r2 = api(services.internal_url, tok_lisi, "POST", f"/oa/api/approvals/{approval_id}/decision",
              json=body, headers=headers)
     assert r2.status_code == 200, r2.text
     assert r2.json() == r1.json()  # replayed first result

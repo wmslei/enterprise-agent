@@ -4,17 +4,18 @@ from dataclasses import dataclass
 
 log = logging.getLogger("mock_internal")
 
-_DEV_KEY = "dev-only-internal-to-hub-key"
-_DEV_SECRET = "dev-only-oauth-client-secret"
+# Two logical systems in one process (docs/10 §4): path-prefix namespaced.
+SYSTEMS = ("oa", "hr")
+DEMO_PASSWORD = "ChangeMe123!"  # seed/demo password, shown on the login page
+SYSTEM_CLIENT_IDS = {"oa": "enterprise-agent-hub-oa", "hr": "enterprise-agent-hub-hr"}
+SYSTEM_CLIENT_SECRETS = {"oa": "dev-only-oa-client-secret", "hr": "dev-only-hr-client-secret"}
+SYSTEM_WEBHOOK_SECRETS = {"oa": "dev-only-oa-to-hub-key", "hr": "dev-only-hr-to-hub-key"}
 
 
 @dataclass
 class Settings:
     db_path: str = "data/mock_internal.db"
-    internal_webhook: str = "http://localhost:8003/webhooks/internal"  # full URL, posted as-is
-    k_internal_to_hub: str = _DEV_KEY
-    oauth_client_id: str = "enterprise-agent-hub"
-    oauth_client_secret: str = _DEV_SECRET
+    webhook_base: str = "http://localhost:8003/webhooks/systems"  # + /{system}, posted per system
     oauth_redirect_uri: str = "http://localhost:8003/oauth/callback"
     worker_enabled: bool = True
 
@@ -25,12 +26,9 @@ class Settings:
         d = cls()
         s = cls(
             db_path=os.getenv("MOCK_DB_PATH", d.db_path),
-            internal_webhook=os.getenv("INTERNAL_WEBHOOK", d.internal_webhook).rstrip("/"),
-            k_internal_to_hub=os.getenv("K_INTERNAL_TO_HUB", d.k_internal_to_hub),
-            oauth_client_id=os.getenv("OAUTH_CLIENT_ID", d.oauth_client_id),
-            oauth_client_secret=os.getenv("OAUTH_CLIENT_SECRET", d.oauth_client_secret),
+            webhook_base=os.getenv("MOCK_WEBHOOK_BASE", d.webhook_base).rstrip("/"),
             oauth_redirect_uri=os.getenv("OAUTH_REDIRECT_URI", d.oauth_redirect_uri),
         )
-        if s.k_internal_to_hub == _DEV_KEY or s.oauth_client_secret == _DEV_SECRET:
-            log.warning("using development default secrets; set K_INTERNAL_TO_HUB / OAUTH_CLIENT_SECRET")
+        if any(v == "dev-only-oa-client-secret" for v in SYSTEM_CLIENT_SECRETS.values()):
+            log.warning("using development default client secrets; real deployments must not reuse mock secrets")
         return s

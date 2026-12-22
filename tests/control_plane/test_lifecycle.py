@@ -10,7 +10,7 @@ async def count(env, where="1=1"):
 
 
 async def disable(env, uid):
-    r = await env.webhook("internal", "user.disabled", {"uid": uid})
+    r = await env.webhook("oa", "user.disabled", {"uid": uid})
     assert r.status_code == 202
     await env.settle()
 
@@ -18,7 +18,7 @@ async def disable(env, uid):
 async def test_disable_revokes_supersedes_and_deletes_session(env):
     await env.bind("lisi")
     uid = env.users["lisi"]
-    await env.webhook("internal", "approval.created",
+    await env.webhook("oa", "approval.created",
                       {"approval_id": "ap_1001", "version": 1, "approver_uid": "lisi",
                        "applicant_uid": "zhangsan"})
     await env.settle()
@@ -27,7 +27,7 @@ async def test_disable_revokes_supersedes_and_deletes_session(env):
     assert env.agent.messages  # a session exists and received the message
     await disable(env, "lisi")
     assert await env.hub.identity.status(uid) == "disabled"
-    assert await env.hub.vault.status(uid) == "revoked"
+    assert await env.hub.vault.status(uid, "oa") == "revoked"
     assert [r["status"] for r in await db.fetchall(
         env.hub.conn, "SELECT status FROM pending_actions")] == ["superseded"]
     assert env.agent.deleted  # the agent session was deleted
@@ -53,11 +53,11 @@ async def test_enable_sends_reauth_link(env):
     await env.bind("lisi")
     uid = env.users["lisi"]
     await disable(env, "lisi")
-    await env.webhook("internal", "user.enabled", {"uid": "lisi"})
+    await env.webhook("oa", "user.enabled", {"uid": "lisi"})
     await env.settle()
     assert await env.hub.identity.status(uid) == "active"
     assert any("/oauth/reauth?ticket=" in t for t in env.conn.texts(uid))
-    assert await env.hub.vault.status(uid) == "revoked"  # re-authorization still required
+    assert await env.hub.vault.status(uid, "oa") == "revoked"  # re-authorization still required
 
 
 async def test_disable_is_idempotent_and_unknown_user_ignored(env):

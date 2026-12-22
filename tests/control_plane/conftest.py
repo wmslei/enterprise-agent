@@ -17,11 +17,13 @@ import pytest
 from common import signing
 from control_plane import db
 from control_plane.app import create_app
-from control_plane.config import Settings
+from control_plane.config import Settings, SystemConfig
 from control_plane.hub import Hub
 from mock_internal import db as mi_db
 from mock_internal.app import create_app as create_mock_app
-from mock_internal.config import Settings as MockSettings
+from mock_internal.auth.tokens import SCOPES as MI_SCOPES
+from mock_internal.config import (SYSTEM_CLIENT_IDS, SYSTEM_CLIENT_SECRETS, SYSTEM_WEBHOOK_SECRETS,
+                                  SYSTEMS, Settings as MockSettings)
 from mock_internal.seed import seed
 from tests.mock_internal.conftest import authorize_code
 
@@ -191,17 +193,24 @@ async def mi_conn(mock_settings):
 
 
 @pytest.fixture
-def fake_gateway():
-    return FakeGateway(Settings().k_hub_to_gateway)
+def fake_gateway(hub_settings):
+    return FakeGateway(hub_settings.k_hub_to_gateway)
 
 
 @pytest.fixture
 async def hub_settings(tmp_path):
     # hub_public_url stays at its default: mock_internal seeds its OAuth client
     # with that same redirect URI, and the code exchange validates it.
+    # default_bind_system stays "oa" here: these tests are OA-centric; the hr
+    # default is covered by dedicated tests.
+    systems = {key: SystemConfig(
+        key=key, display_name=f"{key.upper()} 系统", api_url=f"http://internal/{key}",
+        client_id=SYSTEM_CLIENT_IDS[key], client_secret=SYSTEM_CLIENT_SECRETS[key],
+        webhook_secret=SYSTEM_WEBHOOK_SECRETS[key], scopes=" ".join(MI_SCOPES[key]),
+    ) for key in SYSTEMS}
     return Settings(db_path=str(tmp_path / "hub.db"),
                     agent_api_url="http://agent", gateway_api_url="http://gateway",
-                    internal_api_url="http://internal",
+                    systems=systems, default_bind_system="oa",
                     background=False)
 
 
@@ -238,27 +247,32 @@ def env(hub, hub_client, fake_gateway, fake_agent, mock_app, mock_settings, mi_c
     e.mock_app, e.mock_settings, e.mi = mock_app, mock_settings, mi_conn
     e.users = {}
 
-    async def bind(uid: str, state: str | None = None, between=None):
+    async def bind(uid: str, state: str | None = None, between=None, system: str = "oa"):
         """Full browser bind flow. Returns the final callback response."""
         browser = httpx.AsyncClient(transport=httpx.ASGITransport(app=hub_client.app), base_url="http://hub")
         async with browser:
-            r = await browser.get("/oauth/bind", params={"state": state or f"bs_{uid}"})
+            r = await browser.get("/oauth/bind", params={"state": state or f"bs_{uid}", "system": system})
             assert r.status_code == 302, r.text
             q = parse_qs(urlparse(r.headers["location"]).query)
-            _, code = await authorize_code(mock_app, mock_settings, uid, state=q["state"][0])
+            _, code = await authorize_code(mock_app, mock_settings, uid, state=q["state"][0], system=system)
             if between:
                 await between()
             r = await browser.get("/oauth/callback", params={"code": code, "state": q["state"][0]})
         if r.status_code == 200:
-            e.users[uid] = await hub.identity.by_external_uid(uid)
+            e.users[uid] = await hub.identity.by_external_uid(system, uid)
         return r
 
     async def webhook(source: str, type_: str, data: dict, event_id: str | None = None, key: str | None = None):
-        secret = key or (hub.s.k_gateway_to_hub if source == "gateway" else hub.s.k_internal_to_hub)
+        if source == "gateway":
+            secret = key or hub.s.k_gateway_to_hub
+            path = "/webhooks/gateway"
+        else:
+            secret = key or hub.s.systems[source].webhook_secret
+            path = f"/webhooks/systems/{source}"
         body = json.dumps({
             "event_id": event_id or f"evt_{time.time_ns()}", "type": type_,
             "ts": datetime.now(timezone.utc).isoformat(), "data": data}).encode()
-        return await hub_client.post(f"/webhooks/{source}", content=body,
+        return await hub_client.post(path, content=body,
                                      headers={"Content-Type": "application/json",
                                               **signing.make_headers(secret, body)})
 

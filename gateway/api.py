@@ -38,7 +38,8 @@ def create_api_router(settings) -> APIRouter:
     async def confirm_binding(request: Request):
         raw = await verify(request)
         req = BindingConfirmRequest.model_validate_json(raw)
-        await request.app.state.hub.binding_flow.confirm(req.state, req.agent_user_id, req.display.name)
+        await request.app.state.hub.binding_flow.confirm(req.state, req.agent_user_id, req.display.name,
+                                                         system=req.system)
         return {"bound": True}
 
     @router.post("/bindings/unbind")

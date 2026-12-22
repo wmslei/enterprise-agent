@@ -16,6 +16,7 @@ from agent_core.mcp.config import TOOL_PREFIX
 log = logging.getLogger("agent_core")
 
 AUTH_LOST_CODE = -32001
+AUTH_REQUIRED_CODE = -32002  # system never bound: on-demand bind (docs/10 §7)
 CLIENT_INFO = {"name": "agent-core", "version": "0.2.0"}
 PROTOCOL_VERSION = "2025-03-26"
 
@@ -30,6 +31,18 @@ class MCPAuthorizationLost(Exception):
     def __init__(self, stage: str = "tool_call"):
         super().__init__(f"authorization lost during {stage}")
         self.stage = stage  # "tools_list" (open/initialize) or "tool_call" (docs/07 §4.1)
+
+
+class MCPAuthorizationRequired(Exception):
+    """The tool's system was never bound; the run ends and the hub sends an
+    on-demand bind link instead of feeding the error to the model."""
+
+    def __init__(self, stage: str = "tool_call", data: dict | None = None):
+        super().__init__(f"authorization required during {stage}")
+        self.stage = stage
+        data = data or {}
+        self.system = data.get("system")
+        self.bind_url = data.get("bind_url")
 
 
 class MCPConnection:
@@ -68,9 +81,12 @@ class MCPConnection:
             raise MCPError("mcp invalid json") from e
         err = body.get("error")
         if err:
-            if err.get("code") == AUTH_LOST_CODE:
+            code = err.get("code")
+            if code == AUTH_LOST_CODE:
                 raise MCPAuthorizationLost(self._stage)
-            raise MCPError(f"mcp error {err.get('code')}: {err.get('message')}")
+            if code == AUTH_REQUIRED_CODE:
+                raise MCPAuthorizationRequired(self._stage, err.get("data"))
+            raise MCPError(f"mcp error {code}: {err.get('message')}")
         return body.get("result") or {}
 
     async def initialize(self) -> None:

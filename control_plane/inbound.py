@@ -6,6 +6,7 @@ Stateless: no queueing here; the agent owns its own queue.
 import asyncio
 import logging
 
+from control_plane import db
 from control_plane.errors import Unavailable
 from common.models import AgentMessageIn
 
@@ -23,9 +24,18 @@ async def on_message(hub, row, data: dict) -> None:
             await hub.reply(uid, "账号不可用，请联系管理员。", context)
         return
 
-    await hub.vault.activate(uid)  # first message proves the gateway module stored mapping A
-    if await hub.vault.status(uid) != "active":
-        await hub.notify_reauth(uid)
+    # first message proves the gateway module stored mapping A: promote any pending
+    # tokens; chat needs at least one usable system (docs/10 §7: per-system tools
+    # bind on demand, so other systems may legitimately be unbound).
+    rows = await db.fetchall(hub.conn, "SELECT system FROM identity_map_b WHERE agent_user_id=?", (uid,))
+    any_active = False
+    for r in rows:
+        await hub.vault.activate(uid, r["system"])
+        if await hub.vault.status(uid, r["system"]) == "active":
+            any_active = True
+    if not any_active:
+        system = rows[0]["system"] if rows else hub.s.default_bind_system
+        await hub.notify_reauth(uid, system)
         return
 
     text = data["content"].strip()

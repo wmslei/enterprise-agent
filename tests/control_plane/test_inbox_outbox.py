@@ -53,7 +53,7 @@ async def test_duplicate_event_processed_once(env):
 
 async def test_type_must_belong_to_endpoint(env):
     await env.bind("zhangsan")
-    r = await env.webhook("internal", "message.received", MSG(env.users["zhangsan"]))
+    r = await env.webhook("oa", "message.received", MSG(env.users["zhangsan"]))
     assert r.status_code == 422 and r.json()["error"]["code"] == "unknown_event_type"
     r = await env.webhook("gateway", "approval.created", {"approval_id": "ap_1", "version": 1,
                                                              "approver_uid": "lisi", "applicant_uid": "x"})
@@ -67,7 +67,7 @@ async def test_invalid_data_rejected_before_enqueue(env):
 
 
 async def test_unmapped_internal_event_is_ignored_not_error(env):
-    r = await env.webhook("internal", "approval.created", {"approval_id": "ap_1001", "version": 1,
+    r = await env.webhook("oa", "approval.created", {"approval_id": "ap_1001", "version": 1,
                                                            "approver_uid": "lisi", "applicant_uid": "zhangsan"})
     assert r.status_code == 202
     await env.settle()
@@ -97,6 +97,28 @@ async def test_agent_event_without_session_is_ignored(env):
     assert r.status_code == 202
     await env.settle()
     assert await count(env, "status='ignored'") == 1
+
+
+async def test_trailing_text_suppressed_when_run_issued_a_card(env):
+    """A confirm card issued during the run is the deliverable: its trailing
+    message.completed is dropped (pre-split queue.py behaviour); runs without
+    a card still deliver."""
+    await env.bind("zhangsan")
+    uid = env.users["zhangsan"]
+    sess = await env.hub.sessions.ensure(uid)
+    await env.hub.pending.create(uid, "approval_decision", "ap_1", {}, 1, ["approve"], "run:run_card")
+    r = await env.agent_event("message.completed",
+                              {"message": {"type": "text", "text": "卡片已发出"}},
+                              session_id=sess, run_id="run_card")
+    assert r.status_code == 202
+    await env.settle()
+    assert env.conn.texts(uid) == []
+    r = await env.agent_event("message.completed",
+                              {"message": {"type": "text", "text": "你好"}},
+                              session_id=sess, run_id="run_other")
+    assert r.status_code == 202
+    await env.settle()
+    assert env.conn.texts(uid) == ["你好"]
 
 
 # --- outbox -----------------------------------------------------------------
@@ -178,7 +200,7 @@ async def test_audit_chain_verifies_and_detects_tampering(env):
 
 async def test_audit_never_stores_secrets(env):
     await env.bind("lisi")
-    tok = await env.hub.vault.get_access_token(env.users["lisi"])
+    tok = await env.hub.vault.get_access_token(env.users["lisi"], "oa")
     await env.hub.audit.write(env.users["lisi"], "hub", "t", None,
                               {"access_token": tok, "ok": 1, "content": "secret text"})
     blob = json.dumps([dict(r) for r in await db.fetchall(env.hub.conn, "SELECT * FROM audit_log")],

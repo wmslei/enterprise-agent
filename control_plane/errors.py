@@ -1,9 +1,10 @@
 class AuthorizationLost(Exception):
     """The user's internal-system token can no longer be used; re-authorization is required."""
 
-    def __init__(self, agent_user_id: str):
+    def __init__(self, agent_user_id: str, system: str | None = None):
         super().__init__("authorization lost")
         self.agent_user_id = agent_user_id
+        self.system = system
 
 
 class InternalError(Exception):

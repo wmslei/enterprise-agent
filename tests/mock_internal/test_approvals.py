@@ -10,32 +10,32 @@ pytestmark = pytest.mark.anyio
 
 async def first_pending(client, auth):
     items = (await client.get(
-        "/api/approvals?role=approver&status=pending", headers=await auth("lisi"))).json()["items"]
+        "/oa/api/approvals?role=approver&status=pending", headers=await auth("lisi"))).json()["items"]
     return items[-1]  # oldest: zhangsan's purchase request
 
 
 async def decide(client, auth, uid, ap, version, decision="approve", key="k1"):
-    return await client.post(f"/api/approvals/{ap}/decision", headers={**(await auth(uid)), "Idempotency-Key": key},
+    return await client.post(f"/oa/api/approvals/{ap}/decision", headers={**(await auth(uid)), "Idempotency-Key": key},
                              json={"decision": decision, "version": version})
 
 
 async def test_pending_list_only_contains_own_approvals(client, auth):
     items = (await client.get(
-        "/api/approvals?role=approver&status=pending", headers=await auth("lisi"))).json()["items"]
+        "/oa/api/approvals?role=approver&status=pending", headers=await auth("lisi"))).json()["items"]
     assert len(items) == 3 and all(i["approver_uid"] == "lisi" for i in items)
-    assert (await client.get("/api/approvals?role=approver", headers=await auth("wangwu"))).json()["items"] == []
+    assert (await client.get("/oa/api/approvals?role=approver", headers=await auth("wangwu"))).json()["items"] == []
 
 
 async def test_create_sets_manager_as_approver_and_emits_event(client, auth, conn):
     r = await client.post(
-        "/api/approvals", headers=await auth("wangwu"), json={"type": "purchase", "title": "椅子", "amount": 10})
+        "/oa/api/approvals", headers=await auth("wangwu"), json={"type": "purchase", "title": "椅子", "amount": 10})
     assert r.status_code == 201 and r.json()["approver_uid"] == "lisi" and r.json()["version"] == 1
     ev = await db.fetchall(conn, "SELECT type FROM event_outbox")
     assert [e["type"] for e in ev] == ["approval.created"]
 
 
 async def test_create_without_manager_fails(client, auth):
-    r = await client.post("/api/approvals", headers=await auth("lisi"), json={"type": "leave", "title": "x"})
+    r = await client.post("/oa/api/approvals", headers=await auth("lisi"), json={"type": "leave", "title": "x"})
     assert r.status_code == 422
 
 
@@ -54,8 +54,8 @@ async def test_only_designated_approver_can_decide(client, auth):
 
 async def test_unrelated_user_gets_404_on_direct_access(client, auth):
     ap = await first_pending(client, auth)
-    assert (await client.get(f"/api/approvals/{ap['id']}", headers=await auth("zhaoliu"))).status_code == 404
-    assert (await client.get(f"/api/approvals/{ap['id']}", headers=await auth("zhangsan"))).status_code == 200
+    assert (await client.get(f"/oa/api/approvals/{ap['id']}", headers=await auth("zhaoliu"))).status_code == 404
+    assert (await client.get(f"/oa/api/approvals/{ap['id']}", headers=await auth("zhangsan"))).status_code == 200
 
 
 async def test_decision_success_then_terminal_conflict(client, auth, conn):
@@ -71,7 +71,7 @@ async def test_decision_success_then_terminal_conflict(client, auth, conn):
 
 async def test_edit_bumps_version_and_stale_decision_conflicts(client, auth):
     ap = await first_pending(client, auth)
-    r = await client.patch(f"/api/approvals/{ap['id']}", headers=await auth("zhangsan"), json={"amount": 99999})
+    r = await client.patch(f"/oa/api/approvals/{ap['id']}", headers=await auth("zhangsan"), json={"amount": 99999})
     assert r.status_code == 200 and r.json()["version"] == ap["version"] + 1
     stale = await decide(client, auth, "lisi", ap["id"], ap["version"])
     assert stale.status_code == 409 and stale.json()["error"]["code"] == "version_conflict"
@@ -90,21 +90,21 @@ async def test_idempotency_key_replays_first_result(client, auth, conn):
 
 async def test_idempotency_key_required(client, auth):
     ap = await first_pending(client, auth)
-    r = await client.post(f"/api/approvals/{ap['id']}/decision", headers=await auth("lisi"),
+    r = await client.post(f"/oa/api/approvals/{ap['id']}/decision", headers=await auth("lisi"),
                           json={"decision": "approve", "version": ap["version"]})
     assert r.status_code == 400
 
 
 async def test_withdraw_by_applicant_only(client, auth):
     ap = await first_pending(client, auth)
-    assert (await client.post(f"/api/approvals/{ap['id']}/withdraw", headers=await auth("lisi"))).status_code == 403
-    r = await client.post(f"/api/approvals/{ap['id']}/withdraw", headers=await auth("zhangsan"))
+    assert (await client.post(f"/oa/api/approvals/{ap['id']}/withdraw", headers=await auth("lisi"))).status_code == 403
+    r = await client.post(f"/oa/api/approvals/{ap['id']}/withdraw", headers=await auth("zhangsan"))
     assert r.status_code == 200 and r.json()["status"] == "withdrawn"
 
 
 async def test_decision_ignores_self_reported_identity(client, auth):
     ap = await first_pending(client, auth)
-    r = await client.post(f"/api/approvals/{ap['id']}/decision?uid=lisi&user_id=lisi",
+    r = await client.post(f"/oa/api/approvals/{ap['id']}/decision?uid=lisi&user_id=lisi",
                           headers={**(await auth("zhangsan")), "Idempotency-Key": "x", "X-User": "lisi"},
                           json={"decision": "approve", "version": ap["version"], "uid": "lisi"})
     assert r.status_code == 403
@@ -133,8 +133,8 @@ async def test_transaction_rolls_back_all_three_writes(conn, monkeypatch):
 
 async def test_pagination(client, auth):
     h = await auth("lisi")
-    page1 = (await client.get("/api/approvals?role=approver&limit=2", headers=h)).json()
+    page1 = (await client.get("/oa/api/approvals?role=approver&limit=2", headers=h)).json()
     assert len(page1["items"]) == 2 and page1["next_cursor"]
-    page2 = (await client.get(f"/api/approvals?role=approver&limit=2&cursor={page1['next_cursor']}",
+    page2 = (await client.get(f"/oa/api/approvals?role=approver&limit=2&cursor={page1['next_cursor']}",
                               headers=h)).json()
     assert len(page2["items"]) == 1 and page2["next_cursor"] is None

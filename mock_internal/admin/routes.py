@@ -25,7 +25,8 @@ class LoginRequired(Exception):
 
 
 async def login_required_handler(_: Request, exc: LoginRequired):
-    return RedirectResponse("/login?next=" + quote(exc.next_url), status_code=303)
+    # admin pages are OA-only; log in at the OA login page (docs/10 §4.3)
+    return RedirectResponse("/oa/login?next=" + quote(exc.next_url), status_code=303)
 
 
 async def admin_session(request: Request, conn: aiosqlite.Connection = Depends(get_conn)):

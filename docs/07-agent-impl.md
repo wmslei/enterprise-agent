@@ -143,6 +143,7 @@ run 内序号）。
 | `message.completed` | run 产出回复 | `{message}`（复用 common.models.Message union） |
 | `run.succeeded` / `run.failed` / `run.cancelled` | 终态 | `{error?, usage}` |
 | `run.authorization_lost` | 授权失效 | `{stage: "tools_list" \| "tool_call", usage}`；**可能无前置 run.started**（MCP 连接阶段即发现，05 §5.4） |
+| `run.authorization_required` | 工具调用命中按需绑定门禁（hub 返回 -32002） | `{system, context, usage}`；run 终止语义同 authorization_lost，不喂模型（10 §7） |
 | `run.interrupted` | 重启清扫 | `{}` |
 
 `usage`（全部终态事件携带，05 §12.4）：`{model, input_tokens,
@@ -183,7 +184,11 @@ MCP_SERVERS = [
 3. 若此阶段收到 `{"error": "authorization_lost"}` → run 以
    `run.authorization_lost` 失败，**不发 run.started**，错误不进模型；
 4. 工具循环中 `tools/call` 结果统一 `<<DATA>>` 包装（复用 wrap.py）；
-   同样的 authorization_lost 结构化错误 → run 失败 + 事件，不喂模型。
+   同样的 authorization_lost 结构化错误 → run 失败 + 事件，不喂模型；
+   `{"error": "authorization_required"}`（-32002，data 带 system +
+   bind_url）→ `MCPAuthorizationRequired` → run 以
+   `run.authorization_required` 终止（10 §7），绑定链接由 hub 侧
+   notify_bind 发给用户，agent 不拼 URL。
 
 ### 5.3 builtin GENERAL（tools/builtin.py）
 
@@ -217,6 +222,14 @@ ToolContext，直接走 mcp/host。
 （现有 builtin.py 中各工具的 description 原文迁移）。用户/时间 meta
 注入保留，但"当前用户"改为不注入（agent 无用户概念；展示名由控制面
 渲染时使用）。
+
+**后续加固**（联调期，针对小模型的指令遵循实测）：① 查询当前状态
+必须当轮实际调用工具，禁止复用历史消息里的旧查询结果；一次工具都
+没调用时禁止给出任何数据状态结论；② 回复中顺带提及单据状态同样须
+以当轮工具结果为准；③ 不主动附带用户未询问的单据状态/进度。业务
+规则随工具的边界不变——这些全是"何时必须调工具/如何引用结果"的
+行为约束。发卡后不复述卡片内容的规则在 tool description 与工具返回
+文案中兜底（硬抑制见 08 §4.3）。
 
 ## 8. 测试要点（tests/agent_core 改造）
 

@@ -15,13 +15,13 @@ async def test_bind_succeeds_and_tokens_encrypted(env):
     assert r.status_code == 200, r.text
     uid = env.users["zhangsan"]
     assert uid.startswith("u_") and "zhangsan" not in uid
-    assert await env.hub.vault.status(uid) == "active"
+    assert await env.hub.vault.status(uid, "oa") == "active"
     assert env.conn.confirm_calls[0]["state"] == "bs_zhangsan"
     assert env.conn.confirm_calls[0]["display"]["name"] == "张三"
     row = await db.fetchone(env.hub.conn, "SELECT * FROM vault_tokens WHERE agent_user_id=?", (uid,))
     assert b"." not in bytes(row["access_token_enc"])[:5]  # Fernet token, not a JWT/plain value
     dump = b"".join(bytes(x) for x in (row["access_token_enc"], row["refresh_token_enc"]))
-    plain = (await env.hub.vault.get_access_token(uid)).encode()
+    plain = (await env.hub.vault.get_access_token(uid, "oa")).encode()
     assert plain not in dump
 
 
@@ -62,21 +62,21 @@ async def test_confirm_timeout_keeps_pending_then_first_message_promotes(env):
     env.conn.confirm_status = 503
     r = await env.bind("zhangsan")
     assert r.status_code == 202
-    uid = await env.hub.identity.by_external_uid("zhangsan")
-    assert await env.hub.vault.status(uid) == "pending_bind"
+    uid = await env.hub.identity.by_external_uid("oa", "zhangsan")
+    assert await env.hub.vault.status(uid, "oa") == "pending_bind"
     env.users["zhangsan"] = uid
     await env.message("zhangsan", "你好")
     await env.settle()
-    assert await env.hub.vault.status(uid) == "active"
+    assert await env.hub.vault.status(uid, "oa") == "active"
 
 
 async def test_unconfirmed_pending_is_cleaned_after_ttl(env, advance):
     env.conn.confirm_status = 503
     await env.bind("zhangsan")
-    uid = await env.hub.identity.by_external_uid("zhangsan")
+    uid = await env.hub.identity.by_external_uid("oa", "zhangsan")
     advance(env.hub.s.bind_pending_ttl + 1)
     await env.hub.maintenance_once()
-    assert await env.hub.vault.status(uid) is None
+    assert await env.hub.vault.status(uid, "oa") is None
 
 
 async def test_second_channel_reuses_agent_user(env):
@@ -95,7 +95,7 @@ async def _browser(env) -> httpx.AsyncClient:
 async def test_reauth_requires_same_account(env):
     await env.bind("zhangsan")
     uid = env.users["zhangsan"]
-    await env.hub.notify_reauth(uid, force=True)
+    await env.hub.notify_reauth(uid, "oa", force=True)
     await env.settle()
     link = re.search(r"ticket=([\w-]+)", env.conn.texts(uid)[-1]).group(1)
 
@@ -115,8 +115,8 @@ async def test_reauth_requires_same_account(env):
 async def test_reauth_with_right_account_restores_access(env):
     await env.bind("zhangsan")
     uid = env.users["zhangsan"]
-    await env.hub.vault.revoke_local(uid, "test")
-    await env.hub.notify_reauth(uid, force=True)
+    await env.hub.vault.revoke_local(uid, "oa", "test")
+    await env.hub.notify_reauth(uid, "oa", force=True)
     await env.settle()
     ticket = re.search(r"ticket=([\w-]+)", env.conn.texts(uid)[-1]).group(1)
 
@@ -126,7 +126,7 @@ async def test_reauth_with_right_account_restores_access(env):
         _, code = await authorize_code(env.mock_app, env.mock_settings, "zhangsan", state=q["state"][0])
         r = await browser.get("/oauth/callback", params={"code": code, "state": q["state"][0]})
     assert r.status_code == 200
-    assert await env.hub.vault.status(uid) == "active"
+    assert await env.hub.vault.status(uid, "oa") == "active"
     assert len(env.conn.confirm_calls) == 1  # reauth does not involve the gateway module
 
 

@@ -86,6 +86,7 @@ async def create(
             conn,
             "approval.created",
             {"approval_id": approval_id, "version": 1, "approver_uid": approver, "applicant_uid": p.uid},
+            "oa",
         )
         row = await db.fetchone(conn, "SELECT * FROM approvals WHERE id=?", approval_id)
         return await _to_dict(conn, row)
@@ -145,6 +146,7 @@ async def edit(
             "approval.changed",
             {"approval_id": approval_id, "version": version, "status": "pending", "operator_uid": p.uid,
              "applicant_uid": row["applicant_uid"]},
+            "oa",
         )
         fresh = await db.fetchone(conn, "SELECT * FROM approvals WHERE id=?", approval_id)
         return await _to_dict(conn, fresh)
@@ -162,6 +164,7 @@ async def _transition(conn, approval_id: str, row, new_status: str, action: str,
         "approval.changed",
         {"approval_id": approval_id, "version": version, "status": new_status, "operator_uid": actor,
          "applicant_uid": row["applicant_uid"]},
+        "oa",
     )
     fresh = await db.fetchone(conn, "SELECT * FROM approvals WHERE id=?", approval_id)
     return await _to_dict(conn, fresh)

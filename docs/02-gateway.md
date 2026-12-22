@@ -98,9 +98,13 @@ adapter 声明 `supports_update=False` 时，公共部分在更新时改为调�
 ```
 channel_bindings(
   id, channel, channel_user_id, agent_user_id, display_name,
-  priority, status, created_at, unbound_at)
+  priority, status, created_at, unbound_at, system)
   status: active | unbound
-  唯一约束：(channel, channel_user_id) 在 status=active 时唯一
+  system: 绑定时授权的业务系统（多系统，10 §6.2；记录用，首条消息
+          时以 bound_system 并入 conversation metadata 透传给控制面）
+  唯一约束：(channel, channel_user_id) 在 status=active 时唯一；
+  另有 (channel, agent_user_id) 在 status=active 时唯一
+  （同渠道第二个账号不得绑同一 agent_user，confirm 返回 409，10 §9）
 
 binding_states(
   state_hash, channel, channel_user_id, conversation_ref,

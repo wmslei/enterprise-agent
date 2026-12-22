@@ -10,8 +10,8 @@ from mock_internal.auth.deps import Principal, get_conn, principal_dep
 
 router = APIRouter(prefix="/api/approvals")
 
-read = principal_dep("approvals:read")
-write = principal_dep("approvals:write")
+read = principal_dep("approvals:read", system="oa")
+write = principal_dep("approvals:write", system="oa")
 
 
 class CreateBody(BaseModel):

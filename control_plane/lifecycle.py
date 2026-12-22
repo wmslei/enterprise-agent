@@ -16,7 +16,7 @@ async def on_disabled(hub, uid: str) -> None:
             if p["card_msg_id"]:
                 await hub.outbox.update(uid, p["card_msg_id"], cards.result("cancelled", "账号已停用，此确认已失效"))
     await hub.inbox.ignore_pending(uid, ("message.", "action.", "approval."))
-    await hub.vault.revoke(uid, reason="user_disabled")
+    await hub.vault.revoke_all(uid, reason="user_disabled")  # every system, docs/10 §7
     await hub.sessions.delete(uid)  # compliance: history must go with the account (docs/05 §3.1)
 
 
@@ -27,7 +27,9 @@ async def on_enabled(hub, uid: str) -> None:
         await db.run(hub.conn, "UPDATE agent_users SET status='active', disabled_at=NULL WHERE agent_user_id=?",
                      (uid,))
         await hub.audit.write(uid, "hub", "agent_user.enabled")
-    await hub.notify_reauth(uid, force=True)
+    rows = await db.fetchall(hub.conn, "SELECT system FROM identity_map_b WHERE agent_user_id=?", (uid,))
+    for r in rows:
+        await hub.notify_reauth(uid, r["system"], force=True)
 
 
 async def on_binding_removed(hub, uid: str, data: dict) -> None:

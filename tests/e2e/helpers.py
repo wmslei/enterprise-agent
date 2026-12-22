@@ -124,7 +124,7 @@ def bind_user(services, chat_user: str, internal_user: str,
 
 def admin_login(internal_url: str) -> httpx.Client:
     c = httpx.Client(timeout=15)
-    r = c.post(f"{internal_url}/login",
+    r = c.post(f"{internal_url}/oa/login",
                data={"username": "admin", "password": PASSWORD, "next": "/admin"})
     assert r.status_code == 303, f"admin login failed: {r.status_code}"
     return c

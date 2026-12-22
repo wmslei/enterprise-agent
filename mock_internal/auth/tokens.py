@@ -9,7 +9,11 @@ from mock_internal import db
 ACCESS_TTL = 15 * 60
 REFRESH_TTL = 7 * 24 * 3600
 CODE_TTL = 60
-SCOPES = ("profile", "approvals:read", "approvals:write", "docs:read")
+# Scopes are per system (docs/10 §4.3): an hr token can never carry approvals scopes.
+SCOPES = {
+    "oa": ("profile", "approvals:read", "approvals:write", "docs:read"),
+    "hr": ("profile", "employees:read"),
+}
 
 
 def hash_token(token: str) -> str:
@@ -20,15 +24,17 @@ def new_secret() -> str:
     return secrets.token_urlsafe(32)
 
 
-async def issue_pair(conn: aiosqlite.Connection, uid: str, client_id: str, scope: str, chain_id: str) -> dict:
+async def issue_pair(conn: aiosqlite.Connection, uid: str, client_id: str, scope: str, chain_id: str,
+                     system: str) -> dict:
     now = clock.now()
     access, refresh = new_secret(), new_secret()
     rows = [
-        (hash_token(access), "access", uid, client_id, scope, now + ACCESS_TTL, chain_id, now),
-        (hash_token(refresh), "refresh", uid, client_id, scope, now + REFRESH_TTL, chain_id, now),
+        (hash_token(access), "access", uid, client_id, scope, now + ACCESS_TTL, chain_id, now, system),
+        (hash_token(refresh), "refresh", uid, client_id, scope, now + REFRESH_TTL, chain_id, now, system),
     ]
     await conn.executemany(
-        "INSERT INTO tokens(token_hash,kind,uid,client_id,scope,expires_at,chain_id,created_at) VALUES(?,?,?,?,?,?,?,?)",
+        "INSERT INTO tokens(token_hash,kind,uid,client_id,scope,expires_at,chain_id,created_at,system)"
+        " VALUES(?,?,?,?,?,?,?,?,?)",
         rows,
     )
     return {

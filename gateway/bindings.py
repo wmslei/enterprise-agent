@@ -27,13 +27,14 @@ async def next_priority(conn, agent_user_id: str) -> int:
     return 0 if row["p"] is None else row["p"] + 1
 
 
-async def create(conn, channel: str, channel_user_id: str, agent_user_id: str, display_name: str = ""):
+async def create(conn, channel: str, channel_user_id: str, agent_user_id: str, display_name: str = "",
+                 system: str | None = None):
     async with db.tx(conn):
         priority = await next_priority(conn, agent_user_id)
         cur = await conn.execute(
-            "INSERT INTO channel_bindings(channel,channel_user_id,agent_user_id,display_name,priority,created_at) "
-            "VALUES(?,?,?,?,?,?)",
-            (channel, channel_user_id, agent_user_id, display_name, priority, clock.now()))
+            "INSERT INTO channel_bindings(channel,channel_user_id,agent_user_id,display_name,priority,system,"
+            "created_at) VALUES(?,?,?,?,?,?,?)",
+            (channel, channel_user_id, agent_user_id, display_name, priority, system, clock.now()))
         return cur.lastrowid
 
 

@@ -11,7 +11,9 @@ Auth per request (docs/08 §5.1):
 
 authorization_lost is a structured JSON-RPC error (code -32001), never a
 tool result: the agent fails the run deterministically without feeding it
-to the model (docs/07 §5.2).
+to the model (docs/07 §5.2). authorization_required (code -32002,
+docs/10 §7) is the same shape for "this system was never bound": the agent
+ends the run and the hub sends an on-demand bind link.
 """
 
 import json
@@ -31,6 +33,7 @@ log = logging.getLogger("control_plane")
 router = APIRouter()
 
 AUTH_LOST_CODE = -32001
+AUTH_REQUIRED_CODE = -32002
 TOOLS = {t.name: t for t in build_tools()}
 
 
@@ -120,6 +123,20 @@ async def _call(hub, user, params: dict, req_id):
     except ValidationError:
         await hub.audit.write(user.agent_user_id, actor, "tool.call", name, {"status": "invalid_args"})
         return _result(req_id, _tool_content({"error": "参数不符合要求"}))
+
+    # per-system vault gate (docs/10 §7): revoked => reauth (-32001);
+    # never bound / pending => on-demand bind (-32002)
+    vstatus = await hub.vault.status(user.agent_user_id, tool.system)
+    if vstatus in (None, "pending_bind"):
+        ticket = await hub.identity.create_ticket("bind", tool.system, agent_user_id=user.agent_user_id)
+        bind_url = f"{hub.s.hub_public_url}/oauth/bind?ticket={ticket}"
+        await hub.audit.write(user.agent_user_id, actor, "tool.call", name,
+                              {"status": "authorization_required", "system": tool.system})
+        return _error(req_id, AUTH_REQUIRED_CODE, "authorization_required",
+                      {"system": tool.system, "bind_url": bind_url})
+    if vstatus == "revoked":
+        await hub.audit.write(user.agent_user_id, actor, "tool.call", name, {"status": "authorization_lost"})
+        return _error(req_id, AUTH_LOST_CODE, "authorization_lost")
 
     try:
         out = await tool.handler(hub, user, CallRequest(args=args, run_id=user.run_id, context=context))

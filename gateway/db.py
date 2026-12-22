@@ -13,10 +13,14 @@ CREATE TABLE IF NOT EXISTS channel_bindings(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   channel TEXT NOT NULL, channel_user_id TEXT NOT NULL, agent_user_id TEXT NOT NULL,
   display_name TEXT NOT NULL DEFAULT '', priority INTEGER NOT NULL,
+  system TEXT,  -- internal system authorized at bind time (docs/10 §6.2, record-only)
   status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','unbound')),
   created_at REAL NOT NULL, unbound_at REAL);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_bindings_active
   ON channel_bindings(channel, channel_user_id) WHERE status='active';
+-- one agent_user may hold only one active binding per channel (docs/10 §5.1)
+CREATE UNIQUE INDEX IF NOT EXISTS uq_bindings_agent_active
+  ON channel_bindings(channel, agent_user_id) WHERE status='active';
 CREATE INDEX IF NOT EXISTS idx_bindings_user ON channel_bindings(agent_user_id, status, priority);
 
 -- Binding states store only the SHA-256 hash; plaintext lives only in the link sent to the user.
