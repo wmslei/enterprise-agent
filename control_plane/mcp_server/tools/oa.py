@@ -90,7 +90,8 @@ async def propose_approval_decision(hub, user, req: CallRequest) -> dict:
     actions = [a.decision, "cancel"] if a.decision else ["approve", "reject", "cancel"]
     await wf.issue_card(hub, user.agent_user_id, approval, actions, f"run:{req.run_id}",
                         context=req.context, comment=a.comment)
-    return {"ok": True, "message": "已发送确认卡片，等待用户确认。在用户点击之前审批不会生效。"}
+    return {"ok": True, "message": "已发送确认卡片，等待用户确认。在用户点击之前审批不会生效。"
+                                   "卡片已包含单据的全部信息，最终回复只需一句简短说明（如\"卡片已发出，请在卡片上确认\"），不要复述卡片内容。"}
 
 
 async def submit_approval(hub, user, req: CallRequest) -> dict:
@@ -129,7 +130,8 @@ TOOLS: list[Tool] = [
     Tool("get_approval", "查看审批单详情", GetApprovalArgs, "read", SYSTEM_OA, get_approval),
     Tool("propose_approval_decision",
          "对某审批单发起确认卡片。用户已明确同意/拒绝时填 decision；未表态时 decision 留空，"
-         "由用户在卡片上自行点击。只会发送确认卡片，不会直接执行，也不要用文本追问用户同意还是拒绝。",
+         "由用户在卡片上自行点击。只会发送确认卡片，不会直接执行，也不要用文本追问用户同意还是拒绝。"
+         "发卡成功后的最终回复只写一句简短说明，不要复述卡片里的内容。",
          ProposeArgs, "propose", SYSTEM_OA,
          propose_approval_decision),
     Tool("submit_approval",
