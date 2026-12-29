@@ -10,7 +10,7 @@
 | `mock_internal/` | 模拟内部系统（OA / HR 两套）：用户与 OAuth 认证、审批、文档库与 RAG |
 | `control_plane/` | 控制面（业务层，:8003）：多系统身份绑定、凭证 vault、入站路由、agent 事件消费、审批卡、出站投递 |
 | `agent_core/` | Agent 执行面（:8000）：session、run 队列、tool loop（身份/vault 已迁至控制面） |
-| `gateway/` | 网关模块：外部身份映射、绑定流程、渠道选择；`adapters/simple_chat/` 为简单聊天 adapter |
+| `gateway/` | 网关模块：外部身份映射、绑定流程、渠道选择；`adapters/simple_chat/` 为简单聊天 adapter，`adapters/feishu/` 为飞书渠道（长连接，配置 `FEISHU_APP_ID`/`FEISHU_APP_SECRET` 启用，见 docs/11） |
 | `clients/cli/`、`clients/web/` | 命令行与 Web 聊天客户端（连 simple_chat adapter） |
 | `common/` | 共享契约（webhook 事件、操作 API 数据结构） |
 
@@ -34,6 +34,7 @@
 - [docs/08-control-plane-impl.md](docs/08-control-plane-impl.md)：控制面实现（v1）——搬表、入站路由、事件消费、MCP server、HITL
 - [docs/09-gateway-impl.md](docs/09-gateway-impl.md)：Gateway 改造（v1）——纯渠道网关、hub_outbox、绑定流切换
 - [docs/10-multi-system.md](docs/10-multi-system.md)：多内部系统支持（工号锚点、按系统绑定/授权、工具与 webhook 拆分、配置注册）
+- [docs/11-feishu-channel.md](docs/11-feishu-channel.md)：飞书渠道（长连接接入、卡片与回调、群聊 @bot 规则、平台侧配置）
 
 ## 环境要求
 

@@ -26,6 +26,9 @@ class Settings:
     rate_burst: int = 5
     chat_static_dir: str = ""  # serve built web client from here at "/" (docs/04 §4.4); empty = disabled
     background: bool = True  # start background loops (hub outbox worker)
+    # Feishu channel (docs/architecture.md §5): enabled when both are set.
+    feishu_app_id: str = ""
+    feishu_app_secret: str = ""
 
     def __post_init__(self):
         self.gateway_webhook = self.gateway_webhook.rstrip("/")
@@ -41,6 +44,7 @@ class Settings:
             "k_hub_to_gateway": "K_HUB_TO_GATEWAY", "chat_allow_register": "CHAT_ALLOW_REGISTER",
             "chat_token_ttl": "CHAT_TOKEN_TTL", "bind_state_ttl": "BIND_STATE_TTL",
             "chat_static_dir": "CHAT_STATIC_DIR",
+            "feishu_app_id": "FEISHU_APP_ID", "feishu_app_secret": "FEISHU_APP_SECRET",
         }
         types = {f.name: f.type for f in fields(cls)}
         kwargs = {}

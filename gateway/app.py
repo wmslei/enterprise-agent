@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from common.errors import install_error_handlers
 
 from gateway import db
+from gateway.adapters.feishu.adapter import FeishuAdapter
 from gateway.adapters.simple_chat.adapter import SimpleChatAdapter
 from gateway.adapters.simple_chat.routes import create_chat_router
 from gateway.api import create_api_router
@@ -31,9 +32,16 @@ def create_app(settings: Settings | None = None, hub: GatewayHub | None = None) 
         adapter = SimpleChatAdapter(hub.conn, max_text=settings.chat_max_text)
         hub.register(adapter)
 
+        feishu = None
+        if settings.feishu_app_id and settings.feishu_app_secret:
+            feishu = FeishuAdapter(settings.feishu_app_id, settings.feishu_app_secret)
+            hub.register(feishu)
+            await feishu.start()
+
         app.state.settings = settings
         app.state.hub = hub
         app.state.adapter = adapter
+        app.state.feishu = feishu
         app.state.conn = hub.conn
 
         worker = None
