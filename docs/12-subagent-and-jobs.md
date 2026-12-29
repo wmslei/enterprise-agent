@@ -130,12 +130,13 @@ kind 描述符（给模型的 description + args schema）由发现协议带来�
 ### 4.3 kind 可插拔：builtin 与 external 两类
 
 kind 注册表有两个来源，`create_job` 的 enum 合并两者（builtin 的
-description/args_schema 硬编码在 agent_core，external 的经 §7.2 发现）：
+description/args_schema 硬编码在 agent_core，external 的经 §7.3 从
+panel 发现）：
 
 - **builtin kind**：执行器在 agent_core 进程内，无外部协议、无轮询；
   完成信号由内部终态事件直接驱动；
-- **external kind**：执行器是外部 source，走 §7.1 三端点，JobManager
-  轮询完成。
+- **external kind**：执行器在内部系统，经 panel job router 转发调用
+  （§7），JobManager 轮询完成。
 
 | kind | 类 | 执行方式 | v1 |
 |------|-----|---------|-----|
@@ -195,8 +196,12 @@ UPDATE jobs SET status='succeeded', ... WHERE job_id=? AND status='running'
 ### 6.3 入队前检查（最小化）
 
 - **session 存在** → 不存在则 job 标 completed、记"未投递"，按策略丢弃；
-- **绑定有效性不查**：run 执行时走现有 session → MCP → 授权链路，
-  失效自然触发 run.authorization_lost（docs/07 §4.1），job 层不重复判断。
+- **绑定有效性不主动查**：run 执行时走现有 session → MCP → 授权链路，
+  失效自然触发 run.authorization_lost（docs/07 §4.1），job 层不重复判断；
+- **例外——轮询撞上的授权错误**：JobManager 轮询经 panel，收到
+  authorization_lost / authorization_required（§7.2）说明用户已失权/
+  未绑定，此时**job 标 failed(authorization) 且不入队投递 run**
+  （用户已无接收渠道；重绑后由用户重新发起）。
 
 ### 6.4 新 run 的内容
 
@@ -211,64 +216,103 @@ agent run 启动时一次性 drain 全部 pending 完成合并投递。v1 用户
 生成一个任务的场景下不必做；接口上把"完成事件落表"与"入队动作"分开，
 就保留了将来合并的空间。
 
-## 7. 接入协议：pull-only，零入站面（v1 定稿）
+## 7. 接入协议：panel 转发、pull-only（v1 定稿）
 
-**v1 决策：agent_core 不开放 webhook，也不开放任何入站 API。**
-接入方（内部系统/provider）只需实现三个出站可被调用的端点；完成信号
-全部由 JobManager 轮询获得。webhook 作为后续优化留文档（§12）。
+**v1 决策：**
 
-### 7.1 协议面（接入方实现，harness 调用）
+1. agent_core 不开放 webhook，也不开放任何入站 API；
+2. **agent_core 也不直连内部系统**——job 流量全部经 panel
+   （control_plane）专用 job router 转发，与 MCP 完全同构：
+   **internal 提供能力、panel 转发、用户凭证由 panel 注入**
+   （on-behalf-of，token 永不进入 agent_core，同现有 tool handler
+   模式——router.py/resolve.py 的 resolve + vault gate + 审计全部复用）；
+3. 完成信号全部由 JobManager 轮询获得；webhook 留作后续优化，且其
+   入站边缘也是 panel 而非 agent_core（§12）。
+
+### 7.1 两层协议面
+
+**层一：agent_core → panel job router**（HTTP，与 /mcp 同款鉴权形态）：
 
 ```
-GET  {source}/kinds
-     → [{kind, description, args_schema}]                # 能力发现
-
-POST {source}/jobs          {kind, args}
-     → {out_job_id}                                      # 提交，立即返回
-
-GET  {source}/jobs/{out_job_id}?kind={kind}
-     → {status, result?, error?}                         # 轮询
+GET  /jobs/kinds                        → [{kind, description, args_schema, system}]
+POST /jobs/submit       {kind, args}    → {out_job_id, kind}
+GET  /jobs/status?kind=&out_job_id=     → {status, result?, error?}
        status ∈ running | succeeded | failed
+
+请求头：Authorization: Bearer ${K_AGENT_MCP}
+        + X-Session-Id / X-Run-Id（成对出现，docs/05 §7.2）
+错误语义：
+  401  agent 凭证无效
+  400  头不成对 / kind 未知 / args 校验失败
+  403  {"error": "authorization_lost"}
+  403  {"error": "authorization_required", "system": ..., "bind_url": ...}
+  502/503  内部系统不可用
 ```
 
-harness 侧配置（类似 MCP 配置）：每个 source 的 base_url + 鉴权 header。
+**层二：panel → 内部系统任务 API**（转发）：
 
-### 7.2 kind 发现：per-run，与 MCP tools/list 同构
+- panel job 注册表沿用 tools/hr.py、oa.py 的先例——**kind 描述符
+  （system、description、args_schema、submit_path、status_path）声明在
+  panel 代码/配置**，内部系统只提供任务 API；
+- handler 携带**用户 vault token** 调内部系统任务 API；
+- 内部系统任务 API 校验用户 token 与业务权限（docs/10 §4.4）。
 
-- run 开始时拉 kinds（与 MCP 连接建立 `asyncio.gather` **并行**，不增加
-  关键路径延时），合入 `create_job` tool 的 kind enum + description，
-  再发给模型；
-- 容错与 MCP 语义不同：MCP tools/list 承载权限过滤，失败即 fail run；
-  kinds 只是**全局能力目录**，拉取失败应**降级**（用上次缓存或暂时不上
-  enum），不能让 job 源挂掉打死普通聊天 run；
-- 模型 toolcall 了已下线的 kind → 校验当前注册表，返回错误给模型。
+### 7.2 鉴权链路（全部复用 MCP 模式）
 
-**演进位（文档记录，本次不做）**：后期可改"启动 + 定时刷新 + 内存缓存"
-消除每 run 发现延时；MCP tools/list 可复用同一缓存机制（docs/05 §6.2
-已有此优化位）。kinds 全局一份、不随用户变，比按用户过滤的 tools/list
-更适合缓存。若做，MCP 与 kinds 应一起换同一机制，不搞两套语义。
+- `resolve(session_id, run_id)` → 用户；**每次调用 live 检查、不缓存**
+  （撤销即时生效，resolve.py 语义）；
+- 按 kind 所属 system 查 vault gate：未绑定/pending →
+  authorization_required + bind_url；revoked → authorization_lost；
+- 审计：每次 submit/轮询写 audit（同 tool.call 模式）；
+- **轮询的 run_id**：X-Run-Id = origin_run_id。resolver 只做
+  session→user 映射 + user active 检查，**不检查 run 是否存活**，
+  提交 run 已结束也合法（审计语义恰好正确：job 由该 run 派生）。
 
-### 7.3 接入方工作量
+### 7.3 kind 发现：per-run，按用户过滤
 
-| 接入方能力 | 需要做的 |
-|-----------|---------|
-| 标准三端点（§7.1） | 只加 source 配置，harness 零改动 |
-| 需要特殊鉴权/复杂逻辑 | 写一个 executor 变体（后续扩展位） |
+- run 开始时 `GET /jobs/kinds`（与 MCP 连接建立 `asyncio.gather`
+  **并行**，不增加关键路径延时），合入 `create_job` 的 kind enum；
+- **按用户过滤**：panel 解析用户后只返回其有权限系统的 kinds
+  （与 tools/list 过滤粗策略同构）——模型只看到自己能用的 kind；
+- 降级：panel kinds 不可达 → external kinds 不进 enum（builtin
+  subagent 不受影响），**不能打死普通聊天 run**（MCP tools/list 是
+  权限语义、失败即 fail run；kinds 是能力目录，失败降级）；
+- 模型 toolcall 已下线/无权限的 kind → 403/400 → error tool result
+  给模型自纠。
 
-接入方**完全不知道内部 job_id 的存在**——登记是 harness 自己的事
-（JobManager.submit() 是进程内方法调用，不是对外 API）。
+**演进位（文档记录，本次不做）**：后期可改"启动 + 定时刷新 + 内存
+缓存"消除每 run 发现延时；因 kinds 现按用户过滤，缓存 key 须含用户
+维度。MCP tools/list 可复用同一缓存机制（docs/05 §6.2 已有此优化位）；
+若做，两者一起换同一机制，不搞两套语义。
 
-### 7.4 create_job tool 流程（external kind）
+### 7.4 接入方工作量
+
+| 内部系统提供 | 需要做的 |
+|-------------|---------|
+| 任务 API（submit/status）+ 用户 token 校验 | 在 panel 注册表声明 kind 描述符（system + paths + schema），panel 零新组件以外的改动 |
+| 特殊鉴权/复杂逻辑 | 在 panel 写转发 handler 变体（后续扩展位） |
+
+内部系统**不知道内部 job_id 的存在**（登记是 agent_core 的事，
+JobManager.submit() 是进程内方法调用）；agent_core **不知道用户
+token 的存在**（vault 注入在 panel）。
+
+### 7.5 create_job tool 流程（external kind）
 
 > builtin kind（subagent）不走本节协议，提交与完成见 §8.4。
 
 ```
 模型 toolcall create_job(kind, args)
-  → 校验 kind 在注册表
-  → POST {source}/jobs → out_job_id
-  → 持久化 job（内部 job_id ↔ out_job_id，status=submitted→running）
+  → 校验 kind 在注册表（含用户权限）
+  → POST panel /jobs/submit（triple header）
+      panel: resolve → vault gate → 用户 token 转发 → out_job_id
+  → 持久化 job（内部 job_id ↔ out_job_id + system）
   → tool result 返回 {job_id, status:"submitted"}，run 正常继续/结束
   → 主 agent 告知用户"已提交，完成后通知你"
+
+授权错误翻译（submit 发生在 run 内）：
+  authorization_required → 复用 run loop 的 -32002 处理：run 结束，
+                           hub 发按需绑定链接（docs/10 §7）
+  authorization_lost     → run 失败（-32001 语义，不喂模型）
 ```
 
 生图/视频等高成本 kind 可挂现有审批流（risk=propose，docs/architecture
@@ -281,16 +325,18 @@ harness 侧配置（类似 MCP 配置）：每个 source 的 base_url + 鉴权 h
 - asyncio worker，镜像 RunManager 的形态（queue.py：claim、heartbeat、
   recover）；
 - 职责：扫在途 job → 状态迁移（§6.2 幂等）→ 完成/失败时触发再入通道
-  （§6）；**轮询只适用于 external kind**（按 interval 轮询 §7.1 GET）；
+  （§6）；**轮询只适用于 external kind**（按 interval 经 panel
+  `GET /jobs/status` 轮询，§7.1 层一；X-Run-Id = origin_run_id，§7.2）；
   builtin kind 无轮询，完成由内部终态事件驱动（§8.4）；
 - 启动恢复：扫 status='running' 的 external job 直接恢复轮询（pull-only
   无需与外部对齐任何状态）；builtin 子代理 job 见 §8.4 恢复规则；
 - **轮询失败 ≠ 任务失败**：网络错误/5xx 记 consecutive_errors 继续等。
   三个预算：poll_interval、max_poll_duration（超时判 failed）、
-  max_consecutive_errors；
-- cancel：v1 external 只停轮询 + 本地标 cancelled，不通知接入方；协议留
-  可选的 `DELETE {source}/jobs/{out_job_id}` 扩展位，接了才调。builtin
-  子代理 job 的 cancel = 取消对应 detached run。
+  max_consecutive_errors；**授权错误不在此列**——
+  authorization_lost/required → job failed(authorization)，不入队（§6.3）；
+- cancel：v1 external 只停轮询 + 本地标 cancelled，不通知内部系统；panel
+  协议留可选的 `DELETE /jobs/{out_job_id}?kind=` 扩展位，接了才调。
+  builtin 子代理 job 的 cancel = 取消对应 detached run。
 
 ### 8.2 jobs 表（agent_core/db.py 扩展）
 
@@ -298,9 +344,9 @@ harness 侧配置（类似 MCP 配置）：每个 source 的 base_url + 鉴权 h
 jobs(
   job_id TEXT PRIMARY KEY,        -- 内部 id
   kind TEXT NOT NULL,
-  source TEXT,                    -- external kind 的 source 名；builtin 为 NULL
+  system TEXT,                    -- panel 注册表返回的所属系统；builtin 为 NULL
   session_id TEXT NOT NULL,
-  origin_run_id TEXT,             -- 提交它的 run（审计溯源）
+  origin_run_id TEXT,             -- 提交它的 run（审计溯源 + 轮询 X-Run-Id）
   status TEXT NOT NULL,           -- submitted|running|succeeded|failed|cancelled
   args JSON NOT NULL,             -- 不透明
   out_job_id TEXT,                -- 外部 handle；builtin 为 NULL
@@ -333,7 +379,7 @@ outbox/gateway —— 投递（已有，不变）
 2. 启动一个 **detached run**：进 runs 表、带 `origin_job_id` 标记，但
    **不占 session 的 one-run-per-session 槽位、不进用户消息队列**——
    它是内部工作 run，不是会话 run；
-3. job 落表（source/out_job_id 为 NULL），status=submitted→running；
+3. job 落表（system/out_job_id 为 NULL），status=submitted→running；
 4. tool result 返回 {job_id, status:"submitted"}。
 
 子代理 run 的语义（复用 run 机器，四处特殊化）：
@@ -427,8 +473,9 @@ profile = {
 }
 ```
 
-- enum 在 run 启动时拼装：builtin 注册表（硬编码）+ §7.2 发现结果
-  （动态）；发现失败的 source 不进 enum（§7.2 降级）；
+- enum 在 run 启动时拼装：builtin 注册表（硬编码）+ §7.3 从 panel
+  `GET /jobs/kinds` 的发现结果（**按用户过滤**）；发现失败 → external
+  kinds 不进 enum（§7.3 降级），builtin 不受影响；
 - builtin subagent 的 args schema 固定：`{task: string, profile?: string}`
   （同 §9.3 字段语义）；
 - external kind 的 args 按发现带来的 args_schema 校验；无 schema 则透传；
@@ -449,11 +496,14 @@ run 1
           → Pending Action + 审批卡片；run 结束等待确认
 用户点"同意"
   回调 → run 2
-  harness 实际提交: POST {source}/jobs → out_job_id
-          job 落表（running）；tool result {job_id, submitted}
+  harness 实际提交: POST panel /jobs/submit（triple header）
+          panel: resolve → vault gate → 用户 token 转发内部系统
+          → out_job_id；job 落表（running）
+          tool result {job_id, submitted}
   model → "已提交，完成后通知你"；run 2 结束
 
-JobManager 轮询 GET {source}/jobs/{out_job_id}（interval=30s）
+JobManager 轮询 panel GET /jobs/status（interval=30s，
+X-Run-Id = origin_run_id，§7.2）
   → status=succeeded, result={video_url}
   → 条件更新 running→succeeded（影响行数=1，§6.2）
   → 再入通道：session 存在 → 入队（绕过 queue_max，§6.1）
@@ -485,8 +535,20 @@ run 2（投递）
 
 ## 11. 测试计划
 
-（pytest，风格对齐 tests/agent_core/ 现有用例；mock_internal 提供
-§7.1 三端点的模拟长任务源作为首个 external 接入方。）
+（pytest，风格对齐 tests/agent_core/ 现有用例；mock_internal 提供任务
+API（submit/status + 用户 token 校验）作为首个 internal 接入方，panel
+job router 转发之。）
+
+**panel job router**（tests/control_plane/，镜像 test_mcp_router.py 形态）
+
+- 鉴权：缺 bearer / 头不成对 → 401/400；
+- resolve 失败（session 不存在/用户失活）→ 403 authorization_lost；
+- vault gate：未绑定 → 403 authorization_required + bind_url；
+  revoked → 403 authorization_lost；
+- 转发：携带用户 vault token 调内部系统任务 API；内部系统 5xx →
+  502/503；
+- kinds 按用户过滤：只返回有权限系统的 kinds；
+- 审计：submit/轮询各写一条 audit。
 
 **job 状态机与幂等**（tests/agent_core/test_jobs.py）
 
@@ -504,8 +566,9 @@ run 2（投递）
 
 **kind 发现**
 
-- 未配置 sources → create_job enum 只含 builtin kind；
-- source 不可达 → 降级（该 source 的 kind 不进 enum），普通 run 不受影响；
+- 未配置 job 注册表 → create_job enum 只含 builtin kind；
+- panel kinds 不可达 → 降级（external kind 不进 enum），普通 run 不受
+  影响；
 - 模型 toolcall 已下线的 kind → error tool result。
 
 **builtin subagent**
@@ -525,25 +588,28 @@ run 2（投递）
 - 失败隔离：一个 delegate 失败，其余 tool result 正常；
 - 子代理 usage 并入父 run RunUsage。
 
-**协议端（mock_internal + 集成）**
+**协议端（panel job router + mock_internal + 集成）**
 
-- 三端点契约：GET kinds / POST jobs / GET jobs/{out_job_id}；
-  mock 长任务（sleep N 秒后 succeeded）；
-- 端到端：create_job → 轮询 → 完成 → 投递 run → outbox 出现
-  message.completed。
+- panel 层一契约：GET /jobs/kinds / POST /jobs/submit /
+  GET /jobs/status（§7.1）；mock_internal 任务 API（sleep N 秒后
+  succeeded）+ 用户 token 校验；
+- 端到端：create_job → panel 转发 → 轮询 → 完成 → 投递 run → outbox
+  出现 message.completed。
 
 ## 12. 明确不做（v1）/ 演进路径
 
 不做：webhook 入站（§7）、workflow kind 执行器、批处理投递（§6.5）、
-cancel 通知接入方、waiting 状态、job 重试策略（失败即终态，用户可重新
+cancel 通知内部系统、waiting 状态、job 重试策略（失败即终态，用户可重新
 发起）、子代理 job 的持久化树/嵌套派生。
 
 演进路径（均不破坏现有接口）：
 
-1. **webhook**：只是多一条完成信号来源（入站契约 + 鉴权 + 事件去重），
-   job 表、create_job、再入通道全不动；模型侧与存储侧对"完成信号从哪来"
-   无感知；
-2. **kind 发现缓存**：启动+定时+内存（§7.2），与 MCP tools/list 共用；
+1. **webhook**：完成信号多一条来源（panel 收 webhook → 鉴权 + 事件去重
+   → 转内部完成迁移；**入站边缘是 panel 而非 agent_core**，agent_core
+   仍零入站面），job 表、create_job、再入通道全不动；模型侧与存储侧对
+   "完成信号从哪来"无感知；
+2. **kind 发现缓存**：启动+定时+内存（§7.3，缓存 key 含用户维度），与
+   MCP tools/list 共用；
 3. **HITL 统一进 job**：审批 = kind=approval、status=waiting（§4.4）；
 4. **workflow kind**：顶层走 job 机制，内部编排引擎独立实现；
 5. **投递批处理**（§6.5）。
@@ -552,10 +618,11 @@ cancel 通知接入方、waiting 状态、job 重试策略（失败即终态，�
 
 | 位置 | 改动 |
 |------|------|
+| control_plane/jobs/（新） | panel job router：kind 注册表（描述符声明在 panel，沿用 tools/hr.py、oa.py 先例）+ 三端点（kinds/submit/status）+ resolve/vault gate/审计复用 + 用户 token 转发 handler |
 | agent_core/db.py | SCHEMA 增 jobs 表；runs 表增 origin_job_id 列（detached 子代理 run 标记） |
-| agent_core/config.py | job 配置：poll_interval、max_poll_duration、max_consecutive_errors、sources；subagent_timeout、max_concurrent_subagent_jobs、max_concurrent_delegates；profiles（§9.2，首发 worker） |
-| agent_core/run/loop.py | run_tools_loop 增内建 tool：create_job（kind enum = builtin 注册表 + §7.2 发现结果）、delegate（同步委派）；kinds 发现与 MCP 连接并行 |
-| agent_core/job/（新） | JobManager worker、external 轮询 client、builtin 执行器（§8.4）、再入通道 |
+| agent_core/config.py | job 配置：panel job router 地址、poll_interval、max_poll_duration、max_consecutive_errors；subagent_timeout、max_concurrent_subagent_jobs、max_concurrent_delegates；profiles（§9.2，首发 worker） |
+| agent_core/run/loop.py | run_tools_loop 增内建 tool：create_job（kind enum = builtin 注册表 + §7.3 发现结果）、delegate（同步委派）；kinds 发现与 MCP 连接并行 |
+| agent_core/job/（新） | JobManager worker、panel job client（kinds/submit/status，授权错误翻译同 MCP host）、builtin 执行器（§8.4）、再入通道 |
 | agent_core/run/queue.py | RunManager.submit 暴露给 JobManager 做完成入队（绕过 queue_max 的入口）；detached run 不占 one-run-per-session 槽位；子代理 run 抑制 message.completed |
-| mock_internal | 加一个长任务端点实现 §7.1 三端点（首个接入方，验证协议） |
-| docs/05、docs/07 | 回写：run 启动流程增 kinds 发现；tool 注册表增 create_job/delegate |
+| mock_internal | 加任务 API（submit/status + 用户 token 校验，sleep 式模拟长任务）——首个 internal 接入方，只被 panel 调用 |
+| docs/05、docs/07 | 回写：run 启动流程增 kinds 发现；tool 注册表增 create_job/delegate；control plane 增 job router |
