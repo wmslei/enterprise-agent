@@ -171,24 +171,28 @@ output_tokens, llm_calls, tool_calls}`——run 内多次 LLM 调用与工具调
 
 ## 5. 工具面：MCP host
 
-### 5.1 注册表（mcp/config.py + config/mcp_servers.json）
+### 5.1 注册表（mcp/config.py + mcp/plane.py + config/mcp_servers.json）
 
 MCP server 声明在 JSON 配置文件里（默认仓库根 `config/mcp_servers.json`，
-可用 `MCP_SERVERS_CONFIG` 环境变量覆盖），**每次 load 重新读文件**（不缓存）
-——增删 MCP server 是配置变更，不是代码变更：
+可用 `MCP_SERVERS_CONFIG` 环境变量覆盖）。**仓库只提交 example**
+（`config/mcp_servers.example.json`），真实文件 gitignore、由部署方复制创建；
+工具面完全依赖该文件，没有 env/Settings 回退——增删 MCP server 是配置变更，
+不是代码变更：
 
 ```json
 {
   "servers": [
     {"name": "hub", "auth": "session",
-     "url_setting": "hub_mcp_url", "token_setting": "k_agent_mcp"}
+     "url": "http://localhost:8003/mcp", "token": "dev-only-agent-to-hub-mcp-key"}
   ]
 }
 ```
 
-`url_setting`/`token_setting` 指向 Settings 字段名（也支持字面量 `url`/`token`），
-端点与密钥留在环境配置里；url 解析为空的条目视为禁用。配置文件缺失/损坏
-降级为"无 MCP server"（builtin 工具照常），单个非法条目跳过并告警。
+`url`/`token` 为字面量（端点与密钥直接写在文件里）。校验严格且全有或全无：
+任何非法（含 **name 重复**）都拒绝整个文件。加载由 `ToolPlane`（mcp/plane.py）
+负责：**启动加载一次 + 定时重读**（默认 60s，`MCP_REFRESH_INTERVAL` 可配，
+`<=0` 只启动加载）。文件缺失/格式错误时**不清空内存**——启动时为空、定时
+刷新时保留上一次正常状态——只告警。run 只读内存中的 `plane.servers`，不碰文件。
 
 `auth: session` 的连接固定携带三件套：
 `Authorization: Bearer ${token}` + `X-Session-Id` + `X-Run-Id`
@@ -252,8 +256,10 @@ run 启动时与 MCP 握手**并行**做 job kinds 发现
 `background`。
 
 新增：`agent_webhook`（默认 `http://localhost:8003/webhooks/agent`）、
-`k_agent_to_hub`、`k_to_agent`（校验入站 Bearer）、`k_agent_mcp`、
-`hub_mcp_url`（默认 `http://localhost:8003/mcp`）。
+`k_agent_to_hub`、`k_to_agent`（校验入站 Bearer）、`k_agent_mcp`
+（jobs API Bearer；MCP 端点与 token 已移到注册表文件，见 §5.1）、
+`mcp_servers_config`（注册表文件路径，置空即关闭 MCP 面）、
+`mcp_refresh_interval`（注册表定时重读秒数，默认 60）。
 
 Job/子代理新增（12 §13 回写）：`hub_jobs_url`（panel job router，
 置空即关闭 job 面）、`job_poll_interval`、`job_max_poll_duration`、

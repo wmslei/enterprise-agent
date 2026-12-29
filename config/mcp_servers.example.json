@@ -1,0 +1,10 @@
+{
+  "servers": [
+    {
+      "name": "hub",
+      "auth": "session",
+      "url": "http://localhost:8003/mcp",
+      "token": "dev-only-agent-to-hub-mcp-key"
+    }
+  ]
+}

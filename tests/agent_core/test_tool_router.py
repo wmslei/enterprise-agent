@@ -1,9 +1,10 @@
 """Tool-router tests (docs/07 §5, docs/05 §6.3).
 
-Covers the multi-MCP plane: servers come from the JSON config (read fresh on
-every load), model-facing names are mcp__<server>__<tool>, and each tool_call
-routes back through the router to the owning server. Also covers config
-degradation: url_setting resolution, disabled entries, missing files.
+The multi-MCP plane end to end: servers come from the JSON registry file
+(here two, via literal url/token), model-facing names are
+mcp__<server>__<tool>, and each tool_call routes back through the router to
+the owning server. Registry-file loading/validation/refresh has its own file
+(test_mcp_plane.py).
 """
 
 import json
@@ -14,7 +15,7 @@ import pytest
 from agent_core import db
 from agent_core.core import Agent
 from agent_core.llm.mock import MockLLM, call, text
-from agent_core.mcp.config import load_servers, tool_model_name
+from agent_core.mcp.config import tool_model_name
 from common.models import AgentMessageIn
 
 pytestmark = pytest.mark.anyio
@@ -51,20 +52,13 @@ def _multi_mcp_transport(records):
     return httpx.MockTransport(handler)
 
 
-def _write_config(tmp_path, monkeypatch, servers):
-    path = tmp_path / "servers.json"
-    path.write_text(json.dumps({"servers": servers}), encoding="utf-8")
-    monkeypatch.setenv("MCP_SERVERS_CONFIG", str(path))
-    return path
-
-
-# --- multi-server run through the loop -------------------------------------------------
-
-async def test_multi_server_names_and_routing(settings, tmp_path, monkeypatch):
-    _write_config(tmp_path, monkeypatch, [
-        {"name": "alpha", "auth": "session", "url": "http://alpha.test/mcp"},
-        {"name": "beta", "auth": "session", "url": "http://beta.test/mcp"},
-    ])
+async def test_multi_server_names_and_routing(settings, tmp_path):
+    cfg = tmp_path / "servers.json"
+    cfg.write_text(json.dumps({"servers": [
+        {"name": "alpha", "auth": "session", "url": "http://alpha.test/mcp", "token": "ta"},
+        {"name": "beta", "auth": "session", "url": "http://beta.test/mcp", "token": "tb"},
+    ]}), encoding="utf-8")
+    settings.mcp_servers_config = str(cfg)
     records: list = []
     http = httpx.AsyncClient(transport=_multi_mcp_transport(records))
     llm = MockLLM(script=[call(tool_model_name("beta", "beta_tool")), text("完成")])
@@ -102,43 +96,3 @@ async def test_multi_server_names_and_routing(settings, tmp_path, monkeypatch):
         assert f"source=tool.{tool_model_name('beta', 'beta_tool')}" in tool_msgs[0]["content"].splitlines()[0]
     finally:
         await agent.stop()
-
-
-# --- config loading ----------------------------------------------------------------------
-
-def test_load_servers_resolution_and_degradation(settings, tmp_path, monkeypatch):
-    # url_setting resolves from Settings; an entry whose url resolves to empty
-    # is disabled; token falls back to the k_agent_mcp default
-    path = _write_config(tmp_path, monkeypatch, [
-        {"name": "hub", "url_setting": "hub_mcp_url"},
-        {"name": "off", "url_setting": "hub_jobs_url"},  # "" in the base fixture -> disabled
-    ])
-    settings.hub_mcp_url = "http://hub.test/mcp"
-    servers = load_servers(settings)
-    assert [s.name for s in servers] == ["hub"]
-    assert servers[0].url == "http://hub.test/mcp"
-    assert servers[0].token == settings.k_agent_mcp
-
-    # the file is re-read on every load — editing it takes effect immediately
-    path.write_text(json.dumps({"servers": [{"name": "hub2", "url": "http://x/mcp"}]}), encoding="utf-8")
-    assert [s.name for s in load_servers(settings)] == ["hub2"]
-
-    # a missing file degrades to no MCP servers (builtin tools keep working)
-    monkeypatch.setenv("MCP_SERVERS_CONFIG", str(tmp_path / "missing.json"))
-    assert load_servers(settings) == []
-
-    # a broken file degrades the same way
-    path.write_text("{not json", encoding="utf-8")
-    monkeypatch.setenv("MCP_SERVERS_CONFIG", str(path))
-    assert load_servers(settings) == []
-
-
-def test_load_servers_skips_invalid_entries(settings, tmp_path, monkeypatch):
-    _write_config(tmp_path, monkeypatch, [
-        "nope",                                             # not an object
-        {"name": "dup", "url": "http://a/mcp"},             # first wins
-        {"name": "dup", "url": "http://b/mcp"},             # duplicate name skipped
-        {"name": "x", "auth": "bearer", "url": "http://c/mcp"},  # unsupported auth
-        {"url": "http://d/mcp"},                            # no name
-    ])
-    assert [s.name for s in load_servers(settings)] == ["dup"]

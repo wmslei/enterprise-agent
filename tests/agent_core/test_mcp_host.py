@@ -22,6 +22,7 @@ from common.models import AgentMessageIn
 pytestmark = pytest.mark.anyio
 
 MCP_URL = "http://hub.test/mcp"
+MCP_TOKEN = "test-mcp-token"
 HUB_TOOL = tool_model_name("hub", "search_docs")  # mcp__hub__search_docs
 
 
@@ -106,8 +107,13 @@ async def events_of(agent, run_id):
 
 
 @pytest.fixture
-def mcp_settings(settings):
-    settings.hub_mcp_url = MCP_URL
+def mcp_settings(settings, tmp_path):
+    # the tool plane is fully driven by the JSON registry (docs/07 §5.1):
+    # point the agent at a temp file carrying the fake hub's endpoint + token
+    cfg = tmp_path / "mcp.json"
+    cfg.write_text(json.dumps({"servers": [
+        {"name": "hub", "auth": "session", "url": MCP_URL, "token": MCP_TOKEN}]}), encoding="utf-8")
+    settings.mcp_servers_config = str(cfg)
     return settings
 
 
@@ -140,7 +146,7 @@ async def test_run_handshakes_prefixes_and_strips(mcp_settings):
         # every /mcp request carried the triple (docs/07 §5.1)
         for r in fake.requests:
             if r.url.path == "/mcp":
-                assert r.headers["Authorization"] == f"Bearer {mcp_settings.k_agent_mcp}"
+                assert r.headers["Authorization"] == f"Bearer {MCP_TOKEN}"
                 assert r.headers["X-Session-Id"] == "s_mcp"
                 assert r.headers["X-Run-Id"]
     finally:
@@ -236,8 +242,8 @@ async def test_mcp_transport_failure_is_mcp_unavailable(mcp_settings):
         await agent.stop()
 
 
-async def test_empty_mcp_url_disables_the_plane(settings):
-    # the default conftest settings have hub_mcp_url="" — runs work with builtins only
+async def test_empty_registry_path_disables_the_plane(settings):
+    # the default conftest settings have mcp_servers_config="" — runs work with builtins only
     fake = FakeMCP()
     llm = MockLLM(script=[text("你好")])
     agent = await make_agent(settings, llm, fake)

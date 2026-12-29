@@ -1,14 +1,13 @@
 """MCP server registry (docs/07 §5.1).
 
-Servers are declared in a JSON config file — default
-`config/mcp_servers.json` at the repository root, overridable via the
-`MCP_SERVERS_CONFIG` env var — and the file is re-read on every `load_servers`
-call (no caching), so adding/removing an MCP server is a config change, not a
-code change. Each entry resolves its url (and token) from Settings attributes
-(`url_setting` / `token_setting`, or literal `url` / `token`), keeping endpoints
-and secrets in environment config. An entry whose url resolves to empty is
-disabled; a missing or broken file degrades to "no MCP servers" (builtin tools
-keep working).
+The whole tool plane is driven by one JSON config file — default
+`config/mcp_servers.json` (gitignored; copy from `config/mcp_servers.example.json`),
+path overridable via Settings.mcp_servers_config / MCP_SERVERS_CONFIG. The
+ToolPlane loads it at startup and re-reads it periodically; there is no
+env/Settings fallback — a missing or malformed file never invents servers.
+
+Validation is strict and all-or-nothing: any problem (including duplicate
+server names) rejects the whole file, and the plane keeps its previous state.
 
 Model-facing tool names are globally namespaced: `mcp__<server>__<tool>`
 (docs/05 §6.3 double-underscore convention, shared with builtin tools).
@@ -21,15 +20,12 @@ or store them).
 
 import json
 import logging
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
 log = logging.getLogger("agent_core")
 
 TOOL_PREFIX = "mcp__"  # global namespace for every MCP tool, all servers (docs/05 §6.3)
-
-_DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "mcp_servers.json"
 
 
 def tool_model_name(server: str, tool: str) -> str:
@@ -45,57 +41,45 @@ class MCPServerConfig:
     token: str
 
 
-def _resolve(entry: dict, settings, key: str, default_setting: str | None = None) -> str:
-    """Literal `url`/`token` wins; otherwise resolve `<key>_setting` (falling
-    back to `default_setting`) as a Settings attribute name."""
-    literal = entry.get(key)
-    if isinstance(literal, str) and literal:
-        return literal
-    attr = entry.get(f"{key}_setting")
-    if not isinstance(attr, str) or not attr:
-        attr = default_setting
-    if not attr:
-        return ""
-    value = getattr(settings, attr, "")
-    return value if isinstance(value, str) else ""
+class MCPConfigError(ValueError):
+    """The config file is malformed — the whole file is rejected (docs/07 §5.1)."""
 
 
-def load_servers(settings) -> list[MCPServerConfig]:
-    """Read the JSON config fresh on every call. Missing/broken files and
-    invalid entries degrade safely (warning + skip) rather than failing the
-    run — the agent keeps its builtin tools."""
-    path = Path(os.environ.get("MCP_SERVERS_CONFIG") or _DEFAULT_CONFIG_PATH)
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        log.warning("MCP server config %s not found; running without MCP tools", path)
-        return []
-    except (OSError, ValueError):
-        log.warning("MCP server config %s unreadable; running without MCP tools", path, exc_info=True)
-        return []
-    entries = raw.get("servers") if isinstance(raw, dict) else None
+def parse_servers(raw) -> list[MCPServerConfig]:
+    """Strict, all-or-nothing validation: any problem raises MCPConfigError
+    and the caller keeps whatever it had (never a partial update). Server
+    names must be unique."""
+    if not isinstance(raw, dict):
+        raise MCPConfigError("top level must be a JSON object")
+    entries = raw.get("servers")
     if not isinstance(entries, list):
-        log.warning("MCP server config %s has no 'servers' list; running without MCP tools", path)
-        return []
+        raise MCPConfigError("missing 'servers' list")
     out: list[MCPServerConfig] = []
     seen: set[str] = set()
     for entry in entries:
         if not isinstance(entry, dict):
-            log.warning("skipping non-object MCP server entry: %r", entry)
-            continue
+            raise MCPConfigError(f"server entry must be an object: {entry!r}")
         name = entry.get("name")
+        if not isinstance(name, str) or not name:
+            raise MCPConfigError(f"server entry needs a non-empty 'name': {entry!r}")
+        if name in seen:
+            raise MCPConfigError(f"duplicate server name {name!r} (names must be unique)")
         auth = entry.get("auth", "session")
-        if not isinstance(name, str) or not name or name in seen:
-            log.warning("skipping invalid/duplicate MCP server entry: %r", entry)
-            continue
         if auth != "session":
-            log.warning("skipping MCP server %s: unsupported auth %r", name, auth)
-            continue
-        url = _resolve(entry, settings, "url")
-        if not url:
-            log.info("MCP server %s disabled (url resolves to empty)", name)
-            continue
-        token = _resolve(entry, settings, "token", default_setting="k_agent_mcp")
+            raise MCPConfigError(f"server {name!r}: unsupported auth {auth!r} (only 'session')")
+        url = entry.get("url")
+        if not isinstance(url, str) or not url:
+            raise MCPConfigError(f"server {name!r}: 'url' must be a non-empty string")
+        token = entry.get("token", "")
+        if not isinstance(token, str):
+            raise MCPConfigError(f"server {name!r}: 'token' must be a string")
         seen.add(name)
         out.append(MCPServerConfig(name=name, auth=auth, url=url, token=token))
     return out
+
+
+def load_servers(config_path: str | Path) -> list[MCPServerConfig]:
+    """Read + parse the file. Raises OSError / MCPConfigError (a ValueError)
+    on any problem — the caller (ToolPlane) decides how to degrade."""
+    raw = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    return parse_servers(raw)

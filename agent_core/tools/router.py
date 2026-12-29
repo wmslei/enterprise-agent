@@ -17,7 +17,7 @@ from dataclasses import replace
 from pydantic import ValidationError
 
 from agent_core.llm.base import ToolSpec
-from agent_core.mcp.config import MCPServerConfig, load_servers, tool_model_name
+from agent_core.mcp.config import MCPServerConfig, tool_model_name
 from agent_core.mcp.host import MCPAuthorizationLost, MCPAuthorizationRequired, MCPConnection
 from agent_core.tools.registry import Registry, Tool, ToolContext
 
@@ -83,15 +83,17 @@ class ToolRouter:
 
 
 async def open_tool_plane(agent, session_id: str, run_id: str, registry: Registry) -> ToolRouter:
-    """Open every configured MCP server in parallel and return a router over
-    `registry` (docs/07 §5.2).
+    """Open every MCP server the tool plane knows about (in-memory registry,
+    startup-loaded and periodically refreshed — docs/07 §5.1) in parallel,
+    and return a router over `registry` (docs/07 §5.2).
 
-    Auth failures (MCPAuthorizationLost / MCPAuthorizationRequired) propagate
-    — the run fails deterministically before run.started. A missing or broken
-    config file, or an individual invalid entry, degrades to no MCP tools for
-    this run: the agent keeps its builtin tools and the run still works.
+    Auth and connection failures (MCPAuthorizationLost /
+    MCPAuthorizationRequired / MCPError) propagate — the run fails
+    deterministically before run.started (docs/07 §5.2). The registry file
+    itself never fails a run: a missing/malformed config simply means fewer
+    (or no) MCP servers, and builtin tools always survive.
     """
-    entries: list[MCPServerConfig] = load_servers(agent.s)
+    entries: list[MCPServerConfig] = agent.plane.servers
 
     async def _open(entry: MCPServerConfig):
         conn = MCPConnection(agent.http, entry.url, entry.token, session_id, run_id)

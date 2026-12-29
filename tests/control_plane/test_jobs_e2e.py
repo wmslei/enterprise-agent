@@ -38,7 +38,7 @@ async def e2e(env, tmp_path):
     agent_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=env.client.app),
                                    base_url="http://hub")
     s = AgentSettings(db_path=str(tmp_path / "agent_e2e.db"), background=False,
-                      hub_mcp_url="", hub_jobs_url="http://hub/jobs",
+                      mcp_servers_config="", hub_jobs_url="http://hub/jobs",
                       k_agent_mcp=env.hub.s.k_agent_mcp)
     a = await Agent.create(s, llm=MockLLM(), http=agent_http)
     await a.start()  # builds the jobs client; background=False keeps the poll loop manual
