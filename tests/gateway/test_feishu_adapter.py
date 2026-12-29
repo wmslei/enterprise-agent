@@ -7,7 +7,8 @@ import pytest
 
 from common.models import ActionResult, ConfirmRequest, Detail, ActionButton
 from gateway.adapters.feishu.adapter import (
-    FeishuAdapter, build_confirm_card, build_result_card, parse_card_action, parse_inbound,
+    FeishuAdapter, _ensure_ws_loop, build_confirm_card, build_result_card,
+    parse_card_action, parse_inbound,
 )
 from gateway.adapters.base import ChannelTarget
 
@@ -285,3 +286,31 @@ async def test_app_registers_feishu_only_when_configured(settings, hub, monkeypa
         assert app.state.feishu is not None
         assert "feishu" in hub.adapters
         assert started == [True]
+
+
+def test_ensure_ws_loop_replaces_running_loop(monkeypatch):
+    """SDK captures the running main loop at import; _ensure_ws_loop must swap in a
+    private loop so ws.start() does not fail with 'this event loop is already running'."""
+    import lark_oapi.ws.client as ws_client
+
+    class _FakeRunning:
+        def is_running(self):
+            return True
+
+    monkeypatch.setattr(ws_client, "loop", _FakeRunning())
+    _ensure_ws_loop()
+    assert ws_client.loop is not None
+    assert not ws_client.loop.is_running()
+
+
+def test_ensure_ws_loop_keeps_idle_loop(monkeypatch):
+    import asyncio
+    import lark_oapi.ws.client as ws_client
+
+    idle = asyncio.new_event_loop()
+    monkeypatch.setattr(ws_client, "loop", idle)
+    try:
+        _ensure_ws_loop()
+        assert ws_client.loop is idle  # not running -> left alone
+    finally:
+        idle.close()

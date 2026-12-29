@@ -23,6 +23,19 @@ from gateway.adapters.base import ChannelAction, ChannelInbound, ChannelTarget, 
 
 log = logging.getLogger("gateway.feishu")
 
+
+def _ensure_ws_loop() -> None:
+    """The SDK captures a module-level loop at import time (`asyncio.get_event_loop()`
+    in lark_oapi.ws.client). When the gateway imports it, that is the already-running
+    main loop and `ws.start()` fails with "this event loop is already running".
+    Call this from the ws thread before `ws.start()` to swap in a private loop."""
+    import lark_oapi.ws.client as _lark_ws
+
+    if _lark_ws.loop is None or _lark_ws.loop.is_running():
+        loop = asyncio.new_event_loop()
+        _lark_ws.loop = loop
+        asyncio.set_event_loop(loop)
+
 STATUS_TEMPLATE = {
     "success": "green", "failed": "red", "expired": "grey", "cancelled": "grey",
 }
@@ -213,6 +226,7 @@ class FeishuAdapter:
 
         def _run():
             try:
+                _ensure_ws_loop()
                 ws.start()  # blocking; runs its own loop with auto-reconnect
             except Exception:
                 log.exception("feishu long connection stopped")
