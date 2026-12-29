@@ -88,5 +88,17 @@ async def try_dispatch(agent) -> None:
             await agent.jobs.complete_detached(job["job_id"], error="invalid_args",
                                                message="任务参数无效", deliver=False)
             continue
-        await agent.runs.enqueue_detached(job["session_id"], origin_job_id=job["job_id"],
-                                          text=args.task, profile=args.profile)
+        try:
+            await agent.runs.enqueue_detached(job["session_id"], origin_job_id=job["job_id"],
+                                              text=args.task, profile=args.profile)
+        except Exception:
+            # The rowcount gate above already moved the job to 'running'; without
+            # this fallback it would sit orphaned until restart recovery. Fail it
+            # now and deliver the notice like any other terminal transition.
+            log.exception("failed to dispatch subagent job %s", job["job_id"])
+            try:
+                await agent.jobs.complete_detached(job["job_id"], error="dispatch_failed",
+                                                   message="任务分发失败", deliver=True)
+            except Exception:
+                log.exception("could not fail subagent job %s after dispatch failure", job["job_id"])
+            continue

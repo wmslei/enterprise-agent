@@ -222,6 +222,34 @@ async def test_subagent_failure_delivers_failure(sagent):
     assert delivered and delivered[0]["status"] == "succeeded"
 
 
+async def test_subagent_dispatch_failure_fails_job_and_delivers(sagent, monkeypatch):
+    """enqueue_detached blowing up after the job was promoted to 'running' must
+    not orphan it: fail it as dispatch_failed and deliver like any terminal
+    transition (restart recovery would otherwise be the only way out)."""
+    # first message creates the session row (§6.3: delivery needs a live session)
+    sagent.llm.parent.script = [text("好的")]
+    first = await submit(sagent, "你好", "k0", context=CTX)
+    await wait_status(sagent, first, ("succeeded", "failed"))
+
+    async def boom(*a, **k):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(sagent.runs, "enqueue_detached", boom)
+    sagent.llm.parent.script = [
+        call("create_job", kind="subagent", args={"task": "分发不了的任务"}),
+        text("已提交"),
+    ]
+    run_id = await submit(sagent, "提交任务", "k1", context=CTX)
+    await wait_status(sagent, run_id, ("succeeded", "failed"))
+    await sagent.runs.drain()
+
+    job = await db.fetchone(sagent.conn, "SELECT * FROM jobs")
+    assert job["status"] == "failed" and job["error"] == "dispatch_failed"
+    delivery = [r for r in await all_runs(sagent) if r["origin_job_id"] and r["run_id"] != run_id]
+    delivered = [r for r in delivery if "已失败" in (r["input_text"] or "")]
+    assert delivered and delivered[0]["status"] == "succeeded"
+
+
 # --- delegate tool (synchronous) --------------------------------------------------------
 
 async def test_delegate_sequential_results_and_usage_merge(sagent):

@@ -169,6 +169,25 @@ async def test_internal_404_maps_to_404(env, monkeypatch):
     assert r.status_code == 404 and r.json()["error"] == "not_found"
 
 
+@pytest.mark.parametrize("status", [401, 403])
+async def test_internal_401_403_maps_to_authorization_lost(env, monkeypatch, status):
+    """Backend rejecting the stored token (invalid/revoked/missing scope) must
+    surface as authorization_lost so the run aborts with re-bind guidance."""
+    session_id, _ = await bound(env, "zhangsan")
+
+    class Boom:
+        async def request(self, *a, **k):
+            raise InternalError(status, "forbidden")
+
+    monkeypatch.setattr(env.hub.systems, "for_user", lambda uid, system: Boom())
+    r = await env.client.post("/jobs/submit", headers=await hdrs(env, session_id),
+                              json={"kind": "media", "args": {"prompt": "x"}})
+    assert r.status_code == 403 and r.json()["error"] == "authorization_lost"
+    actions = [row["action"] for row in await db.fetchall(
+        env.hub.conn, "SELECT action FROM audit_log WHERE action LIKE 'job.%'")]
+    assert "job.authorization_lost" in actions
+
+
 # --- audit ------------------------------------------------------------------------
 
 async def test_submit_and_status_are_audited(env):

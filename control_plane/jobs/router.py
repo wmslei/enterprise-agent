@@ -74,6 +74,14 @@ async def _forward_error(hub, uid: str, actor: str, kind: JobKind, e: Exception)
         await hub.audit.write(uid, actor, "job.unavailable", kind.kind, {"status": "unavailable"})
         return _err(503, "unavailable")
     if isinstance(e, InternalError):
+        if e.status in (401, 403):
+            # The backend rejected the stored token (invalid/expired/revoked or
+            # missing scope): surface it as authorization_lost so the run aborts
+            # with re-bind guidance instead of a generic internal error.
+            await hub.audit.write(uid, actor, "job.authorization_lost", kind.kind,
+                                  {"status": "authorization_lost", "backend_status": e.status,
+                                   "backend_code": e.code})
+            return _err(403, "authorization_lost")
         await hub.audit.write(uid, actor, "job.internal_error", kind.kind, {"status": f"http_{e.status}"})
         if e.status == 404:
             return _err(404, "not_found")

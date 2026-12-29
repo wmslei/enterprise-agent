@@ -551,7 +551,8 @@ job router 转发之。）
 - vault gate：未绑定 → 403 authorization_required + bind_url；
   revoked → 403 authorization_lost；
 - 转发：携带用户 vault token 调内部系统任务 API；内部系统 5xx →
-  502/503；
+  502/503；内部系统 401/403（token 失效/缺 scope）→ 403
+  authorization_lost（让 run 走失权引导，而不是笼统 internal_error）；
 - kinds 按用户过滤：只返回有权限系统的 kinds；
 - 审计：submit/轮询各写一条 audit。
 
