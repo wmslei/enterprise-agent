@@ -1,0 +1,561 @@
+# 子代理与后台 Job 设计（12-subagent-and-jobs）
+
+本文档沉淀两轮设计分析的结论：①子代理（sub-agent）采用哪种编排模式；
+②长耗时任务（生图/视频、内部系统长任务）如何接入。两者最终收敛到同一个
+抽象——**kind 可插拔的 Job 机制**，以及一条统一原则：**主 agent 是唯一的
+协调者和唯一的说话人**。
+
+设计依据：docs/architecture.md §4（session/run/sub-agent 三概念）、
+docs/05 §5-6（run 模型与 MCP）、docs/07（run_tools_loop 实现）。
+
+## 1. 背景与问题
+
+1. architecture §4.1 已把 sub-agent 列为第三个正交概念，但未定编排模式：
+   handoff（移交控制权）还是 delegation（委派）？阻塞还是不阻塞？
+2. 出现长耗时需求（生图/视频生成、内部系统的长任务）：不能占用 run
+   （run_timeout=120s、一 run 一 session、queue_max=3 都会被击穿）。
+3. 讨论中先后涉及：长耗时任务、workflow 编排、异步子代理——三者的
+   **触发方式与完成回调**骨架相同，是否应收敛为一个抽象。
+
+结论：是。抽象的是**生命周期管理层**（提交→跟踪→完成再入），不是执行层；
+执行层按 kind 可插拔。
+
+## 2. 子代理：delegation-as-tool，不是 handoff
+
+### 2.1 模式选择
+
+| 维度 | handoff（移交） | delegation（委派，选定） |
+|------|----------------|------------------------|
+| 控制权 | 移交给子代理，主 agent 退场 | 留在主 agent，子代理是 tool |
+| 历史传递 | 全量带过去 | **不带**：子代理只拿 [子 system prompt + 任务] |
+| 与用户隔离原则 | 冲突（上下文/身份连带移交） | 一致（architecture §4.2 用户隔离是硬性要求） |
+| 结果回主 | 需再移交回来 | tool result 天然回主 |
+
+handoff 被否决的核心原因：历史/身份全量传递与本项目"主 agent 持有用户
+身份、权限、渠道"的隔离原则正相反。
+
+### 2.2 阻塞语义（成熟实现的共识）
+
+- **默认按调用阻塞**：一次 delegate tool call 阻塞等待子代理结果，结果以
+  tool result 回到主 run 的上下文（Claude Code Task tool、Copilot CLI
+  subagent 均如此）。
+- **并行 = 多次调用并发**，不是"不阻塞"：主 agent 在一条 assistant
+  消息里发多个 delegate tool call，run_tools_loop 从顺序 for 循环改为
+  对批内 delegate 调用 gather。wall-clock 从求和变取 max——这是在
+  run_timeout 内塞下更多工作的手段。批处理规则：
+  - 混合批次只并发 delegate，普通 tool 照常顺序；
+  - `max_concurrent_delegates` 上限，超限排队不拒绝；
+  - 失败隔离（gather return_exceptions）：单个子代理失败只影响它自己的
+    tool result，批内其他 call 照常；
+  - 每个 call 仍是独立子代理（独立上下文、深度 ≤1、token 各自并入
+    RunUsage）。
+- 批内任务超出主 run 剩余预算时，模型应改用异步子代理
+  （create_job(kind=subagent)，§2.4），两者可在同一条消息里混用。
+- 真正的 fire-and-forget（不阻塞、结果走别的通道）是**另一件事**，见 §5
+  的 Job 机制；常规子代理不需要它。
+- **v1 现实**：run_tools_loop 现为顺序 for 循环（loop.py），多个
+  delegate 顺序执行——语义相同只是慢；并发化是局部改动，设计不变。
+
+### 2.3 v1 落地要点（delegation）
+
+- `delegate(task, profile)` 作为 run_tools_loop 内的内建 tool；
+- 子代理消息 = [子 system prompt + 任务描述]，**不含主 session 历史**；
+- 深度 ≤1（子代理不能再派生）；
+- v1 用临时子代理（parent_run_id 关联即可），不做持久化子代理树；
+- 子代理 token 消耗并入父 run 的 RunUsage；
+- v1 串行执行 delegate 调用，并行留后续（§2.2）。
+
+### 2.4 异步变体：subagent 作为 builtin job kind
+
+同步委派被父 run 的 run_timeout（120s）封死，且用户必须等在主 run 里。
+需要"用户先拿 ack、结果稍后到"或超出 run 预算的任务（深度研究类）时，
+走 job 机制：**kind=subagent 的 builtin job**（§4.3、§8.4）。分工：
+
+- 秒级~分钟级、主 run 等得起 → 同步 `delegate` tool（§2.2）；
+- 超预算 / fire-and-forget → `create_job(kind=subagent)`，立即返回
+  {job_id}，子代理在后台跑，完成经再入通道（§6）由主 agent 投递。
+
+### 2.5 编排的三个层次（分类学，避免概念混淆）
+
+| 层次 | 机制 | 控制流在谁手里 | 本项目 |
+|------|------|---------------|--------|
+| 同步委派 | sub-agent as tool | 主 agent 模型 | §2，v1 做 |
+| 控制移交 | handoff | 接收方 agent | 不做 |
+| 脚本编排 | workflow（Claude Code dynamic workflows 式：脚本持有循环/分支/中间结果，后台跑，只有最终答案进模型上下文） | 编排脚本 | 留作 kind 位（§4.3），v1 不做 |
+
+## 3. 长耗时任务：成熟模式六要素
+
+对照 OpenAI（background mode + webhook）、Manus（v2 异步 API +
+polling/signed webhook）、LangGraph（durable execution）、Claude Code
+（run_in_background + BashOutput 增量轮询）、Copilot CLI（async bash +
+background agent + 完成通知）后的共识：
+
+1. **提交只返回 ack（job_id），永不返回结果**；
+2. **生命周期状态机**：submitted/queued → running → succeeded/failed/
+   cancelled（Manus 另有 waiting：等人工输入，是一等公民状态）；
+3. **完成信号双通道**：轮询（poll）或回调（webhook），成熟系统两者都支持；
+4. **持久化 + 重启可恢复**（durable execution：LangGraph checkpointer、
+   OpenAI "connection drops don't kill the response"）；
+5. **HITL 等待是持久化状态**，不是回调临时态；
+6. webhook 工程：按事件 id 去重、校验事件归属、先 2xx 再异步处理。
+
+关键差异点：CLI 类产品（Claude Code/Copilot CLI）的后台任务是
+**模型轮询**（开发者守在终端）；本产品的终端用户已离开 IM，必须是
+**worker 推送**——完成信号要主动触发主 agent 的新 run 来投递结果。
+
+## 4. 抽象 Job 机制
+
+### 4.1 统一骨架（所有 kind 共用，harness 实现）
+
+| 要素 | 内容 |
+|------|------|
+| 身份 | job_id（内部）、out_job_id（外部）、kind、session_id、origin_run_id |
+| 状态机 | submitted → running → succeeded / failed / cancelled（waiting 留扩展位） |
+| 提交语义 | submit 只返回 ack，结果经完成再入通道送达 |
+| 完成再入 | 完成 → 入队 session 新 run（绕过 queue_max，§6）→ 主 agent 投递 |
+| 持久化 | DB 落盘；启动扫描在途 job 恢复（pull-only 下即恢复轮询） |
+| 操作 | cancel、list |
+
+**边界原则**：JobManager 只做 track + notify，不做业务判断，不知道渠道
+和消息格式——与 RunManager 对称（RunManager 管 agent run 生命周期，
+JobManager 管后台 job 生命周期），也是"agent_core 不关心 user"分层原则
+的延续（job 表**不设 agent_user_id**，权限/绑定由 run 内现有授权机制
+兜底，见 §6.3）。
+
+### 4.2 payload 不透明
+
+job 的 args/result 一律当不透明 JSON blob 存取，harness 不解释内容。
+kind 描述符（给模型的 description + args schema）由发现协议带来（§7）。
+
+### 4.3 kind 可插拔：builtin 与 external 两类
+
+kind 注册表有两个来源，`create_job` 的 enum 合并两者（builtin 的
+description/args_schema 硬编码在 agent_core，external 的经 §7.2 发现）：
+
+- **builtin kind**：执行器在 agent_core 进程内，无外部协议、无轮询；
+  完成信号由内部终态事件直接驱动；
+- **external kind**：执行器是外部 source，走 §7.1 三端点，JobManager
+  轮询完成。
+
+| kind | 类 | 执行方式 | v1 |
+|------|-----|---------|-----|
+| media（生图/视频） | external | 提交到外部 provider，轮询完成 | 做（首个实现） |
+| internal-task（内部系统长任务） | external | 同上，走 §7 接入协议 | 做（与 media 同一机制，仅 kind 不同） |
+| subagent（异步子代理） | **builtin** | 启动 detached 子代理 run，终态事件驱动（§8.4） | 做（执行器无 HTTP，随机制一起） |
+| approval（HITL 审批） | builtin | 现有 pending_actions 即其雏形 | 留扩展位（§4.4），不迁移 |
+| workflow | external/builtin 均可 | 执行器是编排脚本运行时；job 表只记**顶层生命周期**，内部进度/checkpoint/子步骤归 workflow 引擎自己 | 留 kind 位，不做 |
+
+判定"要不要建 job"的标准：**工作是否需要活得比提交它的 run 久**。
+需要 → job；同步委派在 tool call 内阻塞返回，run 结束即结束，无独立
+生命周期（§2.4 是它的异步变体，才需要 job）。
+
+### 4.4 与 HITL 的关系（演进位）
+
+现有审批（pending_actions → 卡片 → 回调 → 新 run）本质上就是
+kind=approval、status=waiting 的 job。v1 不迁移，但接口设计上留口子：
+完成再入通道（§6）就是为这种统一准备的，将来"完成信号"可泛化为
+"job 状态变化事件"。
+
+## 5. 唯一原则：主 agent 是协调者也是说话人
+
+**所有后台产出（job 完成、workflow 结束、异步子代理结果）一律通知主
+agent，由主 agent 组织并投递给用户。** 不做"JobManager 直接推消息到
+渠道"的旁路。
+
+理由：
+
+1. 直接推送会击穿既定隔离原则——主 agent 持有用户身份、权限、渠道；
+   只有 message.completed 能到达用户渠道；
+2. 分离更干净：JobManager 永远不知道渠道/格式，只发完成事件；
+3. 设计更简单：再入路径只有一条（完成 → 新 run），无特例。
+
+代价（接受）：每次投递多一次模型调用。收益：主 agent 可加解说、容错、
+处理失败态；可用便宜模型跑投递 run。
+
+## 6. 完成再入通道
+
+### 6.1 入队策略：完成事件绕过 queue_max
+
+queue_max=3 是**用户消息**的背压（可过期、可合并、防刷）；job 完成是
+**有承诺的交付物**（数量受在途 job 数约束），必须始终入队，不因队列满
+而丢弃。可选加一个高水位安全 cap（如 100）防 bug 刷爆。
+
+### 6.2 去重 = 状态迁移幂等
+
+pull-only 下没有入站 webhook 去重问题，但轮询会重复看到完成态。规则：
+**入队只发生在 running → succeeded 这一次迁移**，用条件更新兜底：
+
+```sql
+UPDATE jobs SET status='succeeded', ... WHERE job_id=? AND status='running'
+-- 影响行数 = 1 才入队
+```
+
+（将来若加 webhook，再引入 OpenAI 式入站去重：按事件 id + job_id。）
+
+### 6.3 入队前检查（最小化）
+
+- **session 存在** → 不存在则 job 标 completed、记"未投递"，按策略丢弃；
+- **绑定有效性不查**：run 执行时走现有 session → MCP → 授权链路，
+  失效自然触发 run.authorization_lost（docs/07 §4.1），job 层不重复判断。
+
+### 6.4 新 run 的内容
+
+完成事件转成结构化输入消息交给主 agent，例如：
+"job {kind} {job_id} 已完成，结果：{result}"（失败则带 error），由模型
+组织对用户的投递。
+
+### 6.5 批处理（可选优化，v1 不做）
+
+N 个完成 = N 个 run = N 次模型调用。可改为：完成事件持久化记录，主
+agent run 启动时一次性 drain 全部 pending 完成合并投递。v1 用户一次只
+生成一个任务的场景下不必做；接口上把"完成事件落表"与"入队动作"分开，
+就保留了将来合并的空间。
+
+## 7. 接入协议：pull-only，零入站面（v1 定稿）
+
+**v1 决策：agent_core 不开放 webhook，也不开放任何入站 API。**
+接入方（内部系统/provider）只需实现三个出站可被调用的端点；完成信号
+全部由 JobManager 轮询获得。webhook 作为后续优化留文档（§12）。
+
+### 7.1 协议面（接入方实现，harness 调用）
+
+```
+GET  {source}/kinds
+     → [{kind, description, args_schema}]                # 能力发现
+
+POST {source}/jobs          {kind, args}
+     → {out_job_id}                                      # 提交，立即返回
+
+GET  {source}/jobs/{out_job_id}?kind={kind}
+     → {status, result?, error?}                         # 轮询
+       status ∈ running | succeeded | failed
+```
+
+harness 侧配置（类似 MCP 配置）：每个 source 的 base_url + 鉴权 header。
+
+### 7.2 kind 发现：per-run，与 MCP tools/list 同构
+
+- run 开始时拉 kinds（与 MCP 连接建立 `asyncio.gather` **并行**，不增加
+  关键路径延时），合入 `create_job` tool 的 kind enum + description，
+  再发给模型；
+- 容错与 MCP 语义不同：MCP tools/list 承载权限过滤，失败即 fail run；
+  kinds 只是**全局能力目录**，拉取失败应**降级**（用上次缓存或暂时不上
+  enum），不能让 job 源挂掉打死普通聊天 run；
+- 模型 toolcall 了已下线的 kind → 校验当前注册表，返回错误给模型。
+
+**演进位（文档记录，本次不做）**：后期可改"启动 + 定时刷新 + 内存缓存"
+消除每 run 发现延时；MCP tools/list 可复用同一缓存机制（docs/05 §6.2
+已有此优化位）。kinds 全局一份、不随用户变，比按用户过滤的 tools/list
+更适合缓存。若做，MCP 与 kinds 应一起换同一机制，不搞两套语义。
+
+### 7.3 接入方工作量
+
+| 接入方能力 | 需要做的 |
+|-----------|---------|
+| 标准三端点（§7.1） | 只加 source 配置，harness 零改动 |
+| 需要特殊鉴权/复杂逻辑 | 写一个 executor 变体（后续扩展位） |
+
+接入方**完全不知道内部 job_id 的存在**——登记是 harness 自己的事
+（JobManager.submit() 是进程内方法调用，不是对外 API）。
+
+### 7.4 create_job tool 流程（external kind）
+
+> builtin kind（subagent）不走本节协议，提交与完成见 §8.4。
+
+```
+模型 toolcall create_job(kind, args)
+  → 校验 kind 在注册表
+  → POST {source}/jobs → out_job_id
+  → 持久化 job（内部 job_id ↔ out_job_id，status=submitted→running）
+  → tool result 返回 {job_id, status:"submitted"}，run 正常继续/结束
+  → 主 agent 告知用户"已提交，完成后通知你"
+```
+
+生图/视频等高成本 kind 可挂现有审批流（risk=propose，docs/architecture
+§7.4）：提交前先走 Pending Action 确认。
+
+## 8. JobManager 与数据模型
+
+### 8.1 JobManager（agent_core 内，RunManager 的兄弟组件）
+
+- asyncio worker，镜像 RunManager 的形态（queue.py：claim、heartbeat、
+  recover）；
+- 职责：扫在途 job → 状态迁移（§6.2 幂等）→ 完成/失败时触发再入通道
+  （§6）；**轮询只适用于 external kind**（按 interval 轮询 §7.1 GET）；
+  builtin kind 无轮询，完成由内部终态事件驱动（§8.4）；
+- 启动恢复：扫 status='running' 的 external job 直接恢复轮询（pull-only
+  无需与外部对齐任何状态）；builtin 子代理 job 见 §8.4 恢复规则；
+- **轮询失败 ≠ 任务失败**：网络错误/5xx 记 consecutive_errors 继续等。
+  三个预算：poll_interval、max_poll_duration（超时判 failed）、
+  max_consecutive_errors；
+- cancel：v1 external 只停轮询 + 本地标 cancelled，不通知接入方；协议留
+  可选的 `DELETE {source}/jobs/{out_job_id}` 扩展位，接了才调。builtin
+  子代理 job 的 cancel = 取消对应 detached run。
+
+### 8.2 jobs 表（agent_core/db.py 扩展）
+
+```
+jobs(
+  job_id TEXT PRIMARY KEY,        -- 内部 id
+  kind TEXT NOT NULL,
+  source TEXT,                    -- external kind 的 source 名；builtin 为 NULL
+  session_id TEXT NOT NULL,
+  origin_run_id TEXT,             -- 提交它的 run（审计溯源）
+  status TEXT NOT NULL,           -- submitted|running|succeeded|failed|cancelled
+  args JSON NOT NULL,             -- 不透明
+  out_job_id TEXT,                -- 外部 handle；builtin 为 NULL
+  result JSON,                    -- 不透明
+  error TEXT,
+  consecutive_errors INTEGER DEFAULT 0,
+  created_at TEXT, updated_at TEXT, completed_at TEXT
+)
+```
+
+无 agent_user_id（§4.1 边界原则）。索引：(status)、(session_id)。
+builtin kind（subagent）的 result = 子代理回传的摘要/结构化结果。
+
+### 8.3 组件地图（更新后）
+
+```
+RunManager     —— agent run 生命周期（已有，queue.py）
+JobManager     —— 后台 job 生命周期（新增，本节）
+完成再入通道    —— HITL 回调→新 run 的泛化（§6，完成也走它）
+outbox/gateway —— 投递（已有，不变）
+主 agent       —— 唯一协调者、唯一说话人（§5）
+```
+
+### 8.4 builtin 执行器：异步子代理（kind=subagent）
+
+提交（create_job tool 内，进程内调用）：
+
+1. 校验并发预算 `max_concurrent_subagent_jobs`（子代理消耗真实模型
+   调用，必须有上限）；
+2. 启动一个 **detached run**：进 runs 表、带 `origin_job_id` 标记，但
+   **不占 session 的 one-run-per-session 槽位、不进用户消息队列**——
+   它是内部工作 run，不是会话 run；
+3. job 落表（source/out_job_id 为 NULL），status=submitted→running；
+4. tool result 返回 {job_id, status:"submitted"}。
+
+子代理 run 的语义（复用 run 机器，四处特殊化）：
+
+- **上下文**：全新 [子 system prompt + 任务]，不含主 session 历史
+  （§2.3）；
+- **权限**：走同一 session 的 MCP 连接，同一用户权限——权限语义不变、
+  隔离语义不变；授权失效 → run 失败 → job failed（§6.3 兜底）；
+- **timeout**：用独立的、更长的 `subagent_timeout`（不受父 run
+  run_timeout=120s 约束，这正是异步变体存在的理由）；
+- **说话人原则**：子代理 run **抑制 message.completed**，任何产出都不
+  直接到用户渠道；终态时把摘要写入 job.result。
+
+完成信号（无需轮询）：
+
+- run 终态事件（run.succeeded / run.failed / run.cancelled /
+  run.interrupted，已有）→ 条件更新 job（§6.2 同一幂等规则）→
+  再入通道入队主 agent run（§6）→ 主 agent 组织投递；
+- **恢复**：进程重启时 running 的子代理 job 对应 run 已死 → 直接标
+  failed(interrupted)，**不复跑**（子代理无副作用幂等保证，复跑可能
+  重复执行动作）；
+- token 消耗并入 origin run 的 RunUsage；深度 ≤1（子代理 run 内不再
+  提供 create_job(kind=subagent)）。
+
+## 9. Tool 契约：delegate / create_job / profile
+
+### 9.1 成熟实现的子代理定义（参照）
+
+两家 CLI 的子代理定义收敛为同一模式——**命名角色目录 + 任务文本分离**：
+
+| | Claude Code | Copilot CLI |
+|---|---|---|
+| 定义载体 | `.claude/agents/*.md`：YAML frontmatter + body | `.github/agents/<name>.agent.md`：frontmatter + 指令正文 |
+| 必填字段 | **只有 name 和 description** | **description 必填**（"Copilot reads it to decide when to hand the agent a task"） |
+| system prompt | body 即子代理 system prompt；子代理拿到的是"该 prompt + 基本环境信息"，**不继承父 system prompt/上下文** | 同 |
+| 工具控制 | `tools` / `disallowedTools` 白名单/黑名单 | `tools` 可选子集，缺省 = 全部工具 |
+| 模型覆盖 | `model`（sonnet/opus/haiku/inherit） | `model` 单个或列表（按序尝试） |
+| 深度/并发 | 运行时配置 `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`（默认 3 层） | 运行时配置 `subagents.maxConcurrency` / `maxDepth` |
+| 计费/用量 | 子代理请求计入同一用量额度 | 同 |
+
+要点：**深度/并发是运行时预算，不是 profile 字段**；profile 只定义
+"角色"（是谁、擅长什么、能用哪些工具、用什么模型）。
+
+### 9.2 本项目 profile 定义（采纳上述模式）
+
+```
+profile = {
+  name,           # 必填，模型按名字选择
+  description,    # 必填，给模型的路由依据（什么任务用哪个 profile）
+  instructions,   # 必填，子代理 system prompt（正文）
+  tools,          # 可选，工具白名单（从父 run 可见集合中过滤）；缺省 = 继承
+  model,          # 可选，模型覆盖；缺省 = 继承
+}
+```
+
+- v1：agent_core 配置内置 profile，首发一个通用 `worker`；
+  后续可扩展为配置文件多 profile（对齐两家的"目录"形态）；
+- 深度 ≤1、并发上限是运行时配置（§2.2、§8.4），不进 profile。
+
+### 9.3 delegate（同步委派）schema
+
+```json
+{
+  "name": "delegate",
+  "description": "把独立子任务委派给子代理并等待结果。子代理没有主会话上下文，task 必须自包含。适用于秒级~分钟级子任务；更长或无需等待的任务用 create_job(kind=subagent)。",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "task":    {"type": "string", "description": "完整任务描述（子代理看不到主会话历史）"},
+      "profile": {"type": "string", "enum": ["worker"], "description": "子代理角色，默认 worker"}
+    },
+    "required": ["task"]
+  }
+}
+```
+
+### 9.4 create_job（异步，builtin + 发现式统一）schema
+
+```json
+{
+  "name": "create_job",
+  "description": "提交长耗时后台任务，立即返回 job_id；任务完成后会自动通知你，由你组织投递。",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "kind": {"type": "string", "enum": ["subagent", "<发现式 kind，动态>"]},
+      "args": {"type": "object", "description": "按该 kind 的 args_schema 传参"}
+    },
+    "required": ["kind", "args"]
+  }
+}
+```
+
+- enum 在 run 启动时拼装：builtin 注册表（硬编码）+ §7.2 发现结果
+  （动态）；发现失败的 source 不进 enum（§7.2 降级）；
+- builtin subagent 的 args schema 固定：`{task: string, profile?: string}`
+  （同 §9.3 字段语义）；
+- external kind 的 args 按发现带来的 args_schema 校验；无 schema 则透传；
+- kind 不在注册表 / args 校验失败 → error tool result 给模型自纠；
+- 选择规则写进两个 tool 的 description（等得起→delegate；等不起→
+  create_job），模型侧无 mode 参数。
+
+## 10. 端到端时序示例
+
+### 10.1 生视频（external kind + 审批挂接）
+
+```
+用户（飞书私聊）: "生成一条 15 秒的产品宣传视频"
+
+run 1
+  model → create_job(kind=video, args={prompt, duration: 15})
+  harness: video 属高成本 kind（risk=propose）
+          → Pending Action + 审批卡片；run 结束等待确认
+用户点"同意"
+  回调 → run 2
+  harness 实际提交: POST {source}/jobs → out_job_id
+          job 落表（running）；tool result {job_id, submitted}
+  model → "已提交，完成后通知你"；run 2 结束
+
+JobManager 轮询 GET {source}/jobs/{out_job_id}（interval=30s）
+  → status=succeeded, result={video_url}
+  → 条件更新 running→succeeded（影响行数=1，§6.2）
+  → 再入通道：session 存在 → 入队（绕过 queue_max，§6.1）
+
+run 3（投递 run）
+  输入: "job video j_123 已完成，结果: {video_url}"（§6.4）
+  model 组织语言 → message.completed → 飞书私聊发出视频链接
+```
+
+### 10.2 异步子代理（builtin，无审批）
+
+```
+用户: "深度调研一下方案 X 的可行性"
+
+run 1
+  model → create_job(kind=subagent, args={task: "深度调研方案 X..."})
+  harness: 并发预算 OK → detached run（origin_job_id 标记）
+          + job 落表（running）；tool result {job_id, submitted}
+  model → "正在调研，完成后向你汇报"；run 1 结束
+
+子代理 run（独立上下文；subagent_timeout=600s；抑制 message.completed）
+  完成 → 摘要写入 job.result
+  → run 终态事件 → 条件更新 job running→succeeded
+  → 再入通道入队
+
+run 2（投递）
+  model 读摘要 → 组织 → message.completed → 用户收到调研结论
+```
+
+## 11. 测试计划
+
+（pytest，风格对齐 tests/agent_core/ 现有用例；mock_internal 提供
+§7.1 三端点的模拟长任务源作为首个 external 接入方。）
+
+**job 状态机与幂等**（tests/agent_core/test_jobs.py）
+
+- 重复完成信号（两次轮询同时看到 succeeded）→ 条件更新只入队一次；
+- submitted→running→succeeded/failed 正常迁移；failed 落 error；
+- 轮询 5xx/网络错误 → consecutive_errors++ 不判 failed；
+  超 max_poll_duration → failed；
+- cancel：external 停轮询 + cancelled；builtin = 取消 detached run。
+
+**再入通道**
+
+- 完成入队不受 queue_max 限制（用户消息队列占满仍可入队）；
+- session 不存在 → job 标 completed + 记未投递，不入队、不抛错；
+- 投递 run 的输入消息含 kind/job_id/result（失败含 error）。
+
+**kind 发现**
+
+- 未配置 sources → create_job enum 只含 builtin kind；
+- source 不可达 → 降级（该 source 的 kind 不进 enum），普通 run 不受影响；
+- 模型 toolcall 已下线的 kind → error tool result。
+
+**builtin subagent**
+
+- detached run 不占 one-run-per-session 槽位（子代理运行中 session
+  仍可接受用户消息入队）；
+- 子代理 run 的 message.completed 不进 outbox；
+- 超 max_concurrent_subagent_jobs → 排队不拒绝；
+- 子代理上下文不含主 session 历史；子代理 run 内不提供
+  delegate/create_job（深度 ≤1）；
+- 重启恢复：running 的 subagent job → failed(interrupted)，不复跑，
+  失败通知照常入队；external job → 恢复轮询。
+
+**delegate 批**
+
+- 同一消息多个 delegate（v1 顺序）→ 结果按 tool_call 顺序全部回填；
+- 失败隔离：一个 delegate 失败，其余 tool result 正常；
+- 子代理 usage 并入父 run RunUsage。
+
+**协议端（mock_internal + 集成）**
+
+- 三端点契约：GET kinds / POST jobs / GET jobs/{out_job_id}；
+  mock 长任务（sleep N 秒后 succeeded）；
+- 端到端：create_job → 轮询 → 完成 → 投递 run → outbox 出现
+  message.completed。
+
+## 12. 明确不做（v1）/ 演进路径
+
+不做：webhook 入站（§7）、workflow kind 执行器、批处理投递（§6.5）、
+cancel 通知接入方、waiting 状态、job 重试策略（失败即终态，用户可重新
+发起）、子代理 job 的持久化树/嵌套派生。
+
+演进路径（均不破坏现有接口）：
+
+1. **webhook**：只是多一条完成信号来源（入站契约 + 鉴权 + 事件去重），
+   job 表、create_job、再入通道全不动；模型侧与存储侧对"完成信号从哪来"
+   无感知；
+2. **kind 发现缓存**：启动+定时+内存（§7.2），与 MCP tools/list 共用；
+3. **HITL 统一进 job**：审批 = kind=approval、status=waiting（§4.4）；
+4. **workflow kind**：顶层走 job 机制，内部编排引擎独立实现；
+5. **投递批处理**（§6.5）。
+
+## 13. 对现有代码的影响清单（实现时）
+
+| 位置 | 改动 |
+|------|------|
+| agent_core/db.py | SCHEMA 增 jobs 表；runs 表增 origin_job_id 列（detached 子代理 run 标记） |
+| agent_core/config.py | job 配置：poll_interval、max_poll_duration、max_consecutive_errors、sources；subagent_timeout、max_concurrent_subagent_jobs、max_concurrent_delegates；profiles（§9.2，首发 worker） |
+| agent_core/run/loop.py | run_tools_loop 增内建 tool：create_job（kind enum = builtin 注册表 + §7.2 发现结果）、delegate（同步委派）；kinds 发现与 MCP 连接并行 |
+| agent_core/job/（新） | JobManager worker、external 轮询 client、builtin 执行器（§8.4）、再入通道 |
+| agent_core/run/queue.py | RunManager.submit 暴露给 JobManager 做完成入队（绕过 queue_max 的入口）；detached run 不占 one-run-per-session 槽位；子代理 run 抑制 message.completed |
+| mock_internal | 加一个长任务端点实现 §7.1 三端点（首个接入方，验证协议） |
+| docs/05、docs/07 | 回写：run 启动流程增 kinds 发现；tool 注册表增 create_job/delegate |
