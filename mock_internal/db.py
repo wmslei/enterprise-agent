@@ -41,6 +41,14 @@ CREATE TABLE IF NOT EXISTS approval_history(
 CREATE TABLE IF NOT EXISTS idempotency_keys(
   key TEXT NOT NULL, uid TEXT NOT NULL, response_json TEXT NOT NULL, created_at REAL NOT NULL,
   PRIMARY KEY(uid, key));
+-- Long-running tasks (docs/12 §7): the mock's external job capability source.
+CREATE TABLE IF NOT EXISTS tasks(
+  task_id TEXT PRIMARY KEY, kind TEXT NOT NULL, args_json TEXT NOT NULL,
+  applicant_uid TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running'
+    CHECK(status IN ('running','succeeded','failed')),
+  result_json TEXT, error TEXT, finish_at REAL NOT NULL,
+  created_at REAL NOT NULL, updated_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_tasks_applicant ON tasks(applicant_uid, status);
 CREATE TABLE IF NOT EXISTS documents(
   doc_id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, owner_uid TEXT,
   visibility TEXT NOT NULL CHECK(visibility IN ('all','department','role','private')),

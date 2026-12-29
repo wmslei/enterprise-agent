@@ -53,7 +53,7 @@ def advance(monkeypatch):
     return _advance
 
 
-DEFAULT_SCOPES = {"oa": "profile approvals:read approvals:write docs:read", "hr": "profile employees:read"}
+DEFAULT_SCOPES = {"oa": "profile approvals:read approvals:write docs:read tasks", "hr": "profile employees:read"}
 
 
 async def authorize_code(app, settings, uid, scope=None, state="st1", system="oa"):

@@ -25,8 +25,28 @@ CREATE TABLE IF NOT EXISTS runs(
   status TEXT NOT NULL CHECK(status IN ('queued','running','succeeded',
     'failed','cancelled','interrupted')),
   input_text TEXT, context_json TEXT, idempotency_key TEXT UNIQUE,
+  origin_job_id TEXT,
   steps INTEGER NOT NULL DEFAULT 0, error TEXT, started_at REAL, finished_at REAL);
 CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id, status, run_id);
+
+-- Background jobs (docs/12 §8.2): long-running work submitted via create_job.
+-- External kinds carry out_job_id (the panel handle); builtin kinds have NULL
+-- system/out_job_id. No agent_user_id here: identity stays at the panel edge.
+CREATE TABLE IF NOT EXISTS jobs(
+  job_id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  system TEXT,
+  session_id TEXT NOT NULL,
+  origin_run_id TEXT,
+  status TEXT NOT NULL CHECK(status IN ('submitted','running','succeeded','failed','cancelled')),
+  args_json TEXT NOT NULL,
+  out_job_id TEXT,
+  result_json TEXT,
+  error TEXT,
+  consecutive_errors INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL, updated_at REAL NOT NULL, completed_at REAL);
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
+CREATE INDEX IF NOT EXISTS idx_jobs_session ON jobs(session_id);
 
 -- Event stream: run_events is the replay source; event_outbox drives webhook delivery (docs/07 §4)
 CREATE TABLE IF NOT EXISTS run_events(
@@ -44,6 +64,13 @@ CREATE INDEX IF NOT EXISTS idx_eo_status ON event_outbox(status, id);
 """
 
 
+async def _migrate(conn: aiosqlite.Connection) -> None:
+    """In-place upgrades for databases created before a column was added."""
+    cols = {r["name"] for r in await fetchall(conn, "PRAGMA table_info(runs)")}
+    if cols and "origin_job_id" not in cols:
+        await conn.execute("ALTER TABLE runs ADD COLUMN origin_job_id TEXT")
+
+
 async def connect(path: str) -> aiosqlite.Connection:
     d = os.path.dirname(path)
     if d:
@@ -52,6 +79,7 @@ async def connect(path: str) -> aiosqlite.Connection:
     conn.row_factory = aiosqlite.Row
     await conn.execute("PRAGMA journal_mode=WAL")
     await conn.executescript(SCHEMA)
+    await _migrate(conn)
     return conn
 
 

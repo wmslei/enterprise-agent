@@ -11,7 +11,7 @@ REFRESH_TTL = 7 * 24 * 3600
 CODE_TTL = 60
 # Scopes are per system (docs/10 §4.3): an hr token can never carry approvals scopes.
 SCOPES = {
-    "oa": ("profile", "approvals:read", "approvals:write", "docs:read"),
+    "oa": ("profile", "approvals:read", "approvals:write", "docs:read", "tasks"),
     "hr": ("profile", "employees:read"),
 }
 

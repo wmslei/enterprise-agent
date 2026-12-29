@@ -101,6 +101,11 @@ class FourServices:
             "db_path": f"{self.tmpdir}/agent_core.db",
             "agent_webhook": f"{hub_url}/webhooks/agent",
             "hub_mcp_url": f"{hub_url}/mcp",
+            # job plane disabled by default: scenarios here predate docs/12 and
+            # must not pick up create_job from a stray default-URL panel; the
+            # jobs flow has its own e2e (tests/control_plane/test_jobs_e2e.py).
+            # Pass agent_overrides={"hub_jobs_url": f"{hub_url}/jobs"} to enable.
+            "hub_jobs_url": "",
             **self.agent_overrides,
         })
         gateway = gateway_config.Settings(

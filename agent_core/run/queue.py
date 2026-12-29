@@ -20,6 +20,9 @@ FAIL_TEXT = {
     "mcp_unavailable": "工具服务暂不可用，请稍后重试",
 }
 
+# docs/12 §6.3: job-completion runs bypass queue_max but never a flood cap.
+JOB_ENQUEUE_CAP = 100
+
 
 def _fail_text(error: str | None) -> str:
     if not error:
@@ -44,6 +47,7 @@ class RunManager:
     def __init__(self, agent):
         self.agent = agent
         self.sessions: dict[str, SessionRuns] = {}
+        self.detached: set[asyncio.Task] = set()  # subagent runs (docs/12 §8.4)
         self.events = EventStore(agent.conn)
 
     def _s(self, session_id: str) -> SessionRuns:
@@ -82,10 +86,76 @@ class RunManager:
             s.worker = asyncio.create_task(self._worker(session_id))
         return 202, {"run_id": run_id}
 
+    async def enqueue_job_completion(self, session_id: str, text: str, context: dict | None,
+                                     *, idempotency_key: str, origin_job_id: str) -> bool:
+        """Re-entry channel for finished jobs (docs/12 §6).
+
+        The job mechanism — not the user — creates the run, so queue_max is
+        bypassed (a delivery that can never enqueue would wedge the job) and
+        the run records origin_job_id. Returns False when the session is gone
+        or the flood cap is hit; the caller keeps the job terminal either way.
+        """
+        conn = self.agent.conn
+        row = await db.fetchone(conn, "SELECT run_id FROM runs WHERE idempotency_key=?",
+                                (idempotency_key,))
+        if row:  # duplicate delivery attempt — already enqueued once
+            return True
+        session = await db.fetchone(conn, "SELECT session_id FROM sessions WHERE session_id=?",
+                                    (session_id,))
+        if session is None:  # §6.3: session deleted/gone — job stays terminal, no run
+            log.warning("job %s delivery dropped: session %s gone", origin_job_id, session_id)
+            return False
+        cnt = await db.fetchone(conn, "SELECT COUNT(*) AS c FROM runs WHERE session_id=? AND status='queued'",
+                                (session_id,))
+        if cnt["c"] >= JOB_ENQUEUE_CAP:
+            log.warning("job %s delivery dropped: session %s queued at cap %d",
+                        origin_job_id, session_id, JOB_ENQUEUE_CAP)
+            return False
+        run_id = new_id("run")
+        async with db.tx(conn):
+            await db.run(conn,
+                         "INSERT INTO runs(run_id,session_id,status,input_text,context_json,"
+                         "idempotency_key,origin_job_id) VALUES(?,?,'queued',?,?,?,?)",
+                         run_id, session_id, text,
+                         json.dumps(context, ensure_ascii=False) if context else None,
+                         idempotency_key, origin_job_id)
+            await self.events.emit(run_id, session_id, "run.queued", {"position": cnt["c"] + 1})
+        s = self._s(session_id)
+        s.queue.append({"run_id": run_id, "text": text, "context": context})
+        if not s.worker or s.worker.done():
+            s.worker = asyncio.create_task(self._worker(session_id))
+        return True
+
+    async def enqueue_detached(self, session_id: str, *, origin_job_id: str, text: str,
+                               profile: str) -> None:
+        """Start a detached subagent run (docs/12 §8.4).
+
+        Internal work run: no session-queue slot (the session keeps accepting
+        user messages while it runs), no run.queued event, and its terminal
+        state drives the job transition instead of emitting message.completed.
+        """
+        conn = self.agent.conn
+        run_id = new_id("run")
+        await db.run(conn,
+                     "INSERT INTO runs(run_id,session_id,status,input_text,origin_job_id) "
+                     "VALUES(?,?,'queued',?,?)",
+                     run_id, session_id, text, origin_job_id)
+        claimed = await db.run(
+            conn, "UPDATE runs SET status='running', started_at=? WHERE run_id=? AND status='queued'",
+            clock.now(), run_id)
+        if claimed != 1:
+            return  # a concurrent recovery stole the claim; skip
+        task = asyncio.create_task(self._execute(session_id, {
+            "run_id": run_id, "text": text, "context": None,
+            "job_id": origin_job_id, "profile": profile}))
+        self.detached.add(task)
+        task.add_done_callback(self.detached.discard)
+
     async def drain(self) -> None:
         """Wait until every run has finished (tests, shutdown)."""
         while True:
             tasks = [s.worker for s in self.sessions.values() if s.worker and not s.worker.done()]
+            tasks += [t for t in self.detached if not t.done()]
             if not tasks:
                 return
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -96,8 +166,12 @@ class RunManager:
             for t in (s.current, s.worker):
                 if t and not t.done():
                     t.cancel()
-        await asyncio.gather(*[t for s in self.sessions.values() for t in (s.current, s.worker) if t],
-                             return_exceptions=True)
+        for t in list(self.detached):
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(
+            *[t for s in self.sessions.values() for t in (s.current, s.worker) if t],
+            *list(self.detached), return_exceptions=True)
 
     async def interrupt_stale(self) -> None:
         """At startup, anything still `running` belonged to a dead process."""
@@ -167,11 +241,17 @@ class RunManager:
     async def _execute(self, session_id: str, item: dict) -> None:
         agent = self.agent
         run_id, text, context = item["run_id"], item["text"], item["context"]
+        job_id = item.get("job_id")  # set => detached subagent run (docs/12 §8.4)
         status, error, reply = "succeeded", None, None
         auth_stage = "tool_call"
         auth_required_system: str | None = None
         hb: asyncio.Task | None = None
         usage = RunUsage()  # attached to the terminal event (docs/05 §12.4)
+        subagent = None
+        if job_id is not None:
+            from agent_core.subagent import PROFILES, SubagentSpec
+            profile = PROFILES.get(item.get("profile") or "worker") or PROFILES["worker"]
+            subagent = SubagentSpec(profile=profile)
 
         async def on_start() -> None:
             nonlocal hb
@@ -180,9 +260,10 @@ class RunManager:
             hb = asyncio.create_task(self._heartbeat(run_id, session_id))
 
         try:
-            async with asyncio.timeout(agent.s.run_timeout):
+            # detached subagents get their own, longer budget (§8.4)
+            async with asyncio.timeout(agent.s.subagent_timeout if job_id else agent.s.run_timeout):
                 reply = await run_tools_loop(agent, session_id, run_id, text, context, on_start=on_start,
-                                             usage=usage)
+                                             usage=usage, subagent=subagent)
             if reply == STEP_LIMIT_TEXT:
                 status, error = "failed", "step_limit"
         except asyncio.CancelledError:
@@ -204,6 +285,7 @@ class RunManager:
         except LLMError as e:
             status, error = "failed", f"llm:{e}"
         except Exception as e:
+            log.exception("run %s failed with unexpected error", run_id)
             status, error = "failed", f"error:{type(e).__name__}"
         finally:
             if hb is not None:
@@ -213,8 +295,11 @@ class RunManager:
             await db.run(agent.conn, "UPDATE runs SET status=?, finished_at=?, error=? WHERE run_id=?",
                          status, clock.now(), error, run_id)
             if status == "succeeded" and reply is not None:
-                await self.events.emit(run_id, session_id, "message.completed",
-                                       {"message": {"type": "text", "text": reply}, "context": context})
+                if job_id is None:
+                    # subagent replies reach the user only through the job's
+                    # delivery run — never a direct message (§8.4)
+                    await self.events.emit(run_id, session_id, "message.completed",
+                                           {"message": {"type": "text", "text": reply}, "context": context})
                 await self.events.emit(run_id, session_id, "run.succeeded", {"usage": usage.to_dict()})
             elif status == "failed":
                 if error == "authorization_lost":
@@ -231,6 +316,11 @@ class RunManager:
             elif status == "cancelled":
                 await self.events.emit(run_id, session_id, "run.cancelled", {"usage": usage.to_dict()})
 
+        if job_id is not None:
+            # subagent task/reply must not pollute the main session history (§2.3);
+            # the job transition below is this run's only side effect.
+            await self._finish_subagent_job(item, status, error, reply)
+            return
         if status in ("succeeded", "failed"):
             await agent.session.append(session_id, "user", text, run_id)
             if reply is not None:
@@ -239,3 +329,23 @@ class RunManager:
                 await agent.session.maybe_compact(session_id, agent.llm)
             except Exception:
                 pass
+
+    async def _finish_subagent_job(self, item: dict, status: str, error: str | None,
+                                   reply: str | None) -> None:
+        """Terminal transition for a detached subagent job (docs/12 §8.4).
+
+        Success: summary into the job result — the user learns of it only via
+        the delivery run the JobManager enqueues. Failure: the job fails;
+        authorization losses skip delivery (§6.3: the user has no channel).
+        complete_detached refills the concurrency budget afterwards.
+        """
+        jobs = self.agent.jobs
+        if status == "succeeded":
+            await jobs.complete_detached(item["job_id"], result={"summary": reply})
+        elif status == "cancelled":
+            await jobs.complete_detached(item["job_id"], error="cancelled",
+                                         message="任务已取消", deliver=False)
+        else:
+            deliver = error not in ("authorization_lost", "authorization_required")
+            await jobs.complete_detached(item["job_id"], error=error or "failed",
+                                         message=_fail_text(error), deliver=deliver)
