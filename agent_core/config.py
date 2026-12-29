@@ -9,26 +9,24 @@ log = logging.getLogger("agent_core")
 # Key naming per docs/06 §6: per-direction secrets.
 DEV_K_TO_AGENT = "dev-only-to-agent-key"
 DEV_K_AGENT_TO_HUB = "dev-only-agent-to-hub-key"
-# Service credential for agent -> control_plane calls. The MCP token now lives
-# in the registry file; this one is what the jobs API (JobClient -> /jobs)
-# sends as Bearer, so it stays in Settings (docs/12 §7.1).
-DEV_K_AGENT_MCP = "dev-only-agent-to-hub-mcp-key"
 
-# The MCP tool plane has no env fallback: everything comes from one JSON
-# registry file (docs/07 §5.1). Repo-root default; see mcp_servers.example.json.
+# Neither tool plane has an env fallback: the MCP servers and the job servers
+# each come from one JSON registry file (docs/07 §5.1, docs/12 §7.1). Repo-root
+# defaults; see mcp_servers.example.json / jobs_servers.example.json.
 _DEFAULT_MCP_SERVERS_CONFIG = str(Path(__file__).resolve().parents[1] / "config" / "mcp_servers.json")
+_DEFAULT_JOBS_SERVERS_CONFIG = str(Path(__file__).resolve().parents[1] / "config" / "jobs_servers.json")
 
 
 @dataclass
 class Settings:
     db_path: str = "data/agent_core.db"
     agent_webhook: str = "http://localhost:8003/webhooks/agent"  # full URL, posted as-is
-    hub_jobs_url: str = "http://localhost:8003/jobs"  # control-plane job router (docs/12 §7.1)
     mcp_servers_config: str = _DEFAULT_MCP_SERVERS_CONFIG  # MCP registry file; "" disables the MCP plane
     mcp_refresh_interval: float = 60.0  # periodic re-read of the MCP registry (docs/07 §5.1)
+    jobs_servers_config: str = _DEFAULT_JOBS_SERVERS_CONFIG  # job registry file; "" disables the job plane
+    jobs_refresh_interval: float = 60.0  # periodic re-read of the job registry (docs/12 §7.1)
     k_to_agent: str = DEV_K_TO_AGENT          # inbound Bearer on the command plane
     k_agent_to_hub: str = DEV_K_AGENT_TO_HUB  # event webhook HMAC
-    k_agent_mcp: str = DEV_K_AGENT_MCP        # jobs API Bearer (MCP token is in the registry file)
     llm_provider: str = "mock"
     llm_base_url: str = ""
     llm_api_key: str = ""
@@ -48,7 +46,6 @@ class Settings:
 
     def __post_init__(self):
         self.agent_webhook = self.agent_webhook.rstrip("/")
-        self.hub_jobs_url = self.hub_jobs_url.rstrip("/")
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -56,11 +53,10 @@ class Settings:
         load_env()
         env = {
             "db_path": "DB_PATH", "agent_webhook": "AGENT_WEBHOOK",
-            "hub_jobs_url": "HUB_JOBS_URL",
             "mcp_servers_config": "MCP_SERVERS_CONFIG", "mcp_refresh_interval": "MCP_REFRESH_INTERVAL",
+            "jobs_servers_config": "JOBS_SERVERS_CONFIG", "jobs_refresh_interval": "JOBS_REFRESH_INTERVAL",
             "k_to_agent": "K_TO_AGENT",
             "k_agent_to_hub": "K_AGENT_TO_HUB",
-            "k_agent_mcp": "K_AGENT_MCP",
             "llm_provider": "LLM_PROVIDER", "llm_base_url": "LLM_BASE_URL",
             "llm_api_key": "LLM_API_KEY", "llm_model": "LLM_MODEL",
             "run_max_steps": "RUN_MAX_STEPS", "run_timeout": "RUN_TIMEOUT",
@@ -85,6 +81,6 @@ class Settings:
                 int(raw) if t is int else float(raw) if t is float else raw
             )
         s = cls(**kwargs)
-        if s.k_to_agent == DEV_K_TO_AGENT or s.k_agent_to_hub == DEV_K_AGENT_TO_HUB or s.k_agent_mcp == DEV_K_AGENT_MCP:
-            log.warning("using development default keys; set K_TO_AGENT / K_AGENT_TO_HUB / K_AGENT_MCP before real use")
+        if s.k_to_agent == DEV_K_TO_AGENT or s.k_agent_to_hub == DEV_K_AGENT_TO_HUB:
+            log.warning("using development default keys; set K_TO_AGENT / K_AGENT_TO_HUB before real use")
         return s

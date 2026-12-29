@@ -5,7 +5,9 @@ Layer-one surface (docs/12 §7.1), same auth shape as /mcp:
   POST /jobs/submit       {kind, args}   → {out_job_id, kind}
   GET  /jobs/status?kind=&out_job_id=    → {status, result?, error?}
 
-Auth: `Authorization: Bearer ${K_AGENT_MCP}` + `X-Session-Id`/`X-Run-Id` pair.
+Auth: `Authorization: Bearer ${K_AGENT_JOBS}` + `X-Session-Id`/`X-Run-Id` pair.
+The agent-side token for this router lives in the jobs registry file
+(jobs_servers.json); K_AGENT_JOBS here is the hub-side half of that pair.
 Every request resolves the user live (never cached), gates on the kind's system
 vault status, and forwards with the user's vault token (docs/12 §7.2). The
 panel is stateless for jobs — persistence lives in agent_core (§8.2).
@@ -32,7 +34,7 @@ def _err(status: int, error: str, **extra) -> JSONResponse:
 
 async def _authenticate(hub, request: Request):
     """Bearer + session/run pair check; returns (session_id, run_id)."""
-    if request.headers.get("Authorization", "") != f"Bearer {hub.s.k_agent_mcp}":
+    if request.headers.get("Authorization", "") != f"Bearer {hub.s.k_agent_jobs}":
         await hub.audit.write(None, "jobs", "security.invalid_credentials")
         raise ApiError(401, "unauthorized", "invalid or missing bearer token")
     session_id = request.headers.get("X-Session-Id")

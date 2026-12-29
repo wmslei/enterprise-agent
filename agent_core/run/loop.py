@@ -76,24 +76,41 @@ def build_subagent_messages(profile, user_text: str) -> list[dict]:
 
 
 async def discover_job_kinds(agent, session_id: str, run_id: str) -> list[dict]:
-    """Per-run job-kind discovery (docs/12 §7.3, §8.3).
+    """Per-run job-kind discovery across every configured job server
+    (docs/12 §7.3, §8.3).
 
-    A capability catalog: availability problems degrade to an empty list (the
-    model simply loses create_job for this run), while authorization failures
-    propagate exactly like the MCP tool plane's — the run fails
-    deterministically (§7.5). Per-run discovery keeps state minimal; the docs
-    reserve startup + scheduled discovery with an in-memory cache (§12) as a
-    later latency optimization.
+    A capability catalog: a server's availability problems degrade to skipping
+    that server (the model simply loses its kinds for this run), while
+    authorization failures propagate exactly like the MCP tool plane's — the
+    run fails deterministically (§7.5). All servers are queried in parallel;
+    each descriptor is tagged with its `server` so create_job can namespace it
+    (job__<server>__<kind>) and route the submit back to the owning server.
     """
-    if not agent.s.hub_jobs_url or agent.jobs.client is None:
+    servers = agent.job_plane.servers
+    if not servers:
         return []
-    try:
-        return await agent.jobs.client.kinds(session_id, run_id)
-    except (MCPAuthorizationLost, MCPAuthorizationRequired):
-        raise
-    except Exception:
-        log.warning("job kinds discovery failed; create_job unavailable for this run", exc_info=True)
-        return []
+
+    async def _one(cfg):
+        client = agent.jobs.client_for(cfg.name)
+        if client is None:
+            return []
+        try:
+            kinds = await client.kinds(session_id, run_id)
+        except (MCPAuthorizationLost, MCPAuthorizationRequired):
+            raise
+        except Exception:
+            log.warning("job kinds discovery failed for server %r; its kinds are unavailable "
+                        "for this run", cfg.name, exc_info=True)
+            return []
+        return [{**k, "server": cfg.name} for k in kinds if k.get("kind")]
+
+    results = await asyncio.gather(*(_one(c) for c in servers), return_exceptions=True)
+    out: list[dict] = []
+    for r in results:
+        if isinstance(r, BaseException):
+            raise r  # authorization failure: fail the run, like the MCP tool plane (§7.5)
+        out.extend(r)
+    return out
 
 
 async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,

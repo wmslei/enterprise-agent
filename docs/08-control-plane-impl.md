@@ -258,6 +258,7 @@ active 用户看到同一集合，过滤逻辑留扩展点）。
 | `k_gateway_to_hub` | dev-only | 验 gateway 入站 webhook HMAC |
 | ~~`k_internal_to_hub`~~ | — | 已按系统拆分：`OAUTH_SYSTEMS_JSON` 各系统的 `webhook_secret`（10 §3） |
 | `k_agent_mcp` | dev-only | MCP server 验 agent 服务凭证 |
+| `k_agent_jobs` | dev-only | job router 验 agent 服务凭证（须与 jobs_servers.json 的 token 一致） |
 | `gateway_api_url` | 8002 | |
 | ~~`internal_api_url` / `oauth_*` 单数项~~ | — | 已并入 `OAUTH_SYSTEMS_JSON`（api_url/public_url/client 凭证/webhook_secret，10 §3） |
 | `vault_key` | 迁移 | vault 加解密密钥保留在 hub 级 |

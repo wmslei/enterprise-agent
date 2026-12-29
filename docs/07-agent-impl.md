@@ -256,14 +256,14 @@ run 启动时与 MCP 握手**并行**做 job kinds 发现
 `background`。
 
 新增：`agent_webhook`（默认 `http://localhost:8003/webhooks/agent`）、
-`k_agent_to_hub`、`k_to_agent`（校验入站 Bearer）、`k_agent_mcp`
-（jobs API Bearer；MCP 端点与 token 已移到注册表文件，见 §5.1）、
-`mcp_servers_config`（注册表文件路径，置空即关闭 MCP 面）、
-`mcp_refresh_interval`（注册表定时重读秒数，默认 60）。
+`k_agent_to_hub`、`k_to_agent`（校验入站 Bearer）、
+`mcp_servers_config`（MCP 注册表文件路径，置空即关闭 MCP 面，见 §5.1）、
+`mcp_refresh_interval`（MCP 注册表定时重读秒数，默认 60）。
 
-Job/子代理新增（12 §13 回写）：`hub_jobs_url`（panel job router，
-置空即关闭 job 面）、`job_poll_interval`、`job_max_poll_duration`、
-`job_max_consecutive_errors`、`subagent_timeout`、
+Job/子代理新增（12 §13 回写）：`jobs_servers_config`（job 服务器注册表
+文件路径，置空即关闭 job 面；端点与 token 都在注册表文件里，见 12 §7.1）、
+`jobs_refresh_interval`（job 注册表定时重读秒数，默认 60）、`job_poll_interval`、
+`job_max_poll_duration`、`job_max_consecutive_errors`、`subagent_timeout`、
 `max_concurrent_subagent_jobs`、`max_concurrent_delegates`。
 
 删除：gateway/internal 相关全部、oauth/vault、pending/notice、

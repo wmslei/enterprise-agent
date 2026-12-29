@@ -1,10 +1,12 @@
 """Panel job-router client (docs/12 §7.1 layer one).
 
-Same auth shape as the MCP host: Bearer K_AGENT_MCP + X-Session-Id/X-Run-Id.
-Authorization errors reuse the MCP host exception types so the run loop's
-handling (docs/07 §4.1, docs/12 §7.5) is identical for tools and job submits.
-Everything else surfaces as JobError; callers decide between a model-visible
-tool error and a poll-retryable condition.
+One client per job server, built from the jobs registry (JobManager.client_for);
+the Bearer token is that server's registry token. Same auth shape as the MCP
+host: Bearer <token> + X-Session-Id/X-Run-Id. Authorization errors reuse the
+MCP host exception types so the run loop's handling (docs/07 §4.1, docs/12
+§7.5) is identical for tools and job submits. Everything else surfaces as
+JobError; callers decide between a model-visible tool error and a
+poll-retryable condition.
 """
 
 import logging

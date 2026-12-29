@@ -70,7 +70,7 @@ class MCPConnection:
         except httpx.HTTPError as e:
             raise MCPError(f"mcp transport: {type(e).__name__}") from e
         if r.status_code == 401:
-            raise MCPError("mcp unauthorized (check K_AGENT_MCP)")
+            raise MCPError("mcp unauthorized (check the server token in the MCP registry)")
         if r.status_code >= 400:
             raise MCPError(f"mcp http {r.status_code}")
         if r.status_code == 202 or not r.content:
