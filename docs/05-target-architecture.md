@@ -506,14 +506,17 @@ X-Session-Id）→ `tools/list`（server 按解析出的用户权限动态过滤
 
 ### 6.3 工具命名
 
-线上工具名（发给 LLM）用**双下划线**：`midplatform__approve`。
+线上工具名（发给 LLM）用**双下划线**：MCP 工具 `mcp__<server>__<tool>`
+（全局 `mcp__` 前缀 + server 名 + 工具名，如 `mcp__hub__approve`），
+builtin 工具保持裸名。
 
 - OpenAI 系 function calling 限制工具名 `^[a-zA-Z0-9_-]{1,64}$`，
   `server/tool`、`server.tool` 都会被严格的服务端拒绝；
 - 双下划线是 Claude Code 的实际约定（`mcp__server__tool`），且 tool 名
   本身是 snake_case 单下划线，双下划线人眼可分；
 - dispatch 是**注册表字典查找**，不需要解析字符串切分，无歧义风险；
-- 约束：server 名 ≤ 12 字符（64 字符总预算）、server 名禁止包含双下划线；
+- 约束：server 名 ≤ 12 字符（64 字符总预算，含 `mcp__` 全局前缀）、
+  server 名禁止包含双下划线；
 - 注册表/审计日志另存结构化字段：
   `{server, tool, wire_name}`。
 

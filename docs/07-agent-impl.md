@@ -171,23 +171,38 @@ output_tokens, llm_calls, tool_calls}`——run 内多次 LLM 调用与工具调
 
 ## 5. 工具面：MCP host
 
-### 5.1 注册表（mcp/config.py，v1 硬编码）
+### 5.1 注册表（mcp/config.py + config/mcp_servers.json）
 
-```python
-MCP_SERVERS = [
-  {"name": "hub", "url": "http://localhost:8003/mcp", "auth": "session"},
-]
+MCP server 声明在 JSON 配置文件里（默认仓库根 `config/mcp_servers.json`，
+可用 `MCP_SERVERS_CONFIG` 环境变量覆盖），**每次 load 重新读文件**（不缓存）
+——增删 MCP server 是配置变更，不是代码变更：
+
+```json
+{
+  "servers": [
+    {"name": "hub", "auth": "session",
+     "url_setting": "hub_mcp_url", "token_setting": "k_agent_mcp"}
+  ]
+}
 ```
 
+`url_setting`/`token_setting` 指向 Settings 字段名（也支持字面量 `url`/`token`），
+端点与密钥留在环境配置里；url 解析为空的条目视为禁用。配置文件缺失/损坏
+降级为"无 MCP server"（builtin 工具照常），单个非法条目跳过并告警。
+
 `auth: session` 的连接固定携带三件套：
-`Authorization: Bearer ${K_AGENT_MCP}` + `X-Session-Id` + `X-Run-Id`
+`Authorization: Bearer ${token}` + `X-Session-Id` + `X-Run-Id`
 （05 §7.1；agent 的全部职责就是"带上并透传"，不解析不存储）。
+
+合并与路由都在 `tools/router.py`（ToolRouter）：builtin Registry + 各 MCP
+连接 + `mcp__<server>__<tool>` 路由表；run loop 只见到 `specs()` 与
+`call()`，tool_call 由 router 路由回所属 server。
 
 ### 5.2 运行时流程（run 开始时）
 
-1. 对每个注册的 server 建 MCP 连接（streamable HTTP），带三件套；
-2. `tools/list` → 工具名加前缀 `hub__`（05 §6.3 双下划线）；结果按解析
-   用户过滤（过滤发生在控制面侧，agent 只管透传）；
+1. 对配置里每个启用的 server 并行建 MCP 连接（streamable HTTP），带三件套；
+2. `tools/list` → 工具名加全局前缀 `mcp__<server>__<tool>`（05 §6.3 双下划线）；
+   结果按解析用户过滤（过滤发生在控制面侧，agent 只管透传）；
 3. 若此阶段收到 `{"error": "authorization_lost"}` → run 以
    `run.authorization_lost` 失败，**不发 run.started**，错误不进模型；
 4. 工具循环中 `tools/call` 结果统一 `<<DATA>>` 包装（复用 wrap.py）；

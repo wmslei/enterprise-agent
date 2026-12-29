@@ -1,0 +1,10 @@
+{
+  "servers": [
+    {
+      "name": "hub",
+      "auth": "session",
+      "url_setting": "hub_mcp_url",
+      "token_setting": "k_agent_mcp"
+    }
+  ]
+}

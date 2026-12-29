@@ -1,7 +1,7 @@
 """Agent-side MCP host tests (docs/07 §5).
 
 A fake MCP server (httpx.MockTransport) stands in for the control plane.
-Covers: the triple-header handshake, the hub__ prefix seen by the model,
+Covers: the triple-header handshake, the mcp__hub__ prefix seen by the model,
 prefix stripping + _meta.context on tools/call, untrusted wrapping of tool
 results, and the deterministic authorization_lost / mcp_unavailable failure
 paths (never fed back to the model).
@@ -16,12 +16,13 @@ from agent_core import db
 from agent_core.config import Settings
 from agent_core.core import Agent
 from agent_core.llm.mock import MockLLM, call, text
-from agent_core.mcp.config import TOOL_PREFIX
+from agent_core.mcp.config import tool_model_name
 from common.models import AgentMessageIn
 
 pytestmark = pytest.mark.anyio
 
 MCP_URL = "http://hub.test/mcp"
+HUB_TOOL = tool_model_name("hub", "search_docs")  # mcp__hub__search_docs
 
 
 class FakeMCP:
@@ -118,7 +119,7 @@ async def test_run_handshakes_prefixes_and_strips(mcp_settings):
 
     def first(messages, tools):
         seen["specs"] = [t.name for t in tools]
-        return call(TOOL_PREFIX + "search_docs", query="采购")
+        return call(HUB_TOOL, query="采购")
 
     llm = MockLLM(script=[first, text("完成")])
     agent = await make_agent(mcp_settings, llm, fake)
@@ -127,7 +128,7 @@ async def test_run_handshakes_prefixes_and_strips(mcp_settings):
         assert run["status"] == "succeeded" and run["error"] is None
 
         # the model saw the prefixed remote tool next to the builtin one
-        assert TOOL_PREFIX + "search_docs" in seen["specs"] and "get_current_time" in seen["specs"]
+        assert HUB_TOOL in seen["specs"] and "get_current_time" in seen["specs"]
 
         # handshake: initialize -> notifications/initialized -> tools/list -> tools/call
         assert fake.methods()[:4] == ["initialize", "notifications/initialized", "tools/list", "tools/call"]
@@ -148,14 +149,14 @@ async def test_run_handshakes_prefixes_and_strips(mcp_settings):
 
 async def test_tool_result_is_wrapped_as_untrusted(mcp_settings):
     fake = FakeMCP()
-    llm = MockLLM(script=[call(TOOL_PREFIX + "search_docs", query="采购"), text("完成")])
+    llm = MockLLM(script=[call(HUB_TOOL, query="采购"), text("完成")])
     agent = await make_agent(mcp_settings, llm, fake)
     try:
         await run_once(agent)
         tool_msgs = [m for m in llm.calls[1][0] if m["role"] == "tool"]
         assert len(tool_msgs) == 1
         content = tool_msgs[0]["content"]
-        assert content.startswith(f"<<DATA nonce=") and "source=tool.hub__search_docs" in content.splitlines()[0]
+        assert content.startswith(f"<<DATA nonce=") and f"source=tool.{HUB_TOOL}" in content.splitlines()[0]
         assert "采购制度" in content
     finally:
         await agent.stop()
@@ -185,7 +186,7 @@ async def test_auth_lost_at_tools_list_fails_run_without_model(mcp_settings):
 
 async def test_auth_lost_mid_loop_fails_run(mcp_settings):
     fake = FakeMCP(auth_lost_at="tools/call")
-    llm = MockLLM(script=[call(TOOL_PREFIX + "search_docs", query="采购"), text("不该发生")])
+    llm = MockLLM(script=[call(HUB_TOOL, query="采购"), text("不该发生")])
     agent = await make_agent(mcp_settings, llm, fake)
     try:
         status, body = await agent.runs.submit("s_mcp", msg("查", "k1"))
@@ -207,7 +208,7 @@ async def test_auth_required_mid_loop_emits_run_authorization_required(mcp_setti
     # docs/10 §7: the tool's system was never bound -> -32002 ends the run with
     # run.authorization_required(system=...); the hub turns it into a bind link.
     fake = FakeMCP(auth_required_at="tools/call")
-    llm = MockLLM(script=[call(TOOL_PREFIX + "search_docs", query="张三"), text("不该发生")])
+    llm = MockLLM(script=[call(HUB_TOOL, query="张三"), text("不该发生")])
     agent = await make_agent(mcp_settings, llm, fake)
     try:
         status, body = await agent.runs.submit("s_mcp", msg("查一下张三", "k1"))
