@@ -14,7 +14,7 @@ pytestmark = pytest.mark.anyio
 
 
 async def hdrs(env, session_id, run_id="run_1", key=...):
-    k = env.hub.s.k_agent_mcp if key is ... else key
+    k = env.hub.s.k_agent_jobs if key is ... else key
     h = {"Authorization": f"Bearer {k}"}
     if session_id is not None:
         h["X-Session-Id"] = session_id
@@ -42,10 +42,10 @@ async def test_missing_or_wrong_key_rejected(env):
 
 
 async def test_session_and_run_headers_must_come_as_pair(env):
-    r = await env.client.get("/jobs/kinds", headers={"Authorization": f"Bearer {env.hub.s.k_agent_mcp}"})
+    r = await env.client.get("/jobs/kinds", headers={"Authorization": f"Bearer {env.hub.s.k_agent_jobs}"})
     assert r.status_code == 400
     r = await env.client.get("/jobs/kinds", headers={
-        "Authorization": f"Bearer {env.hub.s.k_agent_mcp}", "X-Session-Id": "s"})
+        "Authorization": f"Bearer {env.hub.s.k_agent_jobs}", "X-Session-Id": "s"})
     assert r.status_code == 400
 
 

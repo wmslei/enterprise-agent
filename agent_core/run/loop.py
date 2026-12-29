@@ -5,15 +5,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from pydantic import ValidationError
-
 from agent_core import db
 from agent_core.jobs.tools import build_create_job
-from agent_core.mcp.host import MCPAuthorizationLost, MCPAuthorizationRequired, MCPConnection
+from agent_core.mcp.host import MCPAuthorizationLost, MCPAuthorizationRequired
 from agent_core.run.wrap import new_nonce, wrap_data
 from agent_core.subagent import SubagentSpec
 from agent_core.tools.delegate import build_delegate
 from agent_core.tools.registry import ToolContext
+from agent_core.tools.router import open_tool_plane
 from common import clock
 
 log = logging.getLogger("agent_core")
@@ -76,43 +75,42 @@ def build_subagent_messages(profile, user_text: str) -> list[dict]:
     ]
 
 
-async def open_mcp(agent, session_id: str, run_id: str) -> tuple[MCPConnection | None, list, dict]:
-    """Connect to the tool plane at run start (docs/07 §5.2).
-
-    Returns (connection, prefixed specs, remote-name map). Raises
-    MCPAuthorizationLost / MCPError — the run fails deterministically,
-    neither error is fed to the model.
-    """
-    if not agent.s.hub_mcp_url:
-        return None, [], {}
-    conn = MCPConnection(agent.http, agent.s.hub_mcp_url, agent.s.k_agent_mcp, session_id, run_id)
-    await conn.initialize()
-    specs, remote = [], {}
-    for spec, name in await conn.list_tools():
-        specs.append(spec)
-        remote[spec.name] = name
-    return conn, specs, remote
-
-
 async def discover_job_kinds(agent, session_id: str, run_id: str) -> list[dict]:
-    """Per-run job-kind discovery (docs/12 §7.3, §8.3).
+    """Per-run job-kind discovery across every configured job server
+    (docs/12 §7.3, §8.3).
 
-    A capability catalog: availability problems degrade to an empty list (the
-    model simply loses create_job for this run), while authorization failures
-    propagate exactly like the MCP tool plane's — the run fails
-    deterministically (§7.5). Per-run discovery keeps state minimal; the docs
-    reserve startup + scheduled discovery with an in-memory cache (§12) as a
-    later latency optimization.
+    A capability catalog: a server's availability problems degrade to skipping
+    that server (the model simply loses its kinds for this run), while
+    authorization failures propagate exactly like the MCP tool plane's — the
+    run fails deterministically (§7.5). All servers are queried in parallel;
+    each descriptor is tagged with its `server` so create_job can namespace it
+    (job__<server>__<kind>) and route the submit back to the owning server.
     """
-    if not agent.s.hub_jobs_url or agent.jobs.client is None:
+    servers = agent.job_plane.servers
+    if not servers:
         return []
-    try:
-        return await agent.jobs.client.kinds(session_id, run_id)
-    except (MCPAuthorizationLost, MCPAuthorizationRequired):
-        raise
-    except Exception:
-        log.warning("job kinds discovery failed; create_job unavailable for this run", exc_info=True)
-        return []
+
+    async def _one(cfg):
+        client = agent.jobs.client_for(cfg.name)
+        if client is None:
+            return []
+        try:
+            kinds = await client.kinds(session_id, run_id)
+        except (MCPAuthorizationLost, MCPAuthorizationRequired):
+            raise
+        except Exception:
+            log.warning("job kinds discovery failed for server %r; its kinds are unavailable "
+                        "for this run", cfg.name, exc_info=True)
+            return []
+        return [{**k, "server": cfg.name} for k in kinds if k.get("kind")]
+
+    results = await asyncio.gather(*(_one(c) for c in servers), return_exceptions=True)
+    out: list[dict] = []
+    for r in results:
+        if isinstance(r, BaseException):
+            raise r  # authorization failure: fail the run, like the MCP tool plane (§7.5)
+        out.extend(r)
+    return out
 
 
 async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
@@ -128,16 +126,15 @@ async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
         registry = agent.tools.without("delegate", "create_job")
         if subagent.profile.tools is not None:
             registry = registry.only(set(subagent.profile.tools))
-        mcp, mcp_specs, remote_names = await open_mcp(agent, session_id, run_id)
+        router = await open_tool_plane(agent, session_id, run_id, registry)
     else:
         messages = await build_messages(agent, session_id, nonce, user_text)
-        registry = agent.tools
         # Tool-plane handshake before run.started (docs/07 §5.2, docs/12 §7.3):
-        # MCP connection and job-kind discovery run in parallel; auth failures
+        # MCP servers and job-kind discovery run in parallel; auth failures
         # from either fail the run with no preceding run.started, availability
         # problems degrade (MCP raises, discovery returns []).
-        (mcp, mcp_specs, remote_names), job_kinds = await asyncio.gather(
-            open_mcp(agent, session_id, run_id),
+        router, job_kinds = await asyncio.gather(
+            open_tool_plane(agent, session_id, run_id, agent.tools),
             discover_job_kinds(agent, session_id, run_id),
         )
     if usage is None:
@@ -150,10 +147,10 @@ async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
         # external kinds). delegate is synchronous and parent-only; it merges
         # the subagent's usage into this run's usage.
         create_job = build_create_job(agent, session_id, job_kinds)
-        registry = registry.with_tool(create_job).with_tool(build_delegate(agent, session_id, usage))
+        router = router.with_tool(create_job).with_tool(build_delegate(agent, session_id, usage))
     if on_start is not None:
         await on_start()
-    specs = registry.specs() + mcp_specs
+    specs = router.specs()
     ctx = ToolContext(run_id=run_id, context=context)
 
     # The tool-plane connection is stateless HTTP (the triple headers carry all
@@ -182,16 +179,14 @@ async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
 
         async def _capped(call_):
             async with sem:
-                return await _call_tool(registry, ctx, call_)
+                return await router.call(ctx, call_.name, call_.arguments)
 
         try:
             for i, c in enumerate(resp.tool_calls):
                 if c.name == "delegate":
                     tasks[i] = asyncio.create_task(_capped(c))
-                elif c.name in remote_names:
-                    results[i] = await mcp.call(remote_names[c.name], c.arguments, context)
                 else:
-                    results[i], _status = await _call_tool(registry, ctx, c)
+                    results[i] = await router.call(ctx, c.name, c.arguments)
             if tasks:
                 done = await asyncio.gather(*tasks.values(), return_exceptions=True)
                 for i, r in zip(tasks, done):
@@ -206,19 +201,3 @@ async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
             messages.append({"role": "tool", "tool_call_id": c.id,
                              "content": wrap_data(nonce, f"tool.{c.name}", json.dumps(results[i], ensure_ascii=False))})
     return STEP_LIMIT_TEXT
-
-
-async def _call_tool(registry, ctx: ToolContext, call) -> tuple[dict, str]:
-    tool = registry.get(call.name)
-    if not tool:
-        return {"error": f"未知工具：{call.name}"}, "unknown_tool"
-    try:
-        args = tool.args.model_validate(call.arguments)
-    except ValidationError:
-        return {"error": "参数不符合要求"}, "invalid_args"
-    try:
-        return await tool.handler(ctx, args), "ok"
-    except (MCPAuthorizationLost, MCPAuthorizationRequired):
-        raise  # run-level auth failure (docs/07 §4.1), never a tool result for the model
-    except Exception:
-        return {"error": "工具执行失败"}, "error"

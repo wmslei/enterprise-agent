@@ -6,10 +6,12 @@ mock_internal and the gateway module as real uvicorn servers on ephemeral
 Services talk over real HTTP, exactly as in production.
 """
 import asyncio
+import json
 import socket
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import uvicorn
 
@@ -97,15 +99,22 @@ class FourServices:
             "default_bind_system": "oa",
             **self.hub_overrides,
         })
+        # the agent's tool plane is fully file-driven (docs/07 §5.1): write a
+        # registry pointing at this hub's MCP server with the hub-side token
+        mcp_cfg = f"{self.tmpdir}/mcp_servers.json"
+        Path(mcp_cfg).write_text(json.dumps({"servers": [
+            {"name": "hub", "auth": "session",
+             "url": f"{hub_url}/mcp", "token": hub.k_agent_mcp}]}), encoding="utf-8")
         agent = agent_config.Settings(**{
             "db_path": f"{self.tmpdir}/agent_core.db",
             "agent_webhook": f"{hub_url}/webhooks/agent",
-            "hub_mcp_url": f"{hub_url}/mcp",
+            "mcp_servers_config": mcp_cfg,
             # job plane disabled by default: scenarios here predate docs/12 and
             # must not pick up create_job from a stray default-URL panel; the
-            # jobs flow has its own e2e (tests/control_plane/test_jobs_e2e.py).
-            # Pass agent_overrides={"hub_jobs_url": f"{hub_url}/jobs"} to enable.
-            "hub_jobs_url": "",
+            # jobs flow has its own e2e (tests/control_plane/test_jobs_e2e.py),
+            # which writes its own jobs registry file. Pass
+            # agent_overrides={"jobs_servers_config": <path>} to enable here.
+            "jobs_servers_config": "",
             **self.agent_overrides,
         })
         gateway = gateway_config.Settings(
@@ -116,7 +125,12 @@ class FourServices:
         # keep dev defaults consistent across services (per-direction keys, docs/06 §6)
         assert hub.k_to_agent == agent_config.DEV_K_TO_AGENT == agent.k_to_agent
         assert hub.k_agent_to_hub == agent_config.DEV_K_AGENT_TO_HUB == agent.k_agent_to_hub
-        assert hub.k_agent_mcp == agent_config.DEV_K_AGENT_MCP == agent.k_agent_mcp
+        # MCP/jobs tokens live in the registry files (mcp_servers.json written
+        # above; jobs_servers.json by the jobs e2e), not in agent Settings; the
+        # hub verifies against its own k_agent_mcp / k_agent_jobs, so only the
+        # hub side is asserted here.
+        assert hub.k_agent_mcp == hub_config.DEV_K_AGENT_MCP
+        assert hub.k_agent_jobs == hub_config.DEV_K_AGENT_JOBS
         assert hub.k_gateway_to_hub == gateway_config.DEV_K_GATEWAY_TO_HUB == gateway.k_gateway_to_hub
         assert hub.k_hub_to_gateway == gateway_config.DEV_K_HUB_TO_GATEWAY == gateway.k_hub_to_gateway
         for key, cfg in hub.systems.items():  # per-system oauth + webhook secrets match the mock

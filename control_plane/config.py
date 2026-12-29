@@ -12,6 +12,7 @@ DEV_K_TO_AGENT = "dev-only-to-agent-key"
 DEV_K_AGENT_TO_HUB = "dev-only-agent-to-hub-key"
 DEV_K_GATEWAY_TO_HUB = "dev-only-gateway-to-hub-key"
 DEV_K_AGENT_MCP = "dev-only-agent-to-hub-mcp-key"
+DEV_K_AGENT_JOBS = "dev-only-agent-to-hub-jobs-key"
 DEV_K_HUB_TO_GATEWAY = "dev-only-hub-to-gateway-key"
 DEV_VAULT_KEY = "mH87HzzCddk5o-6BTT150en2DY3c33vNru4n8YY16d4="
 
@@ -81,7 +82,8 @@ class Settings:
     k_to_agent: str = DEV_K_TO_AGENT          # control plane -> agent (Bearer on command plane)
     k_agent_to_hub: str = DEV_K_AGENT_TO_HUB  # agent -> control plane (webhook HMAC)
     k_gateway_to_hub: str = DEV_K_GATEWAY_TO_HUB    # gateway -> control plane (webhook HMAC)
-    k_agent_mcp: str = DEV_K_AGENT_MCP        # agent -> control plane MCP (Bearer)
+    k_agent_mcp: str = DEV_K_AGENT_MCP        # agent -> control plane MCP server (Bearer); the agent-side MCP token lives in mcp_servers.json
+    k_agent_jobs: str = DEV_K_AGENT_JOBS      # agent -> control plane jobs router (Bearer); the agent-side jobs token lives in jobs_servers.json
     k_hub_to_gateway: str = DEV_K_HUB_TO_GATEWAY    # control plane -> gateway (ops API HMAC)
     systems: dict[str, SystemConfig] = field(default_factory=dict)  # sole source of system config (docs/10 §3)
     default_bind_system: str = "hr"  # system used when /oauth/bind gets no explicit system param
@@ -115,7 +117,8 @@ class Settings:
             "db_path": "DB_PATH", "agent_api_url": "AGENT_API_URL", "gateway_api_url": "GATEWAY_API_URL",
             "hub_public_url": "HUB_PUBLIC_URL", "k_to_agent": "K_TO_AGENT",
             "k_agent_to_hub": "K_AGENT_TO_HUB", "k_gateway_to_hub": "K_GATEWAY_TO_HUB",
-            "k_agent_mcp": "K_AGENT_MCP", "k_hub_to_gateway": "K_HUB_TO_GATEWAY",
+            "k_agent_mcp": "K_AGENT_MCP", "k_agent_jobs": "K_AGENT_JOBS",
+            "k_hub_to_gateway": "K_HUB_TO_GATEWAY",
             "oauth_redirect_uri": "OAUTH_REDIRECT_URI", "vault_key": "VAULT_KEY",
             "reconcile_interval": "RECONCILE_INTERVAL",
             "daily_token_quota": "DAILY_TOKEN_QUOTA",

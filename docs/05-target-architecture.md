@@ -506,14 +506,17 @@ X-Session-Id）→ `tools/list`（server 按解析出的用户权限动态过滤
 
 ### 6.3 工具命名
 
-线上工具名（发给 LLM）用**双下划线**：`midplatform__approve`。
+线上工具名（发给 LLM）用**双下划线**：MCP 工具 `mcp__<server>__<tool>`
+（全局 `mcp__` 前缀 + server 名 + 工具名，如 `mcp__hub__approve`），
+builtin 工具保持裸名。
 
 - OpenAI 系 function calling 限制工具名 `^[a-zA-Z0-9_-]{1,64}$`，
   `server/tool`、`server.tool` 都会被严格的服务端拒绝；
 - 双下划线是 Claude Code 的实际约定（`mcp__server__tool`），且 tool 名
   本身是 snake_case 单下划线，双下划线人眼可分；
 - dispatch 是**注册表字典查找**，不需要解析字符串切分，无歧义风险；
-- 约束：server 名 ≤ 12 字符（64 字符总预算）、server 名禁止包含双下划线；
+- 约束：server 名 ≤ 12 字符（64 字符总预算，含 `mcp__` 全局前缀）、
+  server 名禁止包含双下划线；
 - 注册表/审计日志另存结构化字段：
   `{server, tool, wire_name}`。
 
@@ -551,10 +554,15 @@ X-Session-Id）→ `tools/list`（server 按解析出的用户权限动态过滤
 
 - control plane 增 **job router**（`GET /jobs/kinds`、`POST
   /jobs/submit`、`GET /jobs/status`）：kind 注册表 + 用户解析/授权
-  门禁复用（§6.1-§6.4 同规则），agent 只持服务凭证；
-- agent run 启动时并行发现 kinds，动态组装 `create_job` tool；
-  另有内建 `delegate`（同步子代理）与 builtin kind `subagent`
-  （异步子代理，进程内 detached run 执行）；
+  门禁复用（§6.1-§6.4 同规则）。agent 侧 job 面**与 MCP 工具面同构**：
+  由 `config/jobs_servers.json` 注册表文件驱动（多 job 服务器、启动加载
+  + 定时刷新，12 §7.1），每 server `{name, url, token}`，token 与 panel
+  的 `K_AGENT_JOBS` 一致；
+- agent run 启动时向注册表里**所有 job 服务器并行**发现 kinds，动态组装
+  `create_job` tool：external kind 以 `job__<server>__<kind>` 命名空间进
+  enum（与 `mcp__<server>__<tool>` 同构，§6.3），builtin `subagent` 保持
+  裸名（异步子代理，进程内 detached run 执行）；另有内建 `delegate`
+  （同步子代理）；
 - job 完成经**再入通道**回到 agent：control plane 侧的完成信号
   （轮询终态）由 agent 的 JobManager 转化为一条新的会话 run，
   复用 origin run 的 context 投递——控制面对 job 无回调、无推送。

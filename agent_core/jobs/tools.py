@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, ValidationError
 from agent_core import db
 from agent_core.jobs.builtin import SubagentJobArgs, builtin_kinds, try_dispatch
 from agent_core.jobs.client import JobError
+from agent_core.jobs.config import kind_model_name
 from agent_core.llm.base import ToolSpec
 from agent_core.mcp.host import MCPAuthorizationLost, MCPAuthorizationRequired
 from agent_core.subagent import PROFILES
@@ -69,9 +70,12 @@ class CreateJobTool(Tool):
             return {"error": f"未知或无权限的 kind：{args.kind}"}  # model self-corrects (§7.3)
         if desc.get("builtin"):
             return await self._submit_builtin(ctx, args)
+        server, kind = desc.get("server"), desc["kind"]  # real kind, not the namespaced name
+        client = self._agent.jobs.client_for(server)
+        if client is None:  # server retired between discovery and call
+            return {"error": f"任务服务器不可用：{server}"}
         try:
-            out = await self._agent.jobs.client.submit(self._session_id, ctx.run_id,
-                                                       args.kind, args.args)
+            out = await client.submit(self._session_id, ctx.run_id, kind, args.args)
         except (MCPAuthorizationLost, MCPAuthorizationRequired):
             raise  # run-level auth failure (§7.5), handled by the run loop, not fed to the model
         except JobError as e:
@@ -80,10 +84,10 @@ class CreateJobTool(Tool):
         now = clock.now()
         async with db.tx(self._agent.conn):
             await db.run(self._agent.conn,
-                         "INSERT INTO jobs(job_id,kind,system,session_id,origin_run_id,status,"
-                         "args_json,out_job_id,created_at,updated_at) "
-                         "VALUES(?,?,?,?,?,'running',?,?,?,?)",
-                         job_id, args.kind, desc.get("system"), self._session_id, ctx.run_id,
+                         "INSERT INTO jobs(job_id,kind,server,system,session_id,origin_run_id,"
+                         "status,args_json,out_job_id,created_at,updated_at) "
+                         "VALUES(?,?,?,?,?,?,'running',?,?,?,?)",
+                         job_id, kind, server, desc.get("system"), self._session_id, ctx.run_id,
                          json.dumps(args.args, ensure_ascii=False),
                          out.get("out_job_id"), now, now)
         return {"job_id": job_id, "status": "submitted"}
@@ -118,9 +122,14 @@ class CreateJobTool(Tool):
 def build_create_job(agent, session_id: str, discovered: list[dict]) -> Tool:
     """One create_job tool for this run (docs/12 §9.4).
 
-    `discovered` are the panel's kind descriptors for the resolved user
-    (§7.3). Builtin kinds join the enum unconditionally: discovery
-    degradation only drops external kinds, so the tool always exists.
+    `discovered` are the job servers' kind descriptors for the resolved user
+    (§7.3), each tagged with its `server`. External kinds join the enum under
+    their namespaced model-facing name `job__<server>__<kind>` (mirroring
+    `mcp__<server>__<tool>`); builtin kinds join under their bare name.
+    Discovery degradation only drops external kinds, so the tool always exists.
     """
-    by_kind = {**builtin_kinds(), **{d["kind"]: d for d in discovered if d.get("kind")}}
+    by_kind = dict(builtin_kinds())
+    for d in discovered:
+        if d.get("kind") and d.get("server"):
+            by_kind[kind_model_name(d["server"], d["kind"])] = d
     return CreateJobTool(agent, session_id, by_kind)

@@ -41,8 +41,9 @@ class RouterLLM:
 
 @pytest.fixture
 async def sagent(agent):
-    """The base fixture disables the job plane (hub_jobs_url=""): discovery
-    returns [] and create_job carries only the builtin subagent kind (§9.4)."""
+    """The base fixture disables the job plane (jobs_servers_config=""):
+    discovery returns [] and create_job carries only the builtin subagent
+    kind (§9.4)."""
     agent.llm = RouterLLM()
     yield agent
     # let any blocked/blocked-later detached run finish before teardown
@@ -402,7 +403,7 @@ async def test_restart_fails_orphan_subagent_jobs(sagent, settings):
                      job_x, SID, origin["run_id"], now, now)
 
     from agent_core.core import Agent
-    a2 = await Agent.create(settings, llm=MockLLM())  # same db file; hub_jobs_url=""
+    a2 = await Agent.create(settings, llm=MockLLM())  # same db file; jobs_servers_config=""
     await a2.start()
     try:
         assert (await job_row(a2, job_a))["status"] == "failed"

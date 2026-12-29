@@ -171,23 +171,42 @@ output_tokens, llm_calls, tool_calls}`——run 内多次 LLM 调用与工具调
 
 ## 5. 工具面：MCP host
 
-### 5.1 注册表（mcp/config.py，v1 硬编码）
+### 5.1 注册表（mcp/config.py + mcp/plane.py + config/mcp_servers.json）
 
-```python
-MCP_SERVERS = [
-  {"name": "hub", "url": "http://localhost:8003/mcp", "auth": "session"},
-]
+MCP server 声明在 JSON 配置文件里（默认仓库根 `config/mcp_servers.json`，
+可用 `MCP_SERVERS_CONFIG` 环境变量覆盖）。**仓库只提交 example**
+（`config/mcp_servers.example.json`），真实文件 gitignore、由部署方复制创建；
+工具面完全依赖该文件，没有 env/Settings 回退——增删 MCP server 是配置变更，
+不是代码变更：
+
+```json
+{
+  "servers": [
+    {"name": "hub", "auth": "session",
+     "url": "http://localhost:8003/mcp", "token": "dev-only-agent-to-hub-mcp-key"}
+  ]
+}
 ```
 
+`url`/`token` 为字面量（端点与密钥直接写在文件里）。校验严格且全有或全无：
+任何非法（含 **name 重复**）都拒绝整个文件。加载由 `ToolPlane`（mcp/plane.py）
+负责：**启动加载一次 + 定时重读**（默认 60s，`MCP_REFRESH_INTERVAL` 可配，
+`<=0` 只启动加载）。文件缺失/格式错误时**不清空内存**——启动时为空、定时
+刷新时保留上一次正常状态——只告警。run 只读内存中的 `plane.servers`，不碰文件。
+
 `auth: session` 的连接固定携带三件套：
-`Authorization: Bearer ${K_AGENT_MCP}` + `X-Session-Id` + `X-Run-Id`
+`Authorization: Bearer ${token}` + `X-Session-Id` + `X-Run-Id`
 （05 §7.1；agent 的全部职责就是"带上并透传"，不解析不存储）。
+
+合并与路由都在 `tools/router.py`（ToolRouter）：builtin Registry + 各 MCP
+连接 + `mcp__<server>__<tool>` 路由表；run loop 只见到 `specs()` 与
+`call()`，tool_call 由 router 路由回所属 server。
 
 ### 5.2 运行时流程（run 开始时）
 
-1. 对每个注册的 server 建 MCP 连接（streamable HTTP），带三件套；
-2. `tools/list` → 工具名加前缀 `hub__`（05 §6.3 双下划线）；结果按解析
-   用户过滤（过滤发生在控制面侧，agent 只管透传）；
+1. 对配置里每个启用的 server 并行建 MCP 连接（streamable HTTP），带三件套；
+2. `tools/list` → 工具名加全局前缀 `mcp__<server>__<tool>`（05 §6.3 双下划线）；
+   结果按解析用户过滤（过滤发生在控制面侧，agent 只管透传）；
 3. 若此阶段收到 `{"error": "authorization_lost"}` → run 以
    `run.authorization_lost` 失败，**不发 run.started**，错误不进模型；
 4. 工具循环中 `tools/call` 结果统一 `<<DATA>>` 包装（复用 wrap.py）；
@@ -237,12 +256,14 @@ run 启动时与 MCP 握手**并行**做 job kinds 发现
 `background`。
 
 新增：`agent_webhook`（默认 `http://localhost:8003/webhooks/agent`）、
-`k_agent_to_hub`、`k_to_agent`（校验入站 Bearer）、`k_agent_mcp`、
-`hub_mcp_url`（默认 `http://localhost:8003/mcp`）。
+`k_agent_to_hub`、`k_to_agent`（校验入站 Bearer）、
+`mcp_servers_config`（MCP 注册表文件路径，置空即关闭 MCP 面，见 §5.1）、
+`mcp_refresh_interval`（MCP 注册表定时重读秒数，默认 60）。
 
-Job/子代理新增（12 §13 回写）：`hub_jobs_url`（panel job router，
-置空即关闭 job 面）、`job_poll_interval`、`job_max_poll_duration`、
-`job_max_consecutive_errors`、`subagent_timeout`、
+Job/子代理新增（12 §13 回写）：`jobs_servers_config`（job 服务器注册表
+文件路径，置空即关闭 job 面；端点与 token 都在注册表文件里，见 12 §7.1）、
+`jobs_refresh_interval`（job 注册表定时重读秒数，默认 60）、`job_poll_interval`、
+`job_max_poll_duration`、`job_max_consecutive_errors`、`subagent_timeout`、
 `max_concurrent_subagent_jobs`、`max_concurrent_delegates`。
 
 删除：gateway/internal 相关全部、oauth/vault、pending/notice、

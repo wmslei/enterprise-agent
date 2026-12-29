@@ -240,7 +240,9 @@ POST /jobs/submit       {kind, args}    → {out_job_id, kind}
 GET  /jobs/status?kind=&out_job_id=     → {status, result?, error?}
        status ∈ running | succeeded | failed
 
-请求头：Authorization: Bearer ${K_AGENT_MCP}
+请求头：Authorization: Bearer ${注册表 token}
+        （jobs_servers.json 中对应 server 的 token，须与 panel 的
+        K_AGENT_JOBS 一致；注册表见下）
         + X-Session-Id / X-Run-Id（成对出现，docs/05 §7.2）
 错误语义：
   401  agent 凭证无效
@@ -249,6 +251,14 @@ GET  /jobs/status?kind=&out_job_id=     → {status, result?, error?}
   403  {"error": "authorization_required", "system": ..., "bind_url": ...}
   502/503  内部系统不可用
 ```
+
+job 面由一份 JSON 注册表文件驱动（默认仓库根 `config/jobs_servers.json`，
+可用 `JOBS_SERVERS_CONFIG` 覆盖；**仓库只提交 example**）——**与 MCP 注册表
+同构**（07 §5.1）：可声明多个 job 服务器，**启动加载 + 定时重读**（默认 60s，
+`JOBS_REFRESH_INTERVAL` 可配），文件缺失/格式错误（含 name 重复）不清空内存、
+只告警。每个 server 为 `{name, url, token}`，`name` 唯一，用于 kind 命名空间
+（§7.3）与 submit/poll 的路由；`url`/`token` 为字面量。agent 侧没有
+env/Settings 回退，job 端点与密钥都在该文件里。
 
 **层二：panel → 内部系统任务 API**（转发）：
 
@@ -271,13 +281,20 @@ GET  /jobs/status?kind=&out_job_id=     → {status, result?, error?}
 
 ### 7.3 kind 发现：per-run，按用户过滤
 
-- run 开始时 `GET /jobs/kinds`（与 MCP 连接建立 `asyncio.gather`
-  **并行**，不增加关键路径延时），合入 `create_job` 的 kind enum；
+- run 开始时向注册表里**所有 job 服务器并行**发 `GET /jobs/kinds`
+  （`asyncio.gather`，与 MCP 连接建立也并行，不增加关键路径延时），各
+  服务器返回的 kinds 合入 `create_job` 的 kind enum；
+- **命名空间**：external kind 以 `job__<server>__<kind>` 进 enum（与
+  `mcp__<server>__<tool>` 同构，05 §6.3），避免多服务器间撞名；builtin
+  subagent 保持裸名。描述符携带真实 kind + 所属 server，submit/poll 按
+  server 路由回属主服务器——**不做字符串解析**；
 - **按用户过滤**：panel 解析用户后只返回其有权限系统的 kinds
   （与 tools/list 过滤粗策略同构）——模型只看到自己能用的 kind；
-- 降级：panel kinds 不可达 → external kinds 不进 enum（builtin
-  subagent 不受影响），**不能打死普通聊天 run**（MCP tools/list 是
-  权限语义、失败即 fail run；kinds 是能力目录，失败降级）；
+- 降级：某个 job 服务器 kinds 不可达 → **只**该服务器的 external kinds
+  不进 enum（builtin subagent 与其它服务器的 kinds 不受影响），**不能打死
+  普通聊天 run**（MCP tools/list 是权限语义、失败即 fail run；kinds 是
+  能力目录，失败降级）。**鉴权错误例外**：403 authorization_lost/required
+  与 MCP 工具面一致向上传播、fail run（§7.5），不当作可降级；
 - 模型 toolcall 已下线/无权限的 kind → 403/400 → error tool result
   给模型自纠。
 
@@ -625,8 +642,8 @@ cancel 通知内部系统、waiting 状态、job 重试策略（失败即终态�
 | 位置 | 改动 |
 |------|------|
 | control_plane/jobs/（新） | panel job router：kind 注册表（描述符声明在 panel，沿用 tools/hr.py、oa.py 先例）+ 三端点（kinds/submit/status）+ resolve/vault gate/审计复用 + 用户 token 转发 handler |
-| agent_core/db.py | SCHEMA 增 jobs 表；runs 表增 origin_job_id 列（detached 子代理 run 标记） |
-| agent_core/config.py | job 配置：panel job router 地址、poll_interval、max_poll_duration、max_consecutive_errors；subagent_timeout、max_concurrent_subagent_jobs、max_concurrent_delegates（§2.2 批内并发上限）；profiles（§9.2，首发 worker，代码内注册表） |
+| agent_core/db.py | SCHEMA 增 jobs 表（含 server 列，§7.3 属主 job 服务器）；runs 表增 origin_job_id 列（detached 子代理 run 标记） |
+| agent_core/config.py | job 配置：jobs_servers_config（job 服务器注册表文件，与 MCP 注册表同构，§7.1）、jobs_refresh_interval、poll_interval、max_poll_duration、max_consecutive_errors；subagent_timeout、max_concurrent_subagent_jobs、max_concurrent_delegates（§2.2 批内并发上限）；profiles（§9.2，首发 worker，代码内注册表） |
 | agent_core/run/loop.py | run_tools_loop 增内建 tool：create_job（kind enum = builtin 注册表 + §7.3 发现结果）、delegate（同步委派）；kinds 发现与 MCP 连接并行 |
 | agent_core/job/（新） | JobManager worker、panel job client（kinds/submit/status，授权错误翻译同 MCP host）、builtin 执行器（§8.4）、再入通道 |
 | agent_core/run/queue.py | RunManager.submit 暴露给 JobManager 做完成入队（绕过 queue_max 的入口）；detached run 不占 one-run-per-session 槽位；子代理 run 抑制 message.completed |

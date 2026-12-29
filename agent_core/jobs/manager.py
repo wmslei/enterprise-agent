@@ -27,13 +27,22 @@ log = logging.getLogger("agent_core")
 class JobManager:
     def __init__(self, agent):
         self.agent = agent
-        self.client = None  # built in start(): needs the configured base URL
         self._task: asyncio.Task | None = None
 
+    def client_for(self, server: str | None) -> JobClient | None:
+        """Per-server job client from the registry (docs/12 §7.1). Built fresh
+        each call (no I/O) so a registry refresh is picked up immediately;
+        None when the server is not (or no longer) configured."""
+        if not server:
+            return None
+        for cfg in self.agent.job_plane.servers:
+            if cfg.name == server:
+                return JobClient(self.agent.http, cfg.url, cfg.token)
+        return None
+
     async def start(self) -> None:
-        if not self.agent.s.hub_jobs_url:
-            return
-        self.client = JobClient(self.agent.http, self.agent.s.hub_jobs_url, self.agent.s.k_agent_mcp)
+        # Clients are built per server on demand (client_for), so there is no
+        # single client to wire here; an empty job plane simply polls nothing.
         # pull-only recovery (§8.1): running external jobs need no reconciliation
         # with anything outside — the first poll pass picks them up as-is.
         if self.agent.s.background:
@@ -69,9 +78,14 @@ class JobManager:
         if clock.now() - job["created_at"] > s.job_max_poll_duration:
             await self._fail(job, "poll_timeout", "轮询超时，任务状态未知")
             return
+        client = self.client_for(job["server"])
+        if client is None:  # server removed from the registry while the job ran
+            await self._note_error(job, JobError(0, "server_unconfigured",
+                                                 f"job server {job['server']!r} not in registry"))
+            return
         try:
-            body = await self.client.status(job["session_id"], job["origin_run_id"],
-                                            job["kind"], job["out_job_id"])
+            body = await client.status(job["session_id"], job["origin_run_id"],
+                                       job["kind"], job["out_job_id"])
         except (MCPAuthorizationLost, MCPAuthorizationRequired) as e:
             # §6.3: user lost (or never had) authorization — terminal, no delivery;
             # after re-binding the user simply starts a new job.

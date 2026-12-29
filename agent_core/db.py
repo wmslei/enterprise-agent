@@ -30,11 +30,13 @@ CREATE TABLE IF NOT EXISTS runs(
 CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id, status, run_id);
 
 -- Background jobs (docs/12 §8.2): long-running work submitted via create_job.
--- External kinds carry out_job_id (the panel handle); builtin kinds have NULL
--- system/out_job_id. No agent_user_id here: identity stays at the panel edge.
+-- External kinds carry out_job_id (the panel handle) and `server` (the job
+-- registry server that owns the kind); builtin kinds have NULL
+-- server/system/out_job_id. No agent_user_id here: identity stays at the panel edge.
 CREATE TABLE IF NOT EXISTS jobs(
   job_id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
+  server TEXT,
   system TEXT,
   session_id TEXT NOT NULL,
   origin_run_id TEXT,
@@ -69,6 +71,9 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
     cols = {r["name"] for r in await fetchall(conn, "PRAGMA table_info(runs)")}
     if cols and "origin_job_id" not in cols:
         await conn.execute("ALTER TABLE runs ADD COLUMN origin_job_id TEXT")
+    jcols = {r["name"] for r in await fetchall(conn, "PRAGMA table_info(jobs)")}
+    if jcols and "server" not in jcols:
+        await conn.execute("ALTER TABLE jobs ADD COLUMN server TEXT")
 
 
 async def connect(path: str) -> aiosqlite.Connection:

@@ -25,3 +25,8 @@ data/
 .idea/
 .vscode/
 clients/web/tsconfig.tsbuildinfo
+
+# Local MCP server registry (copy from config/mcp_servers.example.json; docs/07 §5.1)
+config/mcp_servers.json
+# Local job server registry (copy from config/jobs_servers.example.json; docs/12 §7.1)
+config/jobs_servers.json

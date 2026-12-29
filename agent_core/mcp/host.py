@@ -1,8 +1,9 @@
 """MCP host client (docs/07 §5).
 
 One connection per run: initialize with the triple headers, tools/list
-(names prefixed for the model), tools/call pass-through. Minimal JSON-RPC 2.0
-over HTTP POST — the mirror of the control plane's v1 server.
+(raw names — the ToolRouter applies the mcp__<server>__ model-facing prefix),
+tools/call pass-through. Minimal JSON-RPC 2.0 over HTTP POST — the mirror of
+the control plane's v1 server.
 """
 
 import json
@@ -11,7 +12,6 @@ import logging
 import httpx
 
 from agent_core.llm.base import ToolSpec
-from agent_core.mcp.config import TOOL_PREFIX
 
 log = logging.getLogger("agent_core")
 
@@ -70,7 +70,7 @@ class MCPConnection:
         except httpx.HTTPError as e:
             raise MCPError(f"mcp transport: {type(e).__name__}") from e
         if r.status_code == 401:
-            raise MCPError("mcp unauthorized (check K_AGENT_MCP)")
+            raise MCPError("mcp unauthorized (check the server token in the MCP registry)")
         if r.status_code >= 400:
             raise MCPError(f"mcp http {r.status_code}")
         if r.status_code == 202 or not r.content:
@@ -95,11 +95,12 @@ class MCPConnection:
         await self._rpc("notifications/initialized", notify=True)
 
     async def list_tools(self) -> list[tuple[ToolSpec, str]]:
-        """Returns (prefixed spec, remote name) pairs for the model-facing registry."""
+        """Returns (spec, remote name) pairs with the remote's raw names —
+        the caller (ToolRouter) applies the mcp__<server>__ prefix."""
         res = await self._rpc("tools/list", {})
         out = []
         for t in res.get("tools", []):
-            spec = ToolSpec(TOOL_PREFIX + t["name"], t.get("description", ""), t.get("inputSchema") or {})
+            spec = ToolSpec(t["name"], t.get("description", ""), t.get("inputSchema") or {})
             out.append((spec, t["name"]))
         return out
 
