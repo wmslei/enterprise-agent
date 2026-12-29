@@ -6,8 +6,6 @@ from datetime import datetime
 from pathlib import Path
 
 from agent_core import db
-from agent_core.jobs.tools import build_create_job
-from agent_core.mcp.host import MCPAuthorizationLost, MCPAuthorizationRequired
 from agent_core.run.wrap import new_nonce, wrap_data
 from agent_core.subagent import SubagentSpec
 from agent_core.tools.delegate import build_delegate
@@ -75,44 +73,6 @@ def build_subagent_messages(profile, user_text: str) -> list[dict]:
     ]
 
 
-async def discover_job_kinds(agent, session_id: str, run_id: str) -> list[dict]:
-    """Per-run job-kind discovery across every configured job server
-    (docs/12 §7.3, §8.3).
-
-    A capability catalog: a server's availability problems degrade to skipping
-    that server (the model simply loses its kinds for this run), while
-    authorization failures propagate exactly like the MCP tool plane's — the
-    run fails deterministically (§7.5). All servers are queried in parallel;
-    each descriptor is tagged with its `server` so create_job can namespace it
-    (job__<server>__<kind>) and route the submit back to the owning server.
-    """
-    servers = agent.job_plane.servers
-    if not servers:
-        return []
-
-    async def _one(cfg):
-        client = agent.jobs.client_for(cfg.name)
-        if client is None:
-            return []
-        try:
-            kinds = await client.kinds(session_id, run_id)
-        except (MCPAuthorizationLost, MCPAuthorizationRequired):
-            raise
-        except Exception:
-            log.warning("job kinds discovery failed for server %r; its kinds are unavailable "
-                        "for this run", cfg.name, exc_info=True)
-            return []
-        return [{**k, "server": cfg.name} for k in kinds if k.get("kind")]
-
-    results = await asyncio.gather(*(_one(c) for c in servers), return_exceptions=True)
-    out: list[dict] = []
-    for r in results:
-        if isinstance(r, BaseException):
-            raise r  # authorization failure: fail the run, like the MCP tool plane (§7.5)
-        out.extend(r)
-    return out
-
-
 async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
                          context: dict | None, on_start=None, usage: RunUsage | None = None,
                          subagent: "SubagentSpec | None" = None) -> str:
@@ -130,12 +90,13 @@ async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
     else:
         messages = await build_messages(agent, session_id, nonce, user_text)
         # Tool-plane handshake before run.started (docs/07 §5.2, docs/12 §7.3):
-        # MCP servers and job-kind discovery run in parallel; auth failures
-        # from either fail the run with no preceding run.started, availability
-        # problems degrade (MCP raises, discovery returns []).
-        router, job_kinds = await asyncio.gather(
+        # MCP servers and the create_job tool (job-kind discovery happens inside
+        # it) run in parallel; auth failures from either fail the run with no
+        # preceding run.started, availability problems degrade (MCP raises,
+        # job discovery returns []).
+        router, create_job = await asyncio.gather(
             open_tool_plane(agent, session_id, run_id, agent.tools),
-            discover_job_kinds(agent, session_id, run_id),
+            agent.jobs.create_job_tool(session_id, run_id),
         )
     if usage is None:
         usage = RunUsage()
@@ -146,7 +107,6 @@ async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
         # exists for normal runs (§9.4: discovery degradation only drops
         # external kinds). delegate is synchronous and parent-only; it merges
         # the subagent's usage into this run's usage.
-        create_job = build_create_job(agent, session_id, job_kinds)
         router = router.with_tool(create_job).with_tool(build_delegate(agent, session_id, usage))
     if on_start is not None:
         await on_start()
