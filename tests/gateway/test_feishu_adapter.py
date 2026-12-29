@@ -19,13 +19,16 @@ pytestmark = pytest.mark.anyio
 
 
 def _msg(message_id="om_1", chat_id="oc_1", chat_type="p2p", message_type="text",
-         content='{"text":"你好"}', mentions=None, sender_type="user", open_id="ou_1"):
+         content='{"text":"你好"}', mentions=None):
     return SimpleNamespace(
         message_id=message_id, chat_id=chat_id, chat_type=chat_type, message_type=message_type,
         content=content, mentions=mentions,
-        sender=SimpleNamespace(sender_type=sender_type,
-                               sender_id=SimpleNamespace(open_id=open_id)),
     )
+
+
+def _sender(sender_type="user", open_id="ou_1"):
+    return SimpleNamespace(sender_type=sender_type,
+                           sender_id=SimpleNamespace(open_id=open_id))
 
 
 def _mention(key="@_user_1", open_id="ou_bot"):
@@ -71,7 +74,7 @@ def _adapter():
 
 
 async def test_parse_direct_text():
-    ib = parse_inbound(_msg(content='{"text":"查一下年假"}'), None)
+    ib = parse_inbound(_msg(content='{"text":"查一下年假"}'), _sender(), None)
     assert ib is not None
     assert ib.channel == "feishu"
     assert ib.channel_user_id == "ou_1"
@@ -82,27 +85,27 @@ async def test_parse_direct_text():
 
 
 async def test_parse_ignores_non_text_and_app_senders():
-    assert parse_inbound(_msg(message_type="image"), None) is None
-    assert parse_inbound(_msg(sender_type="app"), None) is None
+    assert parse_inbound(_msg(message_type="image"), _sender(), None) is None
+    assert parse_inbound(_msg(), _sender(sender_type="app"), None) is None
 
 
 async def test_group_requires_bot_mention_and_strips_it():
     # no mention -> ignored
-    assert parse_inbound(_msg(chat_type="group", content='{"text":"大家看下"}'), None) is None
+    assert parse_inbound(_msg(chat_type="group", content='{"text":"大家看下"}'), _sender(), None) is None
     # with mention -> text stripped
     ib = parse_inbound(
         _msg(chat_type="group", content='{"text":" @_user_1 查一下年假"}',
-             mentions=[_mention()]), None)
+             mentions=[_mention()]), _sender(), None)
     assert ib is not None and ib.scope == "group"
     assert ib.text == "查一下年假"
     # mention of someone else only, while bot open_id is known -> ignored
     assert parse_inbound(
         _msg(chat_type="group", content='{"text":" @_user_1 帮忙"}',
-             mentions=[_mention(open_id="ou_other")]), "ou_bot") is None
+             mentions=[_mention(open_id="ou_other")]), _sender(), "ou_bot") is None
     # matching bot -> handled
     ib = parse_inbound(
         _msg(chat_type="group", content='{"text":" @_user_1 帮忙"}',
-             mentions=[_mention(open_id="ou_bot")]), "ou_bot")
+             mentions=[_mention(open_id="ou_bot")]), _sender(), "ou_bot")
     assert ib is not None and ib.text == "帮忙"
 
 
@@ -235,7 +238,7 @@ async def test_on_message_event_schedules_hub_inbound():
     adapter, _ = _adapter()
     hub = FakeHub()
     adapter.on_hub(hub)  # captures the running (test) loop
-    adapter._on_message_event(SimpleNamespace(event=SimpleNamespace(message=_msg())))
+    adapter._on_message_event(SimpleNamespace(event=SimpleNamespace(message=_msg(), sender=_sender())))
     await asyncio.sleep(0.05)
     assert len(hub.inbound) == 1
     assert hub.inbound[0].channel == "feishu"

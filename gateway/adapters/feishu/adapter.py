@@ -47,9 +47,10 @@ STATUS_TEMPLATE = {
 # actual mention list maps each key to a user (or the bot).
 
 
-def parse_inbound(message, bot_open_id: str | None) -> Optional[ChannelInbound]:
-    """im.message.receive_v1 event message -> ChannelInbound, or None to ignore.
+def parse_inbound(message, sender, bot_open_id: str | None) -> Optional[ChannelInbound]:
+    """im.message.receive_v1 event -> ChannelInbound, or None to ignore.
 
+    `sender` is the event's sender (a sibling of `message` on the event data).
     Rules: only text messages; messages sent by apps/bots are ignored (loop
     guard); group chats are only handled when the bot is @-mentioned (any
     mention counts while `bot_open_id` is unknown), and mention placeholders
@@ -57,7 +58,6 @@ def parse_inbound(message, bot_open_id: str | None) -> Optional[ChannelInbound]:
     """
     if message.message_type != "text":
         return None
-    sender = message.sender
     if sender is None or sender.sender_type != "user" or sender.sender_id is None:
         return None
     open_id = sender.sender_id.open_id
@@ -245,7 +245,7 @@ class FeishuAdapter:
 
     def _on_message_event(self, data) -> None:
         try:
-            ib = parse_inbound(data.event.message, None)
+            ib = parse_inbound(data.event.message, data.event.sender, None)
             if ib is None:
                 return
             self._schedule(self.hub.on_inbound(ib))
