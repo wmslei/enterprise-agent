@@ -31,6 +31,13 @@ agent_core/
   tools/
     registry.py      # 保留；ToolContext 改造（§5）
     builtin.py       # 删除业务工具，仅留 GENERAL（§5.3）
+    delegate.py      # 新增：delegate 同步委派 tool（12 §9.3，§5.4）
+  jobs/              # 新增：Job 机制（12 §7-§9，本文 §5.4）
+    client.py        # panel job router 客户端（kinds/submit/status）
+    tools.py         # create_job tool（kind enum 动态）
+    manager.py       # JobManager：external 轮询 + builtin 终态驱动 + 重启恢复
+    builtin.py       # builtin kind 注册表（subagent）+ 并发预算派发
+  subagent.py        # 新增：子代理 profile 注册表（12 §9.2，首发 worker）
   mcp/
     host.py          # 新增：MCP 客户端连接管理（§5）
     config.py        # 新增：注册表（v1 硬编码，§5.1）
@@ -202,6 +209,25 @@ ToolContext（tools/registry.py）改造：删除 `internal`、`core`、
 `agent_user_id` 字段，仅保留 `run_id`、`context`；MCP 工具不经
 ToolContext，直接走 mcp/host。
 
+### 5.4 run 内建 tool：create_job / delegate（12 §7-§9 回写）
+
+run 启动时与 MCP 握手**并行**做 job kinds 发现
+（`GET {HUB_JOBS_URL}/jobs/kinds`，12 §7.3）：可用性故障降级为
+空列表（本轮失去 external kind），授权故障与 MCP 面同语义传播
+（run 失败，不喂模型）。随后按 run 组装两个内建 tool：
+
+- `create_job(kind, args)`：kind enum = builtin 注册表（`subagent`，
+  恒在，发现降级不影响，12 §9.4）+ 本轮发现的 external kind；
+  description 携带各 kind 的描述与 args_schema。external kind 走
+  panel 提交 + JobManager 轮询（12 §8.1）；`subagent` 走进程内
+  builtin 执行器（12 §8.4）：detached run（不占 session 槽位、
+  抑制 message.completed、独立 `subagent_timeout`），超
+  `max_concurrent_subagent_jobs` 排队不拒绝；
+- `delegate(task, profile)`：同步委派，子代理 run 全新上下文
+  （profile instructions + 任务，不含主 session 历史），叶子 run
+  （无 create_job/delegate，深度 ≤1），usage 并入父 run；
+  失败隔离为 tool error，授权故障照常向上传播。
+
 ## 6. 配置（config.py 瘦身）
 
 保留：`db_path`、`llm_*`、`run_max_steps`、`run_timeout`、
@@ -211,6 +237,11 @@ ToolContext，直接走 mcp/host。
 新增：`agent_webhook`（默认 `http://localhost:8003/webhooks/agent`）、
 `k_agent_to_hub`、`k_to_agent`（校验入站 Bearer）、`k_agent_mcp`、
 `hub_mcp_url`（默认 `http://localhost:8003/mcp`）。
+
+Job/子代理新增（12 §13 回写）：`hub_jobs_url`（panel job router，
+置空即关闭 job 面）、`job_poll_interval`、`job_max_poll_duration`、
+`job_max_consecutive_errors`、`subagent_timeout`、
+`max_concurrent_subagent_jobs`。
 
 删除：gateway/internal 相关全部、oauth/vault、pending/notice、
 `approval_ai_summary`。开发默认密钥沿用 dev-only 前缀风格。

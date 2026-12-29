@@ -544,6 +544,21 @@ X-Session-Id）→ `tools/list`（server 按解析出的用户权限动态过滤
 
 新增"代用户行动"的第三方 MCP 前，先落地 (a)。
 
+### 6.6 Job 面与子代理（12 回写）
+
+在 MCP 工具面之外，agent 与 control plane 之间增加**Job 面**
+（12 §7-§9 定稿，实现细节以 12 为准）：
+
+- control plane 增 **job router**（`GET /jobs/kinds`、`POST
+  /jobs/submit`、`GET /jobs/status`）：kind 注册表 + 用户解析/授权
+  门禁复用（§6.1-§6.4 同规则），agent 只持服务凭证；
+- agent run 启动时并行发现 kinds，动态组装 `create_job` tool；
+  另有内建 `delegate`（同步子代理）与 builtin kind `subagent`
+  （异步子代理，进程内 detached run 执行）；
+- job 完成经**再入通道**回到 agent：control plane 侧的完成信号
+  （轮询终态）由 agent 的 JobManager 转化为一条新的会话 run，
+  复用 origin run 的 context 投递——控制面对 job 无回调、无推送。
+
 ## 7. 身份与凭证：session_id 实时解析（修订七）
 
 修订七**整体退役 run 级委托 token 机制**（修订三惰性签发 → 修订四随

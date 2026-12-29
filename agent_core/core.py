@@ -7,6 +7,7 @@ from agent_core import db
 from agent_core.config import Settings
 from agent_core.events.emitter import Emitter
 from agent_core.events.store import EventStore
+from agent_core.jobs.manager import JobManager
 from agent_core.run.queue import RunManager
 from agent_core.session import Session
 from agent_core.tools.builtin import build_registry
@@ -42,6 +43,7 @@ class Agent:
         self.llm = llm or make_llm(settings)
         self.tools = build_registry()
         self.runs = RunManager(self)
+        self.jobs = JobManager(self)
         self.events = EventStore(self.conn)
         self.emitter = Emitter(settings, self.conn, self.http)
         self._bg: list[asyncio.Task] = []
@@ -56,11 +58,14 @@ class Agent:
 
     async def start(self) -> None:
         await self.runs.interrupt_stale()
+        await self.jobs.recover()  # before recover_queued: fail orphaned subagent jobs/runs (§8.4)
         await self.runs.recover_queued()
+        await self.jobs.start()
         if self.s.background:
             self._bg = [asyncio.create_task(self.emitter.run_forever())]
 
     async def stop(self) -> None:
+        await self.jobs.stop()
         for t in self._bg:
             t.cancel()
         await asyncio.gather(*self._bg, return_exceptions=True)

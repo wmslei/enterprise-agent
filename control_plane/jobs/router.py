@@ -1,0 +1,165 @@
+"""Panel job router (docs/12 §7): agent_core → panel → internal task API.
+
+Layer-one surface (docs/12 §7.1), same auth shape as /mcp:
+  GET  /jobs/kinds                       → kinds the resolved user may use
+  POST /jobs/submit       {kind, args}   → {out_job_id, kind}
+  GET  /jobs/status?kind=&out_job_id=    → {status, result?, error?}
+
+Auth: `Authorization: Bearer ${K_AGENT_MCP}` + `X-Session-Id`/`X-Run-Id` pair.
+Every request resolves the user live (never cached), gates on the kind's system
+vault status, and forwards with the user's vault token (docs/12 §7.2). The
+panel is stateless for jobs — persistence lives in agent_core (§8.2).
+"""
+
+import logging
+
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
+
+from common.errors import ApiError
+from control_plane.errors import AuthorizationLost, InternalError, Unavailable
+from control_plane.jobs.registry import JOB_KINDS, JobKind, get_kind
+
+log = logging.getLogger("control_plane")
+
+router = APIRouter()
+
+
+def _err(status: int, error: str, **extra) -> JSONResponse:
+    return JSONResponse({"error": error, **extra}, status_code=status)
+
+
+async def _authenticate(hub, request: Request):
+    """Bearer + session/run pair check; returns (session_id, run_id)."""
+    if request.headers.get("Authorization", "") != f"Bearer {hub.s.k_agent_mcp}":
+        await hub.audit.write(None, "jobs", "security.invalid_credentials")
+        raise ApiError(401, "unauthorized", "invalid or missing bearer token")
+    session_id = request.headers.get("X-Session-Id")
+    run_id = request.headers.get("X-Run-Id")
+    if not session_id or not run_id:  # must appear as a pair (docs/05 §7.2)
+        raise ApiError(400, "bad_request", "X-Session-Id and X-Run-Id are required together")
+    return session_id, run_id
+
+
+async def _resolve(hub, session_id: str, run_id: str):
+    try:
+        return await hub.mcp_resolver.resolve(session_id, run_id)
+    except AuthorizationLost:
+        await hub.audit.write(None, "jobs", "authorization_lost", session_id)
+        return None
+
+
+async def _gate(hub, uid: str, kind: JobKind, actor: str):
+    """Per-system vault gate (docs/10 §7). Returns an error response, or None
+    when the user may proceed (vault status == active)."""
+    vstatus = await hub.vault.status(uid, kind.system)
+    if vstatus in (None, "pending_bind"):
+        ticket = await hub.identity.create_ticket("bind", kind.system, agent_user_id=uid)
+        bind_url = f"{hub.s.hub_public_url}/oauth/bind?ticket={ticket}"
+        await hub.audit.write(uid, actor, "job.authorization_required", kind.kind,
+                              {"status": "authorization_required", "system": kind.system})
+        return _err(403, "authorization_required", system=kind.system, bind_url=bind_url)
+    if vstatus == "revoked":
+        await hub.audit.write(uid, actor, "job.authorization_lost", kind.kind, {"status": "authorization_lost"})
+        return _err(403, "authorization_lost")
+    return None
+
+
+async def _forward_error(hub, uid: str, actor: str, kind: JobKind, e: Exception):
+    if isinstance(e, AuthorizationLost):
+        await hub.audit.write(uid, actor, "job.authorization_lost", kind.kind, {"status": "authorization_lost"})
+        return _err(403, "authorization_lost")
+    if isinstance(e, Unavailable):
+        await hub.audit.write(uid, actor, "job.unavailable", kind.kind, {"status": "unavailable"})
+        return _err(503, "unavailable")
+    if isinstance(e, InternalError):
+        await hub.audit.write(uid, actor, "job.internal_error", kind.kind, {"status": f"http_{e.status}"})
+        if e.status == 404:
+            return _err(404, "not_found")
+        return _err(502, "internal_error")
+    log.exception("job forward failed for kind %s", kind.kind)
+    return _err(502, "internal_error")
+
+
+@router.get("/jobs/kinds")
+async def list_kinds(request: Request):
+    hub = request.app.state.hub
+    session_id, run_id = await _authenticate(hub, request)
+    user = await _resolve(hub, session_id, run_id)
+    if user is None:
+        return _err(403, "authorization_lost")
+
+    # per-user filtering (docs/12 §7.3): only kinds whose system is bound+active.
+    out = []
+    for kind in JOB_KINDS:
+        if await hub.vault.status(user.agent_user_id, kind.system) == "active":
+            out.append({"kind": kind.kind, "description": kind.description,
+                        "args_schema": kind.args_schema(), "system": kind.system})
+    return JSONResponse({"kinds": out})
+
+
+@router.post("/jobs/submit")
+async def submit(request: Request):
+    hub = request.app.state.hub
+    session_id, run_id = await _authenticate(hub, request)
+    user = await _resolve(hub, session_id, run_id)
+    if user is None:
+        return _err(403, "authorization_lost")
+
+    try:
+        body = await request.json()
+    except ValueError:
+        return _err(400, "bad_request", message="invalid json body")
+    if not isinstance(body, dict):
+        return _err(400, "bad_request", message="body must be an object")
+
+    kind = get_kind(body.get("kind", "")) if isinstance(body.get("kind"), str) else None
+    if kind is None:
+        return _err(400, "bad_request", message=f"unknown job kind: {body.get('kind')!r}")
+    args = body.get("args") or {}
+    if not isinstance(args, dict):
+        return _err(400, "bad_request", message="args must be an object")
+    try:
+        args = kind.args_model.model_validate(args).model_dump(exclude_none=True)
+    except ValidationError:
+        return _err(400, "bad_request", message="args do not match the kind schema")
+
+    actor = f"jobs:{user.run_id}"
+    denied = await _gate(hub, user.agent_user_id, kind, actor)
+    if denied is not None:
+        return denied
+
+    try:
+        out = await hub.systems.for_user(user.agent_user_id, kind.system).request(
+            "POST", kind.submit_path, json={"kind": kind.kind, "args": args})
+        await hub.audit.write(user.agent_user_id, actor, "job.submit", kind.kind, {"status": "ok"})
+        return JSONResponse({"out_job_id": out["task_id"], "kind": kind.kind})
+    except Exception as e:  # AuthorizationLost / InternalError / Unavailable / other
+        return await _forward_error(hub, user.agent_user_id, actor, kind, e)
+
+
+@router.get("/jobs/status")
+async def status(request: Request, kind: str = Query(...), out_job_id: str = Query(...)):
+    hub = request.app.state.hub
+    session_id, run_id = await _authenticate(hub, request)
+    user = await _resolve(hub, session_id, run_id)
+    if user is None:
+        return _err(403, "authorization_lost")
+
+    jd = get_kind(kind)
+    if jd is None:
+        return _err(400, "bad_request", message=f"unknown job kind: {kind!r}")
+
+    actor = f"jobs:{user.run_id}"
+    denied = await _gate(hub, user.agent_user_id, jd, actor)
+    if denied is not None:
+        return denied
+
+    try:
+        out = await hub.systems.for_user(user.agent_user_id, jd.system).request(
+            "GET", jd.status_path.format(out_job_id=out_job_id))
+        await hub.audit.write(user.agent_user_id, actor, "job.status", jd.kind, {"status": out.get("status")})
+        return JSONResponse(out)
+    except Exception as e:
+        return await _forward_error(hub, user.agent_user_id, actor, jd, e)

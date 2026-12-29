@@ -16,6 +16,7 @@ from mock_internal.hr.api import build_router as build_hr_router
 from mock_internal.seed import ensure_oauth_clients
 from mock_internal.users import build_router as build_users_router
 from mock_internal.docs.api import router as docs_router
+from mock_internal.tasks.api import router as tasks_router
 from mock_internal.events.outbox import Worker
 
 TEMPLATES = Path(__file__).parent / "admin" / "templates"
@@ -48,6 +49,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(build_users_router("oa"), prefix="/oa")
     app.include_router(approvals_router, prefix="/oa")
     app.include_router(docs_router, prefix="/oa")
+    app.include_router(tasks_router, prefix="/oa")
     # HR: login/oauth + employee read API under /hr (no admin UI in v1)
     app.include_router(build_oauth_router("hr"), prefix="/hr")
     app.include_router(build_users_router("hr"), prefix="/hr")

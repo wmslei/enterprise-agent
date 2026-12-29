@@ -400,9 +400,13 @@ outbox/gateway —— 投递（已有，不变）
   再入通道入队主 agent run（§6）→ 主 agent 组织投递；
 - **恢复**：进程重启时 running 的子代理 job 对应 run 已死 → 直接标
   failed(interrupted)，**不复跑**（子代理无副作用幂等保证，复跑可能
-  重复执行动作）；
-- token 消耗并入 origin run 的 RunUsage；深度 ≤1（子代理 run 内不再
-  提供 create_job(kind=subagent)）。
+  重复执行动作）；submitted（超预算排队中）同样终止，失败通知照常入队；
+- token 消耗：同步 delegate 并入父 run 的 RunUsage（§2.3）；**异步
+  子代理无法并入**——origin run 早已终态，无法追改其 usage 事件。
+  实现偏差（v1 接受）：detached run 自带 run.succeeded/failed 的
+  usage，成本统计按 run 汇总时天然覆盖；
+- 深度 ≤1：子代理 run 内**既不提供 create_job 也不提供 delegate**，
+  是真正的叶子（§2.4 同）。
 
 ## 9. Tool 契约：delegate / create_job / profile
 
@@ -620,7 +624,7 @@ cancel 通知内部系统、waiting 状态、job 重试策略（失败即终态�
 |------|------|
 | control_plane/jobs/（新） | panel job router：kind 注册表（描述符声明在 panel，沿用 tools/hr.py、oa.py 先例）+ 三端点（kinds/submit/status）+ resolve/vault gate/审计复用 + 用户 token 转发 handler |
 | agent_core/db.py | SCHEMA 增 jobs 表；runs 表增 origin_job_id 列（detached 子代理 run 标记） |
-| agent_core/config.py | job 配置：panel job router 地址、poll_interval、max_poll_duration、max_consecutive_errors；subagent_timeout、max_concurrent_subagent_jobs、max_concurrent_delegates；profiles（§9.2，首发 worker） |
+| agent_core/config.py | job 配置：panel job router 地址、poll_interval、max_poll_duration、max_consecutive_errors；subagent_timeout、max_concurrent_subagent_jobs、max_concurrent_delegates（**v1 未实现**：delegate 串行，无需并发上限）；profiles（§9.2，首发 worker） |
 | agent_core/run/loop.py | run_tools_loop 增内建 tool：create_job（kind enum = builtin 注册表 + §7.3 发现结果）、delegate（同步委派）；kinds 发现与 MCP 连接并行 |
 | agent_core/job/（新） | JobManager worker、panel job client（kinds/submit/status，授权错误翻译同 MCP host）、builtin 执行器（§8.4）、再入通道 |
 | agent_core/run/queue.py | RunManager.submit 暴露给 JobManager 做完成入队（绕过 queue_max 的入口）；detached run 不占 one-run-per-session 槽位；子代理 run 抑制 message.completed |

@@ -35,5 +35,18 @@ class Registry:
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
 
+    def with_tool(self, tool: Tool) -> "Registry":
+        """A copy with one extra tool (docs/12 §8.3: per-run create_job)."""
+        return Registry([*self._tools.values(), tool])
+
+    def without(self, *names: str) -> "Registry":
+        """A copy minus tools — subagent runs are leaves (docs/12 §8.4)."""
+        drop = set(names)
+        return Registry([t for n, t in self._tools.items() if n not in drop])
+
+    def only(self, names: set[str]) -> "Registry":
+        """A copy keeping only these tools (profile tool whitelist, docs/12 §9.2)."""
+        return Registry([t for n, t in self._tools.items() if n in names])
+
     def specs(self) -> list[ToolSpec]:
         return [t.spec() for t in self._tools.values()]
