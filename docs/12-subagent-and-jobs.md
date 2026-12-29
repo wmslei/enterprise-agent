@@ -53,8 +53,9 @@ handoff 被否决的核心原因：历史/身份全量传递与本项目"主 age
   （create_job(kind=subagent)，§2.4），两者可在同一条消息里混用。
 - 真正的 fire-and-forget（不阻塞、结果走别的通道）是**另一件事**，见 §5
   的 Job 机制；常规子代理不需要它。
-- **v1 现实**：run_tools_loop 现为顺序 for 循环（loop.py），多个
-  delegate 顺序执行——语义相同只是慢；并发化是局部改动，设计不变。
+- **已实现**：run_tools_loop 对同一条 assistant 消息的批内 delegate
+  调用 gather 并发（信号量上限 max_concurrent_delegates，超限排队）；
+  普通 tool 照常顺序；tool result 仍按原 tool_call 顺序回填。
 
 ### 2.3 v1 落地要点（delegation）
 
@@ -63,7 +64,7 @@ handoff 被否决的核心原因：历史/身份全量传递与本项目"主 age
 - 深度 ≤1（子代理不能再派生）；
 - v1 用临时子代理（parent_run_id 关联即可），不做持久化子代理树；
 - 子代理 token 消耗并入父 run 的 RunUsage；
-- v1 串行执行 delegate 调用，并行留后续（§2.2）。
+- delegate 调用批内并发（上限 max_concurrent_delegates，§2.2）。
 
 ### 2.4 异步变体：subagent 作为 builtin job kind
 
@@ -624,7 +625,7 @@ cancel 通知内部系统、waiting 状态、job 重试策略（失败即终态�
 |------|------|
 | control_plane/jobs/（新） | panel job router：kind 注册表（描述符声明在 panel，沿用 tools/hr.py、oa.py 先例）+ 三端点（kinds/submit/status）+ resolve/vault gate/审计复用 + 用户 token 转发 handler |
 | agent_core/db.py | SCHEMA 增 jobs 表；runs 表增 origin_job_id 列（detached 子代理 run 标记） |
-| agent_core/config.py | job 配置：panel job router 地址、poll_interval、max_poll_duration、max_consecutive_errors；subagent_timeout、max_concurrent_subagent_jobs、max_concurrent_delegates（**v1 未实现**：delegate 串行，无需并发上限）；profiles（§9.2，首发 worker） |
+| agent_core/config.py | job 配置：panel job router 地址、poll_interval、max_poll_duration、max_consecutive_errors；subagent_timeout、max_concurrent_subagent_jobs、max_concurrent_delegates（§2.2 批内并发上限）；profiles（§9.2，首发 worker，代码内注册表） |
 | agent_core/run/loop.py | run_tools_loop 增内建 tool：create_job（kind enum = builtin 注册表 + §7.3 发现结果）、delegate（同步委派）；kinds 发现与 MCP 连接并行 |
 | agent_core/job/（新） | JobManager worker、panel job client（kinds/submit/status，授权错误翻译同 MCP host）、builtin 执行器（§8.4）、再入通道 |
 | agent_core/run/queue.py | RunManager.submit 暴露给 JobManager 做完成入队（绕过 queue_max 的入口）；detached run 不占 one-run-per-session 槽位；子代理 run 抑制 message.completed |

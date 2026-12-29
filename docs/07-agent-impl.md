@@ -226,7 +226,9 @@ run 启动时与 MCP 握手**并行**做 job kinds 发现
 - `delegate(task, profile)`：同步委派，子代理 run 全新上下文
   （profile instructions + 任务，不含主 session 历史），叶子 run
   （无 create_job/delegate，深度 ≤1），usage 并入父 run；
-  失败隔离为 tool error，授权故障照常向上传播。
+  失败隔离为 tool error，授权故障照常向上传播。同一条 assistant
+  消息内的多个 delegate 批内并发（上限 `max_concurrent_delegates`，
+  普通 tool 照常顺序，结果按 tool_call 顺序回填，12 §2.2）。
 
 ## 6. 配置（config.py 瘦身）
 
@@ -241,7 +243,7 @@ run 启动时与 MCP 握手**并行**做 job kinds 发现
 Job/子代理新增（12 §13 回写）：`hub_jobs_url`（panel job router，
 置空即关闭 job 面）、`job_poll_interval`、`job_max_poll_duration`、
 `job_max_consecutive_errors`、`subagent_timeout`、
-`max_concurrent_subagent_jobs`。
+`max_concurrent_subagent_jobs`、`max_concurrent_delegates`。
 
 删除：gateway/internal 相关全部、oauth/vault、pending/notice、
 `approval_ai_summary`。开发默认密钥沿用 dev-only 前缀风格。

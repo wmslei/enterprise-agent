@@ -172,13 +172,39 @@ async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
                             "function": {"name": c.name, "arguments": json.dumps(c.arguments, ensure_ascii=False)}}
                            for c in resp.tool_calls],
         })
-        for c in resp.tool_calls:
-            if c.name in remote_names:
-                result = await mcp.call(remote_names[c.name], c.arguments, context)
-            else:
-                result, _status = await _call_tool(registry, ctx, c)
+        # Batch semantics (docs/12 §2.2): delegate calls within one assistant
+        # message run concurrently (capped by max_concurrent_delegates, excess
+        # waits on the semaphore); other tools run sequentially. Tool results
+        # are appended in the original tool_call order either way.
+        results: dict[int, dict] = {}
+        tasks: dict[int, asyncio.Task] = {}
+        sem = asyncio.Semaphore(agent.s.max_concurrent_delegates)
+
+        async def _capped(call_):
+            async with sem:
+                return await _call_tool(registry, ctx, call_)
+
+        try:
+            for i, c in enumerate(resp.tool_calls):
+                if c.name == "delegate":
+                    tasks[i] = asyncio.create_task(_capped(c))
+                elif c.name in remote_names:
+                    results[i] = await mcp.call(remote_names[c.name], c.arguments, context)
+                else:
+                    results[i], _status = await _call_tool(registry, ctx, c)
+            if tasks:
+                done = await asyncio.gather(*tasks.values(), return_exceptions=True)
+                for i, r in zip(tasks, done):
+                    if isinstance(r, BaseException):
+                        raise r  # auth failures propagate; other errors are isolated in the tool
+                    results[i] = r
+        except BaseException:
+            for t in tasks.values():
+                t.cancel()
+            raise
+        for i, c in enumerate(resp.tool_calls):
             messages.append({"role": "tool", "tool_call_id": c.id,
-                             "content": wrap_data(nonce, f"tool.{c.name}", json.dumps(result, ensure_ascii=False))})
+                             "content": wrap_data(nonce, f"tool.{c.name}", json.dumps(results[i], ensure_ascii=False))})
     return STEP_LIMIT_TEXT
 
 

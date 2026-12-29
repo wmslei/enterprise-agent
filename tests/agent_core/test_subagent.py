@@ -13,6 +13,7 @@ import pytest
 from common import clock
 
 from agent_core import db
+from agent_core.llm.base import LLMResponse, ToolCall
 from agent_core.llm.mock import MockLLM, call, text
 from common.ids import new_id
 from common.models import AgentMessageIn
@@ -246,6 +247,61 @@ async def test_delegate_sequential_results_and_usage_merge(sagent):
     # the delegate spec exposes the profile enum
     spec = next(t for t in sagent.llm.parent.calls[0][1] if t.name == "delegate")
     assert spec.parameters["properties"]["profile"]["enum"] == ["worker"]
+
+
+async def test_delegates_in_one_batch_run_concurrently(sagent):
+    """Two delegate calls in ONE assistant message overlap (§2.2): each sub
+    blocks until both have started; sequential execution would deadlock the
+    first sub into the wait_for timeout and fail the assertion."""
+    gate = asyncio.Event()
+    started = 0
+
+    async def sub_handler(messages, tools):
+        nonlocal started
+        started += 1
+        if started == 2:
+            gate.set()
+        await asyncio.wait_for(gate.wait(), timeout=5)
+        return text("ok")
+
+    sagent.llm.parent.script = [
+        LLMResponse(tool_calls=[
+            ToolCall(id="d1", name="delegate", arguments={"task": "查 A"}),
+            ToolCall(id="d2", name="delegate", arguments={"task": "查 B"}),
+        ]),
+        text("两个都完成了"),
+    ]
+    sagent.llm.sub.script = [sub_handler, sub_handler]
+    run_id = await submit(sagent, "并发查两件事", "k1", context=CTX)
+    await sagent.runs.drain()
+
+    row = await run_row(sagent, run_id)
+    assert row["status"] == "succeeded" and row["error"] is None
+    tool_msgs = [m for m in sagent.llm.parent.calls[-1][0] if m["role"] == "tool"]
+    assert len(tool_msgs) == 2
+    assert all('"ok"' in m["content"] or "ok" in m["content"] for m in tool_msgs)
+
+
+async def test_mixed_batch_results_keep_call_order(sagent):
+    """Mixed batch: delegate runs concurrently, other tools sequentially,
+    tool results still appended in the original tool_call order (§2.2)."""
+    sagent.llm.parent.script = [
+        LLMResponse(tool_calls=[
+            ToolCall(id="d1", name="delegate", arguments={"task": "查 A"}),
+            ToolCall(id="t1", name="get_current_time", arguments={}),
+        ]),
+        text("完成"),
+    ]
+    sagent.llm.sub.script = [text("结果A")]
+    run_id = await submit(sagent, "混合批次", "k1", context=CTX)
+    await sagent.runs.drain()
+
+    row = await run_row(sagent, run_id)
+    assert row["status"] == "succeeded" and row["error"] is None
+    tool_msgs = [m for m in sagent.llm.parent.calls[-1][0] if m["role"] == "tool"]
+    assert len(tool_msgs) == 2
+    assert "结果A" in tool_msgs[0]["content"]  # d1 first, despite being a task
+    assert "tool.get_current_time" in tool_msgs[1]["content"]
 
 
 async def test_delegate_failure_isolated(sagent):

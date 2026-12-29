@@ -34,6 +34,7 @@ class Settings:
     job_max_consecutive_errors: int = 5       # poll failures are not job failures until this cap
     subagent_timeout: float = 600.0           # budget for detached subagent runs (docs/12 §8.4)
     max_concurrent_subagent_jobs: int = 2     # concurrent detached subagents; excess waits as 'submitted'
+    max_concurrent_delegates: int = 2         # cap on concurrent delegate calls within one batch (docs/12 §2.2)
     background: bool = True  # start background loops (event emitter, job poller)
 
     def __post_init__(self):
@@ -60,6 +61,7 @@ class Settings:
             "job_max_consecutive_errors": "JOB_MAX_CONSECUTIVE_ERRORS",
             "subagent_timeout": "SUBAGENT_TIMEOUT",
             "max_concurrent_subagent_jobs": "MAX_CONCURRENT_SUBAGENT_JOBS",
+            "max_concurrent_delegates": "MAX_CONCURRENT_DELEGATES",
         }
         types = {f.name: f.type for f in fields(cls)}
         kwargs = {}
