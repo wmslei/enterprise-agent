@@ -38,6 +38,8 @@ class JobServerConfig:
     name: str
     url: str
     token: str
+    mode: str = "poll"           # "poll" | "webhook" (docs/12 §7.4)
+    webhook_secret: str = ""     # required when mode == "webhook"
 
 
 class JobsConfigError(ValueError):
@@ -69,8 +71,17 @@ def parse_servers(raw) -> list[JobServerConfig]:
         token = entry.get("token", "")
         if not isinstance(token, str):
             raise JobsConfigError(f"server {name!r}: 'token' must be a string")
+        mode = entry.get("mode", "poll")
+        if mode not in ("poll", "webhook"):
+            raise JobsConfigError(f"server {name!r}: 'mode' must be 'poll' or 'webhook'")
+        webhook_secret = entry.get("webhook_secret", "")
+        if not isinstance(webhook_secret, str):
+            raise JobsConfigError(f"server {name!r}: 'webhook_secret' must be a string")
+        if mode == "webhook" and not webhook_secret:
+            raise JobsConfigError(f"server {name!r}: mode 'webhook' requires a non-empty 'webhook_secret'")
         seen.add(name)
-        out.append(JobServerConfig(name=name, url=url, token=token))
+        out.append(JobServerConfig(name=name, url=url, token=token,
+                                   mode=mode, webhook_secret=webhook_secret))
     return out
 
 

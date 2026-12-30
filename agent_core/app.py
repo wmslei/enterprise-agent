@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from agent_core import db
 from agent_core.config import Settings
 from agent_core.core import Agent
+from agent_core.jobs.webhook import router as job_webhook_router
 from common.errors import ApiError, install_error_handlers
 from common.models import AgentMessageIn
 
@@ -95,6 +96,10 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None) -> 
         return {"events": events}
 
     app.include_router(command)
+    # Job status webhooks (docs/12 §7.4): external job servers authenticate
+    # with per-server secrets, not the agent bearer token, so this router is
+    # mounted separately from `command`.
+    app.include_router(job_webhook_router)
     app.state.agent = agent  # may be replaced by lifespan
     install_error_handlers(app)
     return app

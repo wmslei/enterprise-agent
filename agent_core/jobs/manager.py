@@ -44,6 +44,15 @@ class JobManager:
                 return JobClient(self.agent.http, cfg.url, cfg.token)
         return None
 
+    def _mode_for(self, server: str | None) -> str:
+        """Registry mode of a job's server (docs/12 §7.4). Unknown servers
+        degrade to 'poll' — their client_for is None, which the poll path
+        already handles as server_unconfigured."""
+        for cfg in self.agent.job_plane.servers:
+            if cfg.name == server:
+                return cfg.mode
+        return "poll"
+
     async def discover_kinds(self, session_id: str, run_id: str) -> list[dict]:
         """Per-run job-kind discovery across every configured job server
         (docs/12 §7.3, §8.3).
@@ -126,9 +135,17 @@ class JobManager:
 
     async def _poll_one(self, job: dict) -> None:
         s = self.agent.s
+        mode = self._mode_for(job["server"])
         if clock.now() - job["created_at"] > s.job_max_poll_duration:
-            await self._fail(job, "poll_timeout", "轮询超时，任务状态未知")
+            # Safety net for both modes: a webhook that never arrives (or a
+            # poll that keeps failing past the budget) must not hang forever.
+            if mode == "webhook":
+                await self._fail(job, "webhook_timeout", "回调超时，任务状态未知")
+            else:
+                await self._fail(job, "poll_timeout", "轮询超时，任务状态未知")
             return
+        if mode == "webhook":
+            return  # status arrives via POST /webhook/jobs/<server> (§7.4)
         client = self.client_for(job["server"])
         if client is None:  # server removed from the registry while the job ran
             await self._note_error(job, JobError(0, "server_unconfigured",
@@ -224,6 +241,19 @@ class JobManager:
                 await self._deliver(job, f"job {job['kind']} {job['job_id']} 已失败：进程重启，任务已终止")
 
     # --- terminal transitions (§6.2 idempotent: rowcount=1 gates delivery) --------
+
+    async def apply_callback(self, job: dict, status: str, body: dict) -> None:
+        """Apply a webhook callback to a running job (docs/12 §7.4).
+
+        The terminal transitions are the same conditional updates the poll
+        path uses, so a replayed or late callback (job already terminal)
+        changes nothing and never double-delivers. 'running' is a no-op.
+        """
+        if status == "succeeded":
+            await self._succeed(job, body.get("result"))
+        elif status == "failed":
+            err = body.get("error") or "failed"
+            await self._fail(job, err, err)
 
     async def _succeed(self, job: dict, result) -> None:
         now = clock.now()

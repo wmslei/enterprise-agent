@@ -60,6 +60,40 @@ def test_parse_tolerates_missing_token():
     assert servers[0].token == ""
 
 
+# --- webhook mode (docs/12 §7.4) -------------------------------------------------------------
+
+def test_parse_defaults_to_poll_mode():
+    servers = parse_servers({"servers": [_one()]})
+    assert servers[0].mode == "poll"
+    assert servers[0].webhook_secret == ""
+
+
+def test_parse_webhook_mode_with_secret():
+    raw = {"servers": [{"name": "a", "url": "http://a/jobs", "token": "t",
+                        "mode": "webhook", "webhook_secret": "s3cret"}]}
+    servers = parse_servers(raw)
+    assert servers[0].mode == "webhook" and servers[0].webhook_secret == "s3cret"
+
+
+def test_parse_webhook_mode_requires_secret():
+    raw = {"servers": [{"name": "a", "url": "http://a/jobs", "mode": "webhook"}]}
+    with pytest.raises(JobsConfigError, match="webhook_secret"):
+        parse_servers(raw)
+
+
+def test_parse_rejects_unknown_mode():
+    raw = {"servers": [{"name": "a", "url": "http://a/jobs", "mode": "push"}]}
+    with pytest.raises(JobsConfigError, match="mode"):
+        parse_servers(raw)
+
+
+def test_parse_poll_mode_may_carry_ignored_secret():
+    # a secret on a poll server is harmless (e.g. mid-migration configs)
+    raw = {"servers": [{"name": "a", "url": "http://a/jobs",
+                        "webhook_secret": "s3cret"}]}
+    assert parse_servers(raw)[0].mode == "poll"
+
+
 def test_load_servers_raises_on_missing_file(tmp_path):
     with pytest.raises(OSError):
         load_servers(tmp_path / "absent.json")

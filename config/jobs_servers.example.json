@@ -3,7 +3,9 @@
     {
       "name": "hub",
       "url": "http://localhost:8003/jobs",
-      "token": "dev-only-agent-to-hub-jobs-key"
+      "token": "dev-only-agent-to-hub-jobs-key",
+      "mode": "webhook",
+      "webhook_secret": "dev-only-hub-webhook-key"
     }
   ]
 }
