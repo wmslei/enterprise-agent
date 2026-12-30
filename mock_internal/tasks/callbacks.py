@@ -6,8 +6,10 @@ and the task settles on read. In webhook mode agent_core stops polling, so a
 worker here does the two jobs that used to happen at GET time:
 
 1. settle due tasks (the same idempotent conditional UPDATE as service._settle)
-2. POST the terminal status to the configured agent webhook, authenticated
-   with the X-Webhook-Secret header, retrying with the outbox's backoff shape.
+2. POST the terminal status to the configured webhook URL — in the target
+   topology this is the control plane's relay edge (docs/12 §7.6), which
+   validates the X-Webhook-Secret header and forwards to agent_core over the
+   intranet — retrying with the outbox's backoff shape.
 
 The whole module is inert unless Settings.jobs_webhook_url is set, so poll
 mode deployments see zero behavior change (the tasks table's notify columns

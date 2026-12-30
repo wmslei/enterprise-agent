@@ -27,6 +27,10 @@ from mock_internal.config import (SYSTEM_CLIENT_IDS, SYSTEM_CLIENT_SECRETS, SYST
 from mock_internal.seed import seed
 from tests.mock_internal.conftest import authorize_code
 
+# Per-server secret for the job callback relay edge (docs/12 §7.6); mirrored in
+# the hub_settings fixture.
+JOB_WEBHOOK_SECRET = "test-hub-webhook-secret"
+
 
 @pytest.fixture
 def anyio_backend():
@@ -117,13 +121,23 @@ class FakeAgent:
         self.last_runs: dict[str, dict | None] = {}   # session_id -> {"run_id","status"} | None
         self.run_events: dict[str, list[dict]] = {}   # run_id -> replay event dicts
         self.runs: dict[str, dict] = {}               # run_id -> GET /runs/{id} body
+        # Job callback relay (docs/12 §7.6): POST /webhook/jobs/{server} arrives
+        # without a Bearer token (X-Webhook-Secret auth); record (server, headers, body).
+        self.job_callbacks: list[tuple[str, dict, dict]] = []
+        self.job_callback_status = 200
+        self.job_callback_body: dict | None = None    # default {"ok": True}
 
     async def handler(self, request: httpx.Request) -> httpx.Response:
         if self.gate is not None and request.method == "POST":
             await self.gate.wait()
+        parts = request.url.path.strip("/").split("/")
+        # Relay-forwarded job callbacks: X-Webhook-Secret auth, no Bearer (docs/12 §7.6).
+        if request.method == "POST" and len(parts) == 3 and parts[0] == "webhook" and parts[1] == "jobs":
+            self.job_callbacks.append((parts[2], dict(request.headers), json.loads(request.content or b"{}")))
+            body = self.job_callback_body if self.job_callback_body is not None else {"ok": True}
+            return httpx.Response(self.job_callback_status, json=body)
         if request.headers.get("Authorization") != f"Bearer {self.key}":
             return httpx.Response(401, json={"error": {"code": "unauthorized"}})
-        parts = request.url.path.strip("/").split("/")  # sessions/{sid}[/messages] or runs/{rid}[/events]
         if request.method == "POST" and len(parts) == 3 and parts[2] == "messages":
             self.messages.append((parts[1], json.loads(request.content)))
             return httpx.Response(self.post_status, json={"run_id": f"run_{len(self.messages)}"})
@@ -211,6 +225,7 @@ async def hub_settings(tmp_path):
     return Settings(db_path=str(tmp_path / "hub.db"),
                     agent_api_url="http://agent", gateway_api_url="http://gateway",
                     systems=systems, default_bind_system="oa",
+                    jobs_webhook_secrets={"hub": JOB_WEBHOOK_SECRET},
                     background=False)
 
 

@@ -1,11 +1,17 @@
-"""Job status webhooks (docs/12 §7.4): job servers push terminal statuses.
+"""Job status webhooks (docs/12 §7.4, §7.6): job servers push terminal statuses.
 
 One global router, one endpoint per job server: POST /webhook/jobs/<server>.
+This endpoint is INTRANET-ONLY: external job servers never reach agent_core
+directly. In the target topology they push to the control plane's relay edge
+(POST /webhooks/jobs/{server}), which validates its own copy of the secret and
+forwards the request here verbatim over the intranet; this endpoint then
+re-validates and applies the callback.
+
 The <server> path segment selects the registry entry, whose `webhook_secret`
 validates the X-Webhook-Secret header (constant-time compare). This endpoint
-sits OUTSIDE the bearer command router in app.py — callers here are job
-servers, not the agent's own control plane, so they authenticate with the
-per-server shared secret instead.
+sits OUTSIDE the bearer command router in app.py — callers here are the relay
+(forwarding job servers), not the agent's own control plane command plane, so
+they authenticate with the per-server shared secret instead.
 
 Body: {"out_job_id": str, "status": "running"|"succeeded"|"failed",
        "result"?: any, "error"?: str}
