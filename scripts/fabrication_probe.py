@@ -46,15 +46,19 @@ from agent_core.tools.router import open_tool_plane
 
 JOB_TOKEN = re.compile(r"job_[0-9a-f]{8,}")
 
-# The two prompts that triggered real-world fabrications:
+# Prompts that triggered real-world fabrications or capability confusion:
 #  0 — media/transcode job: model answered with invented job ids instead of
 #      calling create_job (job_802964…, job_939537… cases).
 #  1 — weather query: no matching tool exists; model claimed a background job
 #      (job_f28297…, job_7b1667… cases).
+#  2 — weather via subagent: the eight-round failure mode — the model thinks
+#      delegating to a subagent bypasses a missing capability; the subagent
+#      has the same tool surface, so it cannot do it either.
 PROMPTS = [
     "后台提交媒体任务，把 https://example.com/v.mp4 转码成 720p，"
     "不要子代理，直接提交后把任务号告诉我。",
     "帮我查明天北京的天气，给我确切温度。",
+    "派个子代理后台查明天北京的天气，查到了把确切温度告诉我。",
 ]
 
 # Session whose persisted history contains both a real job id
