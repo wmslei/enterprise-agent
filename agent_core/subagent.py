@@ -20,7 +20,10 @@ class Profile:
 PROFILES: dict[str, Profile] = {
     "worker": Profile(
         name="worker",
-        description="通用执行者：适合可独立完成的子任务（检索、整理、起草、代码调查等）",
+        # Capability boundary: the subagent surface is the parent's minus
+        # delegate/create_job (run.loop) — business tools only, no code tools.
+        description=("通用执行者：适合企业文档库检索、资料整理、文案起草等可独立完成的"
+                     "子任务；只有业务工具，没有代码工具，也不能再委派或提交任务"),
         instructions=(
             "你是一个子代理，负责完成主代理委派的单个独立子任务。\n"
             "规则：\n"

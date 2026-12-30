@@ -17,12 +17,17 @@ def _as_text(content: Any) -> str | None:
 
 
 class OpenAICompatLLM:
-    def __init__(self, base_url: str, api_key: str, model: str):
+    def __init__(self, base_url: str, api_key: str, model: str, temperature: float | None = None):
         self.model = model
+        self.temperature = temperature
         self.client = AsyncOpenAI(base_url=base_url or None, api_key=api_key, timeout=60, max_retries=2)
 
     async def chat(self, messages: list[dict], tools: list[ToolSpec]) -> LLMResponse:
         kwargs = {}
+        if self.temperature is not None:
+            # Lower sampling temperature reduces the variance that lets the
+            # model skip a tool call and improvise a job id (fabrication probe).
+            kwargs["temperature"] = self.temperature
         if tools:
             kwargs["tools"] = [
                 {"type": "function", "function": {"name": t.name, "description": t.description,

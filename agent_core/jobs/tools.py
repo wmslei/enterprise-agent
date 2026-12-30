@@ -28,6 +28,7 @@ log = logging.getLogger("agent_core")
 CREATE_JOB_DESCRIPTION = (
     "提交长耗时后台任务，立即返回 job_id；任务完成后会自动通知你，由你组织对用户的投递。"
     "适用于等不起的任务；等得起的短子任务优先用 delegate。"
+    "回复中引用的 job_id 必须逐字来自本工具本次的实际返回，不得编造，也不得引用历史消息中的编号。"
 )
 
 
@@ -84,10 +85,10 @@ class CreateJobTool(Tool):
         now = clock.now()
         async with db.tx(self._agent.conn):
             await db.run(self._agent.conn,
-                         "INSERT INTO jobs(job_id,kind,server,system,session_id,origin_run_id,"
+                         "INSERT INTO jobs(job_id,kind,server,session_id,origin_run_id,"
                          "status,args_json,out_job_id,created_at,updated_at) "
-                         "VALUES(?,?,?,?,?,?,'running',?,?,?,?)",
-                         job_id, kind, server, desc.get("system"), self._session_id, ctx.run_id,
+                         "VALUES(?,?,?,?,?,'running',?,?,?,?)",
+                         job_id, kind, server, self._session_id, ctx.run_id,
                          json.dumps(args.args, ensure_ascii=False),
                          out.get("out_job_id"), now, now)
         return {"job_id": job_id, "status": "submitted"}
@@ -95,7 +96,7 @@ class CreateJobTool(Tool):
     async def _submit_builtin(self, ctx, args: CreateJobArgs) -> dict:
         """kind=subagent (docs/12 §8.4): in-process executor, no panel call.
 
-        Starts as status='submitted' with no out_job_id/system (excluded from
+        Starts as status='submitted' with no out_job_id (excluded from
         the poller's scan); try_dispatch promotes it to 'running' as soon as
         the concurrency budget allows, else it waits — never rejected (§8.4).
         """
@@ -108,10 +109,10 @@ class CreateJobTool(Tool):
         now = clock.now()
         async with db.tx(self._agent.conn):
             await db.run(self._agent.conn,
-                         "INSERT INTO jobs(job_id,kind,system,session_id,origin_run_id,status,"
+                         "INSERT INTO jobs(job_id,kind,session_id,origin_run_id,status,"
                          "args_json,out_job_id,created_at,updated_at) "
-                         "VALUES(?,?,?,?,?,'submitted',?,NULL,?,?)",
-                         job_id, args.kind, None, self._session_id, ctx.run_id,
+                         "VALUES(?,?,?,?,'submitted',?,NULL,?,?)",
+                         job_id, args.kind, self._session_id, ctx.run_id,
                          json.dumps({"task": validated.task, "profile": validated.profile},
                                     ensure_ascii=False),
                          now, now)

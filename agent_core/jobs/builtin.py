@@ -22,6 +22,9 @@ log = logging.getLogger("agent_core")
 SUBAGENT_DESCRIPTION = (
     "提交异步子代理任务：立即返回 job_id，子代理在后台运行（不占用会话队列），"
     "完成后自动通知你，由你组织对用户的投递。适用于超过主 run 预算或无需等待的任务。"
+    "子代理的工具面与你相同（只是不能再 delegate/create_job），且看不到会话历史："
+    "你完成不了的事，子代理也完成不了；用户点名要子代理时，若任务超出双方能力，"
+    "应直接说明，而不是提交一个注定失败的任务。"
 )
 SUBAGENT_ARGS_SCHEMA = {
     "type": "object",
@@ -37,15 +40,14 @@ def builtin_kinds() -> dict[str, dict]:
     """Kind descriptors for the create_job enum (docs/12 §9.4).
 
     Builtin kinds are always available: discovery degradation only drops
-    external kinds (§9.4). `system=None` marks them as having no external
-    system, so the panel's vault gate never applies.
+    external kinds (§9.4). They execute in-process — no panel call at all,
+    so no vault gate applies.
     """
     return {
         "subagent": {
             "kind": "subagent",
             "description": SUBAGENT_DESCRIPTION,
             "args_schema": SUBAGENT_ARGS_SCHEMA,
-            "system": None,
             "builtin": True,
         },
     }

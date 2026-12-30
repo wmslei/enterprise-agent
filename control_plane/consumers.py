@@ -44,9 +44,10 @@ async def on_agent_event(hub, row, data: dict) -> None:
         # is throttled, so replays and duplicate deliveries are safe.
         await hub.notify_reauth(uid, await _reauth_system(hub, uid, data))
     elif t == "run.authorization_required":
-        # on-demand additional-system bind (docs/10 §7): notify_bind is throttled
-        # per system, so replays and duplicate deliveries are safe.
-        system = data.get("system")
+        # on-demand additional-system bind (docs/10 §7): agent_core relays the
+        # panel's gate payload verbatim; notify_bind is throttled per system,
+        # so replays and duplicate deliveries are safe.
+        system = (data.get("panel_data") or {}).get("system")
         if system:
             await hub.notify_bind(uid, system)
     elif t == "run.failed":

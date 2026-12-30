@@ -225,7 +225,7 @@ async def test_auth_required_mid_loop_emits_run_authorization_required(mcp_setti
         ev_list = await events_of(agent, body["run_id"])
         evs = dict(ev_list)
         assert [t for t, _ in ev_list] == ["run.queued", "run.started", "run.authorization_required"]
-        assert evs["run.authorization_required"]["system"] == "hr"
+        assert evs["run.authorization_required"]["panel_data"]["system"] == "hr"
     finally:
         await agent.stop()
 

@@ -244,7 +244,7 @@ class RunManager:
         job_id = item.get("job_id")  # set => detached subagent run (docs/12 §8.4)
         status, error, reply = "succeeded", None, None
         auth_stage = "tool_call"
-        auth_required_system: str | None = None
+        auth_required_data: dict | None = None
         hb: asyncio.Task | None = None
         usage = RunUsage()  # attached to the terminal event (docs/05 §12.4)
         subagent = None
@@ -282,9 +282,11 @@ class RunManager:
             auth_stage = getattr(e, "stage", "tool_call")
             status, error = "failed", "authorization_lost"
         except MCPAuthorizationRequired as e:
-            # system never bound: the control plane turns run.authorization_required
-            # into an on-demand bind link (docs/10 §7)
-            auth_required_system = e.system
+            # authorization gate hit: the control plane turns
+            # run.authorization_required into an on-demand bind link (docs/10 §7).
+            # The panel's gate payload is relayed verbatim — agent_core never
+            # interprets it (system isolation).
+            auth_required_data = e.data
             status, error = "failed", "authorization_required"
         except MCPError:
             status, error = "failed", "mcp_unavailable"
@@ -313,7 +315,7 @@ class RunManager:
                                            {"stage": auth_stage, "context": context, "usage": usage.to_dict()})
                 elif error == "authorization_required":
                     await self.events.emit(run_id, session_id, "run.authorization_required",
-                                           {"system": auth_required_system, "context": context,
+                                           {"panel_data": auth_required_data, "context": context,
                                             "usage": usage.to_dict()})
                 else:
                     await self.events.emit(run_id, session_id, "run.failed",
