@@ -1,0 +1,105 @@
+# 14 · 多租户：MCP/Jobs 按租户动态加载（计划，待 docs/13 完成后实施）
+
+> 日期：2026-12-30 ｜ 状态：方案（**依赖 `docs/13` gateway-back 拆分先行落地**）｜ 关联：`07`（tool plane）、`10`（agent_core ↔ panel）、`12`（Jobs）、`13`（gateway-back 拆分）
+>
+> 核心变化：**MCP/Jobs 不再分 server，改为分租户**；agent_core 删除 server 注册表（`mcp_servers.json`/`jobs_servers.json`、ToolPlane/JobPlane、定时刷新），改为 env 单端点 + **每 run 动态加载**；panel 的工具/job kinds 从硬编码代码改为**配置驱动（分租户）**，按租户 + 用户权限返回工具列表并在调用时二次校验。
+
+---
+
+## 1. 现状 → 目标
+
+| 现状 | 改后 |
+|---|---|
+| `config/mcp_servers.json` / `jobs_servers.json` 文件注册表；`ToolPlane`/`JobPlane` 启动加载 + 定时刷新（`MCP_REFRESH_INTERVAL`/`JOBS_REFRESH_INTERVAL`） | **删除**。agent_core 只剩 env：`MCP_URL`、`MCP_TOKEN`、`JOB_URL`、`JOB_TOKEN`、`JOB_WEBHOOK_SECRET` |
+| 每 run `open_tool_plane` 并行打开所有 server，各自 `initialize` + `tools/list`（`agent_core/tools/router.py`） | 每 run 连唯一 panel 端点；`tools/list` 返回**该租户 + 该用户**可用的工具集 |
+| panel 工具硬编码（`control_plane/mcp_server/tools/hr.py`、`oa.py`）；job kinds 硬编码（`control_plane/jobs/registry.py` 的 `JOB_KINDS`） | **配置驱动、分租户**（声明式为主 + code 插件兜底，见 §4） |
+| 无租户概念 | 租户（tenant）是一等公民，贯穿 front → back → agent_core → panel |
+
+> per-run 动态加载的成本几乎为零：agent_core 本来就是每 run 新建 MCP 连接并 `initialize` + `tools/list`（`agent_core/mcp/host.py`），只是 server 列表来源从文件换成 env 单端点。
+
+---
+
+## 2. 租户来源与透传链（已定）
+
+**租户 = 渠道应用配置**：一个飞书 bot（gateway-front 的 adapter 配置）属于一家公司 = 一个租户。租户在**最上游**确定，不查存储：
+
+```
+adapter 配置（front，静态）
+  → front 归一化消息时附 tenant_id
+  → back 落库：agent_users.tenant_id / conversations.tenant_id
+      （绑定时校验：内部系统账号必须属于该租户，防跨租户绑错）
+  → back post_message 附 tenant_id → 进 run context_json
+  → agent_core 调 panel 时附 header：X-Tenant-Id（与 X-Agent-User-Id 同构、同信任锚）
+  → panel 按 tenant_id 解析工具/kind 配置，绝不自行反查租户
+```
+
+- 与 `docs/13` 的 `agent_user_id` 透传链完全同构，复用同一机制（context_json → header）。
+- **建议**：docs/13 的 P0 顺手把 `tenant_id` 一并放进 `AgentMessageIn`/context/header（成本极低，省一次改造）；若不做，多租户阶段补一次同样的改造。
+
+## 3. agent_core 侧改动
+
+- 删除：`mcp/plane.py`（ToolPlane）、`jobs/plane.py`（JobPlane）、`mcp/config.py` 的文件加载、`MCP_SERVERS_CONFIG`/`JOBS_SERVERS_CONFIG`/refresh 相关 env 与定时任务。
+- 新增 env：`MCP_URL`、`MCP_TOKEN`、`JOB_URL`、`JOB_TOKEN`、`JOB_WEBHOOK_SECRET`（单端点，即 panel）。
+- `open_tool_plane`：单连接，`tools/list` 动态返回；模型侧工具命名从 `{server}_{tool}` 改为 **`{system}_{tool}`**（租户内唯一即可，跨租户天然隔离）。
+- `discover_kinds`：每 run 调 `JOB_URL` 动态拉外部 kinds；**builtin subagent job 保留在 agent_core**，discover 结果 = builtin + 动态外部 kinds 合并。
+- job 回调路由不变（correlation-id 机制已解决寻址，`docs/12`）；回调验签用单一 `JOB_WEBHOOK_SECRET`。
+
+## 4. panel 侧改动
+
+### 4.1 配置驱动（已定：声明式为主 + code 插件兜底）
+
+租户配置（建议 `config/tenants/<tenant_id>.json` 或库表）声明：
+
+```jsonc
+{
+  "tenant_id": "acme",
+  "systems": [
+    { "name": "hr",  "base_url": "...", "auth": "...",
+      "tools": [ { "name": "search_employees", "desc": "...", "args_schema": {...},
+                   "risk": "read", "endpoint": "GET /hr/employees?query={query}" } ] },
+    { "name": "oa",  "...": "..." }
+  ],
+  "job_kinds": [ { "kind": "media", "submit_path": "...", "args_schema": {...}, "mode": "webhook" } ],
+  "acl": { "search_employees": ["*"], "create_approval": ["role:manager"] }
+}
+```
+
+- **薄转发工具**（现状全部如此：`Tool → SystemHandler`）纯声明式即可覆盖：name/desc/args_schema/risk/endpoint 模板。
+- **带编排逻辑的工具**（如 `get_employee_info` 需先查 external_uid 映射）声明式表达不了 → 配置里可引用**内置 code handler 名**兜底（保留现有 Python Tool 实现作为插件库）。
+
+### 4.2 权限两层（调用时二次校验）
+
+1. **租户 ACL**（配置声明）：该租户内哪些工具/kind 对谁可见（`*` / role / 用户列表）。
+2. **vault 绑定门禁**（现有机制）：用户是否已授权该系统（`authorization_required` 流程不变）。
+
+- `tools/list` / `discover_kinds`：按租户 + 两层过滤后返回。
+- tool call / job submit：先按租户解析 name 存在性（不存在 → 拒绝，不泄露其他租户信息）→ ACL → vault → 执行。
+
+### 4.3 数据隔离
+
+- panel 业务表全部加 `tenant_id` 列：`identity_map_b`、`vault_tokens`/`vault_auth_states`、`oauth_states`、`pending_actions`/`pending_approvals`、`usage_records`（迁走后在 gateway-back，同样加）。
+- gateway-back：`agent_users`/`conversations`/`channel_bindings` 加 `tenant_id`。
+- 配额/用量按租户独立计算。
+
+## 5. 安全重点
+
+- 单端点服务所有租户后，**panel 的租户过滤 bug = 跨租户泄露**。测试必须覆盖：A 租户用户调 B 租户工具名/kind → 拒绝且报错不区分「不存在」与「无权」。
+- `X-Tenant-Id` header 与 `X-Agent-User-Id` 同信任锚（agent_core + Bearer），不新增攻击面；租户归属的最终权威在 back 的落库数据，header 只是透传。
+- 绑定时校验内部系统账号与租户匹配（§2），防止用户把 A 公司工号绑到 B 公司租户。
+
+## 6. 实施顺序（依赖 docs/13）
+
+1. **前置**：docs/13 P0–P4 完成（header 透传机制、back 落库 agent_users/conversations 就绪）。
+2. T1：`tenant_id` 进 adapter 配置 + front 归一化 + back 落库 + post_message/context/header 透传（若 P0 已带则跳过）。
+3. T2：panel 租户配置化（systems/job_kinds 声明式 + code 插件引用），硬编码 `tools/hr.py`/`oa.py`/`registry.py` 迁移为配置。
+4. T3：agent_core 删注册表/Plane，切 env 单端点；工具命名改 `{system}_{tool}`；discover_kinds 合并 builtin。
+5. T4：ACL + 调用时二次校验；panel 表加 `tenant_id`；配额按租户。
+6. T5：跨租户隔离测试 + 全量回归。
+
+> T2 与 T3 可并行（契约先行：先定 tools/list 返回形状与 header）。T1 是其余一切的前提。
+
+## 7. 决策记录（2026-12-30）
+
+1. **租户来源**：已定——渠道应用（adapter）配置即租户，最上游静态确定，不查存储。
+2. **配置化边界**：已定——声明式配置为主 + code 插件兜底（编排型工具可引用内置 handler）。
+3. **实施时机**：已定——**docs/13 gateway-back 拆分完成后**再做；透传机制（context → header）复用 P0 成果，建议 P0 顺手带 `tenant_id`。
