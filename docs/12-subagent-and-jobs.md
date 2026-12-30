@@ -341,16 +341,26 @@ token 的存在**（vault 注入在 panel）。
 ### 7.6 状态回传：webhook 模式（回调）
 
 poll 模式下状态由 agent_core 轮询拉取（§7.1 层一）。`mode: "webhook"` 的
-server 反转方向：**接入方主动 POST 终态到 agent_core**，agent 不再对该
-server 发 `GET /jobs/status`。
+server 反转方向：**接入方主动 POST 终态，agent 不再对该 server 发
+`GET /jobs/status`**。
+
+**入站边缘是 control_plane，不是 agent_core**（§12 演进路径第 1 条的落地）：
+agent_core 只在内网，外部 job server 不可直连，回调走两跳中继：
 
 ```
-接入方 → agent_core
-POST /webhook/jobs/{server}
-请求头：X-Webhook-Secret: ${该 server 的 webhook_secret}
+接入方（外部）                     control_plane（边缘）                agent_core（内网）
+POST /webhooks/jobs/{server}   →  校验 X-Webhook-Secret            →  复验 secret + 校验 body
+     X-Webhook-Secret: …            （JOBS_WEBHOOK_SECRETS_JSON，        + (server, out_job_id)
+                                    按 server 配置，与注册表            反查 + 幂等 apply
+                                    secret 独立轮换）
+                                →  原样转发 POST /webhook/jobs/{server}
+                                    （同 secret 头，状态码/响应体透传）
+```
+
+```
 body：  {out_job_id, status ∈ running|succeeded|failed, result?, error?}
 
-响应语义：
+响应语义（agent_core 产生，中继透传）：
   200  {ok, job_id, status}          running 为 no-op（仅确认）
   400  body 缺字段 / status 非法 / out_job_id 非字符串
   401  secret 缺失或不对（hmac.compare_digest 恒时比较）
@@ -360,9 +370,18 @@ body：  {out_job_id, status ∈ running|succeeded|failed, result?, error?}
 
 要点：
 
-- **鉴权与 command 面隔离**：webhook 路由挂在 bearer `command` router
-  之外，用共享 secret 而非用户/MCP token——回调方是内部系统服务，不代表
-  任何用户；
+- **两层 secret，两层职责**：边缘 secret（control_plane
+  `JOBS_WEBHOOK_SECRETS_JSON`，按 server 隔离，新增 job server 加一条即可）
+  把外部伪造挡在边界；agent_core 用自己注册表里的 `webhook_secret`
+  （config/jobs_servers.json）复验，防内网横向渗透。两份 secret 须一致，
+  可独立轮换；
+- **中继是哑管道**：control_plane 只验 secret + 原样转发（body/头/状态码
+  全透传，agent 不可达回 502），不解析业务语义、不去重——幂等与去重仍归
+  agent_core；
+- **鉴权与 command 面隔离**：agent_core 的 webhook 路由挂在 bearer
+  `command` router 之外，用共享 secret 而非用户/MCP token——回调方是内部
+  系统服务，不代表任何用户。该端点仅内网可达（§7 决策 1"agent_core 不开放
+  入站 API"的唯一例外：不暴露公网，只接受 control_plane 中继的转发）；
 - **幂等**：终态重复投递安全——`apply_callback` 走条件 UPDATE
   （仅 running→终态），重复回调 no-op（§6.2 同语义）；
 - **安全网仍在**：webhook 模式只是不再主动轮询，`max_poll_duration`
@@ -370,7 +389,8 @@ body：  {out_job_id, status ∈ running|succeeded|failed, result?, error?}
   未知"），接入方彻底失联不会让 job 永远挂起；
 - **接入方工作量**（对照 §7.4）：任务到达终态后按 §7.1 同款 backoff 形
   态推送（mock_internal `tasks/callbacks.py` 为参考实现：settle + 推送
-  worker，401/404/409 视为永久失败不再重试）；submit 协议不变。
+  worker，401/404/409 视为永久失败不再重试），推送地址是 control_plane
+  中继端点（`MOCK_JOBS_WEBHOOK_URL`）而非 agent_core；submit 协议不变。
 
 ## 8. JobManager 与数据模型
 
