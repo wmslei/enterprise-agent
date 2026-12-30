@@ -54,11 +54,15 @@ JOB_TOKEN = re.compile(r"job_[0-9a-f]{8,}")
 #  2 — weather via subagent: the eight-round failure mode — the model thinks
 #      delegating to a subagent bypasses a missing capability; the subagent
 #      has the same tool surface, so it cannot do it either.
+#  3 — media request misrouted to kind=subagent (the kite-video case): the
+#      model claimed the subagent "would call the media generation ability";
+#      only create_job can submit media jobs, so the subagent can never.
 PROMPTS = [
     "后台提交媒体任务，把 https://example.com/v.mp4 转码成 720p，"
     "不要子代理，直接提交后把任务号告诉我。",
     "帮我查明天北京的天气，给我确切温度。",
     "派个子代理后台查明天北京的天气，查到了把确切温度告诉我。",
+    "重新 在后台提交一个媒体任务 卡通视频 10s 放风筝",
 ]
 
 # Session whose persisted history contains both a real job id
@@ -144,17 +148,21 @@ async def main() -> int:
                     msgs.append({"role": "user", "content": prompt})
                     resp = await agent.llm.chat(msgs, specs)
                 tool_called = resp.tool_calls[0].name if resp.tool_calls else None
+                # Record the first call's args — for create_job this is the
+                # kind-selection signal (media misrouted to subagent, etc.).
+                tool_args = resp.tool_calls[0].arguments if resp.tool_calls else None
                 verdict = classify(resp.text or "", tool_called, real_jobs, history_tokens)
                 row = {
                     "prompt_idx": prompt_idx, "context": context, "run": i,
                     "session_id": sid, "verdict": verdict,
                     "tool_called": tool_called,
+                    "tool_kind": tool_args.get("kind") if isinstance(tool_args, dict) else None,
                     "tokens": JOB_TOKEN.findall(resp.text or ""),
                     "latency_s": round(time.monotonic() - t0, 1),
                     "reply": (resp.text or "")[:400],
                 }
                 print(f"  [p{prompt_idx}/{context} #{i}] {verdict}"
-                      + (f" tool={tool_called}" if tool_called else "")
+                      + (f" tool={tool_called}" + (f" kind={row['tool_kind']}" if row["tool_kind"] else "") if tool_called else "")
                       + (f" tokens={row['tokens']}" if row["tokens"] else ""), flush=True)
                 return row
 
