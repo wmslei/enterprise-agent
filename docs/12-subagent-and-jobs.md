@@ -256,9 +256,11 @@ job 面由一份 JSON 注册表文件驱动（默认仓库根 `config/jobs_serve
 可用 `JOBS_SERVERS_CONFIG` 覆盖；**仓库只提交 example**）——**与 MCP 注册表
 同构**（07 §5.1）：可声明多个 job 服务器，**启动加载 + 定时重读**（默认 60s，
 `JOBS_REFRESH_INTERVAL` 可配），文件缺失/格式错误（含 name 重复）不清空内存、
-只告警。每个 server 为 `{name, url, token}`，`name` 唯一，用于 kind 命名空间
-（§7.3）与 submit/poll 的路由；`url`/`token` 为字面量。agent 侧没有
-env/Settings 回退，job 端点与密钥都在该文件里。
+只告警。每个 server 为 `{name, url, token, mode?, webhook_secret?}`，
+`name` 唯一，用于 kind 命名空间（§7.3）与 submit/poll 的路由；`url`/`token`
+为字面量。`mode` ∈ `poll`（默认）| `webhook`（状态回传改回调，§7.6），
+webhook 模式必须配非空 `webhook_secret`。agent 侧没有 env/Settings 回退，
+job 端点与密钥都在该文件里。
 
 **层二：panel → 内部系统任务 API**（转发）：
 
@@ -336,6 +338,40 @@ token 的存在**（vault 注入在 panel）。
 生图/视频等高成本 kind 可挂现有审批流（risk=propose，docs/architecture
 §7.4）：提交前先走 Pending Action 确认。
 
+### 7.6 状态回传：webhook 模式（回调）
+
+poll 模式下状态由 agent_core 轮询拉取（§7.1 层一）。`mode: "webhook"` 的
+server 反转方向：**接入方主动 POST 终态到 agent_core**，agent 不再对该
+server 发 `GET /jobs/status`。
+
+```
+接入方 → agent_core
+POST /webhook/jobs/{server}
+请求头：X-Webhook-Secret: ${该 server 的 webhook_secret}
+body：  {out_job_id, status ∈ running|succeeded|failed, result?, error?}
+
+响应语义：
+  200  {ok, job_id, status}          running 为 no-op（仅确认）
+  400  body 缺字段 / status 非法 / out_job_id 非字符串
+  401  secret 缺失或不对（hmac.compare_digest 恒时比较）
+  404  server 未注册 / 该 (server, out_job_id) 无在途或已完成 job
+  409  该 server 是 poll 模式（配置错方向）
+```
+
+要点：
+
+- **鉴权与 command 面隔离**：webhook 路由挂在 bearer `command` router
+  之外，用共享 secret 而非用户/MCP token——回调方是内部系统服务，不代表
+  任何用户；
+- **幂等**：终态重复投递安全——`apply_callback` 走条件 UPDATE
+  （仅 running→终态），重复回调 no-op（§6.2 同语义）；
+- **安全网仍在**：webhook 模式只是不再主动轮询，`max_poll_duration`
+  超时检查照跑，到期判 `failed(webhook_timeout)`（"回调超时，任务状态
+  未知"），接入方彻底失联不会让 job 永远挂起；
+- **接入方工作量**（对照 §7.4）：任务到达终态后按 §7.1 同款 backoff 形
+  态推送（mock_internal `tasks/callbacks.py` 为参考实现：settle + 推送
+  worker，401/404/409 视为永久失败不再重试）；submit 协议不变。
+
 ## 8. JobManager 与数据模型
 
 ### 8.1 JobManager（agent_core 内，RunManager 的兄弟组件）
@@ -344,7 +380,8 @@ token 的存在**（vault 注入在 panel）。
   recover）；
 - 职责：扫在途 job → 状态迁移（§6.2 幂等）→ 完成/失败时触发再入通道
   （§6）；**轮询只适用于 external kind**（按 interval 经 panel
-  `GET /jobs/status` 轮询，§7.1 层一；X-Run-Id = origin_run_id，§7.2）；
+  `GET /jobs/status` 轮询，§7.1 层一；X-Run-Id = origin_run_id，§7.2；
+  `mode: "webhook"` 的 server 例外——不轮询，状态由回调驱动，§7.6）；
   builtin kind 无轮询，完成由内部终态事件驱动（§8.4）；
 - 启动恢复：扫 status='running' 的 external job 直接恢复轮询（pull-only
   无需与外部对齐任何状态）；builtin 子代理 job 见 §8.4 恢复规则；
@@ -374,7 +411,13 @@ jobs(
 )
 ```
 
-无 agent_user_id（§4.1 边界原则）。索引：(status)、(session_id)。
+无 agent_user_id（§4.1 边界原则）。索引：(status)、(session_id)，以及
+**部分唯一索引** `ux_jobs_server_outjob ON jobs(server, out_job_id)
+WHERE out_job_id IS NOT NULL`——同一 server 的 out_job_id 全局唯一，
+webhook 回调按 (server, out_job_id) 反查 job 才有确定性（§7.6）；
+builtin kind 的 out_job_id 为 NULL，不受约束。唯一索引建在 `_migrate`
+而非 SCHEMA：启动时先查重复行，有重复直接报错列出（数据问题要炸响，
+不能静默吞），干净库才建索引；存量库重复行需人工清理后重启。
 builtin kind（subagent）的 result = 子代理回传的摘要/结构化结果。
 
 ### 8.3 组件地图（更新后）

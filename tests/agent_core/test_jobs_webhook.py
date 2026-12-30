@@ -1,0 +1,194 @@
+"""Job webhook tests (docs/12 §7.4, agent side).
+
+Covers the global POST /webhook/jobs/<server> endpoint: per-server secret
+validation, registry/mode gating, body validation, the (server, out_job_id)
+lookup, and idempotent terminal transitions through JobManager.apply_callback
+(a replayed callback must not double-deliver). Also the poll-side behavior in
+webhook mode: the poller must NOT call the job server's status endpoint, and
+the timeout safety net reports webhook_timeout.
+"""
+
+import json
+
+import httpx
+import pytest
+
+from agent_core import db
+from agent_core.app import create_app
+from agent_core.llm.mock import MockLLM
+from common.ids import new_id
+from tests.agent_core.test_jobs import StubJobsClient
+
+pytestmark = pytest.mark.anyio
+
+SID = "s_jobs_wh"
+SECRET = "s3cret"
+
+
+@pytest.fixture
+async def whagent(settings, tmp_path):
+    # "hub" is webhook mode; "pollier" stays poll mode to exercise the 409 gate.
+    cfg = tmp_path / "jobs_servers.json"
+    cfg.write_text(json.dumps({"servers": [
+        {"name": "hub", "url": "http://hub.test/jobs", "token": "t",
+         "mode": "webhook", "webhook_secret": SECRET},
+        {"name": "pollier", "url": "http://poll.test/jobs", "token": "t"}]}), encoding="utf-8")
+    settings.jobs_servers_config = str(cfg)
+    from agent_core.core import Agent
+    a = await Agent.create(settings, llm=MockLLM())
+    a.jobs.client_for = lambda server: StubJobsClient()  # never called in webhook mode
+    yield a
+    await a.stop()
+
+
+@pytest.fixture
+async def whclient(whagent):
+    # ASGITransport (not TestClient): the app shares the test's event loop,
+    # so db.tx locks bound by the fixture stay valid across both sides.
+    async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(agent=whagent)),
+            base_url="http://agent") as c:
+        yield c
+
+
+async def hook(client, body, server="hub", secret=SECRET):
+    headers = {"X-Webhook-Secret": secret} if secret is not None else {}
+    return await client.post(f"/webhook/jobs/{server}", json=body, headers=headers)
+
+
+async def job_row(agent, job_id):
+    return await db.fetchone(agent.conn, "SELECT * FROM jobs WHERE job_id=?", (job_id,))
+
+
+async def deliveries(agent, job_id):
+    return await db.fetchall(agent.conn,
+                             "SELECT * FROM runs WHERE origin_job_id=?", (job_id,))
+
+
+async def seed_job(agent, *, out_job_id="oj_w", server="hub", age=0.0):
+    """A running external job plus its (already finished) origin run/session,
+    mirroring test_jobs.seed_running_job."""
+    from common import clock
+    now = clock.now() - age
+    job_id, origin_run = new_id("job"), new_id("run")
+    async with db.tx(agent.conn):
+        await db.run(agent.conn, "INSERT OR IGNORE INTO sessions(session_id,summary,created_at,updated_at) "
+                                 "VALUES(?, 't', ?, ?)", SID, now, now)
+        await db.run(agent.conn, "INSERT INTO runs(run_id,session_id,status,input_text,context_json) "
+                                 "VALUES(?,?,'succeeded','seed',?)",
+                     origin_run, SID, json.dumps({"conversation_id": "c1"}))
+        await db.run(agent.conn,
+                     "INSERT INTO jobs(job_id,kind,server,session_id,origin_run_id,status,"
+                     "args_json,out_job_id,consecutive_errors,created_at,updated_at) "
+                     "VALUES(?,'media',?,?,?,'running','{}',?,?,?,?)",
+                     job_id, server, SID, origin_run, out_job_id, 0, now, now)
+    return job_id
+
+
+# --- happy paths -------------------------------------------------------------------------
+
+async def test_succeeded_callback_completes_and_delivers(whagent, whclient):
+    job_id = await seed_job(whagent)
+    r = await hook(whclient, {"out_job_id": "oj_w", "status": "succeeded",
+                        "result": {"url": "https://x/1.bin"}})
+    assert r.status_code == 200 and r.json()["job_id"] == job_id
+    job = await job_row(whagent, job_id)
+    assert job["status"] == "succeeded"
+    assert json.loads(job["result_json"]) == {"url": "https://x/1.bin"}
+    assert len(await deliveries(whagent, job_id)) == 1  # completion run enqueued
+
+
+async def test_failed_callback_completes_and_delivers(whagent, whclient):
+    job_id = await seed_job(whagent)
+    r = await hook(whclient, {"out_job_id": "oj_w", "status": "failed", "error": "boom"})
+    assert r.status_code == 200
+    job = await job_row(whagent, job_id)
+    assert job["status"] == "failed" and job["error"] == "boom"
+    assert len(await deliveries(whagent, job_id)) == 1
+
+
+async def test_running_callback_is_a_noop(whagent, whclient):
+    job_id = await seed_job(whagent)
+    r = await hook(whclient, {"out_job_id": "oj_w", "status": "running"})
+    assert r.status_code == 200
+    job = await job_row(whagent, job_id)
+    assert job["status"] == "running"
+    assert len(await deliveries(whagent, job_id)) == 0
+
+
+async def test_replayed_callback_delivers_once(whagent, whclient):
+    """Idempotency anchor: the conditional UPDATE on status='running' makes
+    the second (or replayed) callback a no-op — one delivery, ever."""
+    job_id = await seed_job(whagent)
+    body = {"out_job_id": "oj_w", "status": "succeeded", "result": {"n": 1}}
+    assert (await hook(whclient, body)).status_code == 200
+    assert (await hook(whclient, body)).status_code == 200  # replay
+    job = await job_row(whagent, job_id)
+    assert job["status"] == "succeeded"
+    assert len(await deliveries(whagent, job_id)) == 1
+
+
+# --- auth and gating ---------------------------------------------------------------------
+
+async def test_wrong_secret_rejected(whagent, whclient):
+    job_id = await seed_job(whagent)
+    r = await hook(whclient, {"out_job_id": "oj_w", "status": "succeeded"}, secret="nope")
+    assert r.status_code == 401
+    assert (await job_row(whagent, job_id))["status"] == "running"
+
+
+async def test_missing_secret_rejected(whagent, whclient):
+    await seed_job(whagent)
+    r = await hook(whclient, {"out_job_id": "oj_w", "status": "succeeded"}, secret=None)
+    assert r.status_code == 401
+
+
+async def test_unknown_server_404(whclient):
+    r = await hook(whclient, {"out_job_id": "oj_w", "status": "succeeded"}, server="ghost")
+    assert r.status_code == 404
+
+
+async def test_poll_mode_server_rejected_409(whclient):
+    r = await hook(whclient, {"out_job_id": "oj_w", "status": "succeeded"}, server="pollier")
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "server_not_webhook"
+
+
+async def test_unknown_out_job_id_404(whagent, whclient):
+    r = await hook(whclient, {"out_job_id": "oj_none", "status": "succeeded"})
+    assert r.status_code == 404
+
+
+# --- body validation ---------------------------------------------------------------------
+
+async def test_bad_bodies_rejected(whagent, whclient):
+    await seed_job(whagent)
+    for body in ({"status": "succeeded"},                                # no out_job_id
+                 {"out_job_id": "", "status": "succeeded"},              # empty id
+                 {"out_job_id": "oj_w"},                                 # no status
+                 {"out_job_id": "oj_w", "status": "done"}):              # unknown status
+        assert (await hook(whclient, body)).status_code == 400
+    r = await whclient.post("/webhook/jobs/hub", content=b"not json",
+                      headers={"X-Webhook-Secret": SECRET})
+    assert r.status_code == 400
+
+
+# --- poll-side behavior in webhook mode ---------------------------------------------------
+
+async def test_poll_pass_skips_status_calls(whagent):
+    """Webhook-mode jobs are never polled over HTTP (§7.4)."""
+    await seed_job(whagent)
+    stub = StubJobsClient()
+    whagent.jobs.client_for = lambda server: stub
+    await whagent.jobs.poll_pass()
+    assert stub.status_calls == []
+    job = await db.fetchone(whagent.conn, "SELECT status FROM jobs WHERE out_job_id='oj_w'")
+    assert job["status"] == "running"
+
+
+async def test_webhook_timeout_safety_net(whagent):
+    """A webhook that never arrives must not hang the job forever."""
+    job_id = await seed_job(whagent, age=whagent.s.job_max_poll_duration + 1)
+    await whagent.jobs.poll_pass()
+    job = await job_row(whagent, job_id)
+    assert job["status"] == "failed" and job["error"] == "webhook_timeout"

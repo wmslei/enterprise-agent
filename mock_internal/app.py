@@ -35,7 +35,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if settings.worker_enabled:
             worker = Worker(settings)
             await worker.start()
+        task_worker = None
+        if settings.worker_enabled and settings.jobs_webhook_url:
+            from mock_internal.tasks.callbacks import Worker as TaskCallbackWorker
+            task_worker = TaskCallbackWorker(settings)
+            await task_worker.start()
         yield
+        if task_worker:
+            await task_worker.stop()
         if worker:
             await worker.stop()
 
