@@ -43,6 +43,7 @@ adapter 配置（front，静态）
 - `open_tool_plane`：单连接，`tools/list` 动态返回；模型侧工具命名从 `{server}_{tool}` 改为 **`{system}_{tool}`**（租户内唯一即可，跨租户天然隔离）。
 - `discover_kinds`：每 run 调 `JOB_URL` 动态拉外部 kinds；**builtin subagent job 保留在 agent_core**，discover 结果 = builtin + 动态外部 kinds 合并。
 - job 回调路由不变（correlation-id 机制已解决寻址，`docs/12`）；回调验签用单一 `JOB_WEBHOOK_SECRET`。
+- **jobs 表 unique 键**：`(server, kind, out_job_id)` → **`(tenant_id, kind, out_job_id)`**。`server` 概念消失，由 `tenant_id`（submit 时从 run context 取）替代；`out_job_id` 源自各租户自己的外部系统（常为租户内自增 ID），跨租户必然撞号，租户作用域缺一不可。webhook 回调查找仍 `job_id` 优先、fallback 三元组（tenant 从行记录取，回调契约不变）；builtin 行继续 partial index 豁免。
 
 ## 4. panel 侧改动
 
