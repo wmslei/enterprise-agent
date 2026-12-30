@@ -207,7 +207,8 @@ async def test_unknown_tool_and_invalid_args_are_tool_errors(env):
     assert is_error and "未知工具" in r["error"]
     r, is_error = await tool_result(await mcp(env, session_id=session_id, method="tools/call", params={
         "name": "search_docs", "arguments": {"query": ""}}))
-    assert is_error and r["error"] == "参数不符合要求"
+    # the error names the failing field so the model can self-correct
+    assert is_error and r["error"].startswith("参数不符合要求：") and "query" in r["error"]
     rows = {row["target"]: row["detail_json"] for row in
             await db.fetchall(env.hub.conn, "SELECT target, detail_json FROM audit_log WHERE action='tool.call'")}
     assert "unknown_tool" in rows["rm_rf"] and "invalid_args" in rows["search_docs"]

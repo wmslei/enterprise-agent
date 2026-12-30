@@ -20,6 +20,7 @@ from agent_core.llm.base import ToolSpec
 from agent_core.mcp.config import MCPServerConfig, tool_model_name
 from agent_core.mcp.host import MCPAuthorizationLost, MCPAuthorizationRequired, MCPConnection
 from agent_core.tools.registry import Registry, Tool, ToolContext
+from common.validation import validation_error_summary
 
 log = logging.getLogger("agent_core")
 
@@ -60,8 +61,11 @@ class ToolRouter:
             return {"error": f"未知工具：{name}"}
         try:
             args = tool.args.model_validate(arguments)
-        except ValidationError:
-            return {"error": "参数不符合要求"}
+        except ValidationError as e:
+            # Name the failing fields — a bare "invalid arguments" gives the
+            # model nothing to self-correct from (it can't tell a missing
+            # field from an unknown one).
+            return {"error": "参数不符合要求：" + validation_error_summary(e)}
         try:
             return await tool.handler(ctx, args)
         except (MCPAuthorizationLost, MCPAuthorizationRequired):
