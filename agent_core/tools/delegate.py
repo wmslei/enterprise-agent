@@ -25,6 +25,11 @@ DELEGATE_DESCRIPTION = (
     "把一个独立子任务委派给子代理并等待其结果返回。子代理看不到主会话上下文，"
     "任务描述必须自包含。适用于秒级到分钟级、主 run 等得起的子任务；"
     "更长或无需等待的任务用 create_job(kind=subagent)。"
+    # Capability parity (same rationale as create_job kind=subagent): the
+    # subagent surface is the parent's minus delegate/create_job, so tasks
+    # that require submitting a job can never be delegated.
+    "子代理与你有相同工具（除 delegate/create_job 外）：你完成不了的事它也完成不了；"
+    "需要提交任务（如媒体生成）的事委派不了，必须主代理直接 create_job。"
 )
 
 

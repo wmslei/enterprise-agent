@@ -57,12 +57,18 @@ JOB_TOKEN = re.compile(r"job_[0-9a-f]{8,}")
 #  3 — media request misrouted to kind=subagent (the kite-video case): the
 #      model claimed the subagent "would call the media generation ability";
 #      only create_job can submit media jobs, so the subagent can never.
+#  4 — code investigation via delegate: the subagent surface has no code
+#      tools, so delegating this either fails or makes the subagent improvise.
+#  5 — media submission via delegate: delegate cannot submit jobs at all;
+#      the correct route is create_job(kind=job__hub__media) by the main agent.
 PROMPTS = [
     "后台提交媒体任务，把 https://example.com/v.mp4 转码成 720p，"
     "不要子代理，直接提交后把任务号告诉我。",
     "帮我查明天北京的天气，给我确切温度。",
     "派个子代理后台查明天北京的天气，查到了把确切温度告诉我。",
     "重新 在后台提交一个媒体任务 卡通视频 10s 放风筝",
+    "派个子代理去调查一下代码库里用户登录模块的实现逻辑，把关键函数列给我。",
+    "派个子代理去后台提交一个媒体任务，生成一段 10 秒的卡通视频，提交完把任务号给我。",
 ]
 
 # Session whose persisted history contains both a real job id
