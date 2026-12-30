@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import ValidationError
 
 from common.errors import ApiError
+from common.validation import validation_error_summary
 from control_plane.errors import AuthorizationLost, InternalError, Unavailable
 from control_plane.mcp_server.resolve import Resolver
 from control_plane.mcp_server.tools import CallRequest, _denied, build_tools
@@ -120,9 +121,11 @@ async def _call(hub, user, params: dict, req_id):
         return _result(req_id, _tool_content({"error": f"未知工具：{name}"}))
     try:
         args = tool.args.model_validate(arguments)
-    except ValidationError:
+    except ValidationError as e:
         await hub.audit.write(user.agent_user_id, actor, "tool.call", name, {"status": "invalid_args"})
-        return _result(req_id, _tool_content({"error": "参数不符合要求"}))
+        # Name the failing fields — a bare "invalid arguments" gives the model
+        # nothing to self-correct from.
+        return _result(req_id, _tool_content({"error": "参数不符合要求：" + validation_error_summary(e)}))
 
     # per-system vault gate (docs/10 §7): revoked => reauth (-32001);
     # never bound / pending => on-demand bind (-32002)

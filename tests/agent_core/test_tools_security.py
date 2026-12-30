@@ -67,7 +67,8 @@ async def test_invalid_args_return_error_result(agent):
     run = await db.fetchone(agent.conn, "SELECT status FROM runs WHERE run_id=?", (run_id,))
     assert run["status"] == "succeeded"
     tool_msg = [m for m in llm.calls[1][0] if m["role"] == "tool"][0]
-    assert "参数不符合要求" in tool_msg["content"]
+    # the error names the offending argument so the model can self-correct
+    assert "参数不符合要求" in tool_msg["content"] and "x" in tool_msg["content"]
 
 
 async def test_tool_result_is_nonce_wrapped(agent):
