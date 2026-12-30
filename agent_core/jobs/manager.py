@@ -15,11 +15,15 @@ consecutive-error budget; authorization errors are terminal without delivery
 import asyncio
 import json
 import logging
+from typing import TYPE_CHECKING
 
 from agent_core import db
 from agent_core.jobs.client import JobClient, JobError
 from agent_core.mcp.host import MCPAuthorizationLost, MCPAuthorizationRequired
 from common import clock
+
+if TYPE_CHECKING:
+    from agent_core.tools.registry import Tool
 
 log = logging.getLogger("agent_core")
 
@@ -39,6 +43,53 @@ class JobManager:
             if cfg.name == server:
                 return JobClient(self.agent.http, cfg.url, cfg.token)
         return None
+
+    async def discover_kinds(self, session_id: str, run_id: str) -> list[dict]:
+        """Per-run job-kind discovery across every configured job server
+        (docs/12 §7.3, §8.3).
+
+        A capability catalog: a server's availability problems degrade to
+        skipping that server (the model simply loses its kinds for this run),
+        while authorization failures propagate exactly like the MCP tool
+        plane's — the run fails deterministically (§7.5). All servers are
+        queried in parallel; each descriptor is tagged with its `server` so
+        create_job can namespace it (job__<server>__<kind>) and route the
+        submit back to the owning server.
+        """
+        servers = self.agent.job_plane.servers
+        if not servers:
+            return []
+
+        async def _one(cfg):
+            client = self.client_for(cfg.name)
+            if client is None:
+                return []
+            try:
+                kinds = await client.kinds(session_id, run_id)
+            except (MCPAuthorizationLost, MCPAuthorizationRequired):
+                raise
+            except Exception:
+                log.warning("job kinds discovery failed for server %r; its kinds are unavailable "
+                            "for this run", cfg.name, exc_info=True)
+                return []
+            return [{**k, "server": cfg.name} for k in kinds if k.get("kind")]
+
+        results = await asyncio.gather(*(_one(c) for c in servers), return_exceptions=True)
+        out: list[dict] = []
+        for r in results:
+            if isinstance(r, BaseException):
+                raise r  # authorization failure: fail the run, like the MCP tool plane (§7.5)
+            out.extend(r)
+        return out
+
+    async def create_job_tool(self, session_id: str, run_id: str) -> "Tool":
+        """The single seam the run loop uses: discover job kinds and build
+        this run's create_job tool in one call (docs/12 §8.3). The loop sees
+        only the finished Tool — never the kinds — so discovery, namespacing
+        and kind→server routing all stay inside the jobs module."""
+        from agent_core.jobs.tools import build_create_job
+        discovered = await self.discover_kinds(session_id, run_id)
+        return build_create_job(self.agent, session_id, discovered)
 
     async def start(self) -> None:
         # Clients are built per server on demand (client_for), so there is no
