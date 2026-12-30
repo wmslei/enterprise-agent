@@ -67,8 +67,7 @@ class JobClient:
         if r.status_code == 403 and code == "authorization_lost":
             raise MCPAuthorizationLost(stage)
         if r.status_code == 403 and code == "authorization_required":
-            raise MCPAuthorizationRequired(stage, {"system": body.get("system"),
-                                                   "bind_url": body.get("bind_url")})
+            raise MCPAuthorizationRequired(stage, body)  # gate payload relayed verbatim
         raise JobError(r.status_code, code, str(body.get("message", "")))
 
     async def kinds(self, session_id: str, run_id: str) -> list[dict]:

@@ -29,7 +29,7 @@ class StubJobsClient:
     """In-process stand-in for the panel job router (docs/12 §7.1 layer one)."""
 
     def __init__(self):
-        self.kinds_list = [{"kind": "media", "description": "生成图片", "system": "oa",
+        self.kinds_list = [{"kind": "media", "description": "生成图片",
                             "args_schema": {"type": "object", "properties": {"prompt": {"type": "string"}}}}]
         self.kinds_error: Exception | None = None
         self.submit_error: Exception | None = None
@@ -109,9 +109,9 @@ async def seed_running_job(agent, *, out_job_id="oj_x", age=0.0, errors=0):
                                  "VALUES(?,?,'succeeded','seed',?)",
                      origin_run, SID, json.dumps({"conversation_id": "c1"}))
         await db.run(agent.conn,
-                     "INSERT INTO jobs(job_id,kind,server,system,session_id,origin_run_id,status,"
+                     "INSERT INTO jobs(job_id,kind,server,session_id,origin_run_id,status,"
                      "args_json,out_job_id,consecutive_errors,created_at,updated_at) "
-                     "VALUES(?,'media','hub','oa',?,?,'running','{}',?,?,?,?)",
+                     "VALUES(?,'media','hub',?,?,'running','{}',?,?,?,?)",
                      job_id, SID, origin_run, out_job_id, errors, now, now)
     return job_id, origin_run
 
@@ -169,7 +169,7 @@ async def test_create_job_happy_path(jagent):
     jobs = await db.fetchall(jagent.conn, "SELECT * FROM jobs")
     assert len(jobs) == 1
     j = jobs[0]
-    assert j["kind"] == "media" and j["server"] == "hub" and j["status"] == "running" and j["system"] == "oa"
+    assert j["kind"] == "media" and j["server"] == "hub" and j["status"] == "running"
     assert j["out_job_id"] == "oj_x" and j["origin_run_id"] == run_id and j["session_id"] == SID
     assert json.loads(j["args_json"]) == {"prompt": "画一只猫"}
     # the model saw the job_id in the tool result and replied accordingly
@@ -209,7 +209,7 @@ async def test_create_job_auth_required_fails_run(jagent):
     row = await run_row(jagent, run_id)
     assert row["status"] == "failed" and row["error"] == "authorization_required"
     evs = dict(await events_of(jagent, run_id))
-    assert evs["run.authorization_required"]["system"] == "oa"
+    assert evs["run.authorization_required"]["panel_data"]["system"] == "oa"
 
 
 # --- JobManager poll state machine ------------------------------------------------------

@@ -150,7 +150,7 @@ run 内序号）。
 | `message.completed` | run 产出回复 | `{message}`（复用 common.models.Message union） |
 | `run.succeeded` / `run.failed` / `run.cancelled` | 终态 | `{error?, usage}` |
 | `run.authorization_lost` | 授权失效 | `{stage: "tools_list" \| "tool_call", usage}`；**可能无前置 run.started**（MCP 连接阶段即发现，05 §5.4） |
-| `run.authorization_required` | 工具调用命中按需绑定门禁（hub 返回 -32002） | `{system, context, usage}`；run 终止语义同 authorization_lost，不喂模型（10 §7） |
+| `run.authorization_required` | 工具调用命中按需绑定门禁（hub 返回 -32002） | `{panel_data, context, usage}`；panel_data = panel 门禁错误数据，agent_core **原样中转不解析**（system 概念留在 panel 边缘）；run 终止语义同 authorization_lost，不喂模型（10 §7） |
 | `run.interrupted` | 重启清扫 | `{}` |
 
 `usage`（全部终态事件携带，05 §12.4）：`{model, input_tokens,
@@ -212,9 +212,9 @@ MCP server 声明在 JSON 配置文件里（默认仓库根 `config/mcp_servers.
 4. 工具循环中 `tools/call` 结果统一 `<<DATA>>` 包装（复用 wrap.py）；
    同样的 authorization_lost 结构化错误 → run 失败 + 事件，不喂模型；
    `{"error": "authorization_required"}`（-32002，data 带 system +
-   bind_url）→ `MCPAuthorizationRequired` → run 以
-   `run.authorization_required` 终止（10 §7），绑定链接由 hub 侧
-   notify_bind 发给用户，agent 不拼 URL。
+   bind_url）→ `MCPAuthorizationRequired`（data 原样持有，不解析字段）→ run 以
+   `run.authorization_required` 终止（payload 的 panel_data 原样中转）（10 §7），
+   绑定链接由 hub 侧 notify_bind 发给用户，agent 不拼 URL。
 
 ### 5.3 builtin GENERAL（tools/builtin.py）
 

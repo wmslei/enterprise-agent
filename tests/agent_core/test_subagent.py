@@ -105,7 +105,7 @@ async def test_subagent_job_full_cycle(sagent):
     assert len(jobs) == 1
     job = jobs[0]
     assert job["kind"] == "subagent" and job["status"] == "succeeded"
-    assert job["system"] is None and job["out_job_id"] is None  # builtin: no panel (§8.4)
+    assert job["out_job_id"] is None  # builtin: no panel (§8.4)
     assert json.loads(job["result_json"]) == {"summary": "周报已整理：3 项进展"}
 
     runs = await all_runs(sagent)
@@ -381,25 +381,25 @@ async def test_restart_fails_orphan_subagent_jobs(sagent, settings):
         origin = await db.fetchone(sagent.conn, "SELECT run_id FROM runs ORDER BY rowid LIMIT 1")
         # orphaned builtin job: detached run left 'running' by the dead process
         job_a, run_a = new_id("job"), new_id("run")
-        await db.run(sagent.conn, "INSERT INTO jobs(job_id,kind,system,session_id,origin_run_id,status,"
+        await db.run(sagent.conn, "INSERT INTO jobs(job_id,kind,session_id,origin_run_id,status,"
                                  "args_json,out_job_id,created_at,updated_at) "
-                                 "VALUES(?,'subagent',NULL,?,?,'running','{}',NULL,?,?)",
+                                 "VALUES(?,'subagent',?,?,'running','{}',NULL,?,?)",
                      job_a, SID, origin["run_id"], now, now)
         await db.run(sagent.conn, "INSERT INTO runs(run_id,session_id,status,input_text,origin_job_id) "
                                  "VALUES(?,?,'running','任务A',?)", run_a, SID, job_a)
         # over-budget job left 'submitted' with a queued run
         job_b, run_b = new_id("job"), new_id("run")
-        await db.run(sagent.conn, "INSERT INTO jobs(job_id,kind,system,session_id,origin_run_id,status,"
+        await db.run(sagent.conn, "INSERT INTO jobs(job_id,kind,session_id,origin_run_id,status,"
                                  "args_json,out_job_id,created_at,updated_at) "
-                                 "VALUES(?,'subagent',NULL,?,?,'submitted','{}',NULL,?,?)",
+                                 "VALUES(?,'subagent',?,?,'submitted','{}',NULL,?,?)",
                      job_b, SID, origin["run_id"], now, now)
         await db.run(sagent.conn, "INSERT INTO runs(run_id,session_id,status,input_text,origin_job_id) "
                                  "VALUES(?,?,'queued','任务B',?)", run_b, SID, job_b)
         # external job: must survive recovery untouched
         job_x = new_id("job")
-        await db.run(sagent.conn, "INSERT INTO jobs(job_id,kind,system,session_id,origin_run_id,status,"
+        await db.run(sagent.conn, "INSERT INTO jobs(job_id,kind,session_id,origin_run_id,status,"
                                  "args_json,out_job_id,created_at,updated_at) "
-                                 "VALUES(?,'media','oa',?,?,'running','{}','oj_x',?,?)",
+                                 "VALUES(?,'media',?,?,'running','{}','oj_x',?,?)",
                      job_x, SID, origin["run_id"], now, now)
 
     from agent_core.core import Agent

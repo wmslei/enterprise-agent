@@ -40,15 +40,14 @@ def builtin_kinds() -> dict[str, dict]:
     """Kind descriptors for the create_job enum (docs/12 §9.4).
 
     Builtin kinds are always available: discovery degradation only drops
-    external kinds (§9.4). `system=None` marks them as having no external
-    system, so the panel's vault gate never applies.
+    external kinds (§9.4). They execute in-process — no panel call at all,
+    so no vault gate applies.
     """
     return {
         "subagent": {
             "kind": "subagent",
             "description": SUBAGENT_DESCRIPTION,
             "args_schema": SUBAGENT_ARGS_SCHEMA,
-            "system": None,
             "builtin": True,
         },
     }

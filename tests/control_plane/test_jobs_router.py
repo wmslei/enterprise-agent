@@ -64,7 +64,7 @@ async def test_kinds_filtered_by_bound_system(env):
     assert r.status_code == 200
     kinds = r.json()["kinds"]
     assert [k["kind"] for k in kinds] == ["media"]
-    assert kinds[0]["system"] == "oa" and kinds[0]["description"]
+    assert kinds[0]["description"]  # system is NOT exposed — agent_core never needs it
     assert "title" not in kinds[0]["args_schema"]
 
     # hr_lisi (E002) is a different person from zhangsan (E003) and never bound oa,

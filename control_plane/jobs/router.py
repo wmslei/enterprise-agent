@@ -104,8 +104,10 @@ async def list_kinds(request: Request):
     out = []
     for kind in JOB_KINDS:
         if await hub.vault.status(user.agent_user_id, kind.system) == "active":
+            # `system` stays in the panel's registry (gating above); it is not
+            # part of the discovery payload — agent_core never needs it.
             out.append({"kind": kind.kind, "description": kind.description,
-                        "args_schema": kind.args_schema(), "system": kind.system})
+                        "args_schema": kind.args_schema()})
     return JSONResponse({"kinds": out})
 
 
