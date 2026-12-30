@@ -483,7 +483,7 @@ profile = {
 ```json
 {
   "name": "create_job",
-  "description": "提交长耗时后台任务，立即返回 job_id；任务完成后会自动通知你，由你组织投递。",
+  "description": "提交长耗时后台任务，立即返回 job_id；任务完成后会自动通知你，由你组织投递。回复中引用的 job_id 必须逐字来自本工具本次的实际返回。",
   "inputSchema": {
     "type": "object",
     "properties": {

@@ -28,6 +28,7 @@ log = logging.getLogger("agent_core")
 CREATE_JOB_DESCRIPTION = (
     "提交长耗时后台任务，立即返回 job_id；任务完成后会自动通知你，由你组织对用户的投递。"
     "适用于等不起的任务；等得起的短子任务优先用 delegate。"
+    "回复中引用的 job_id 必须逐字来自本工具本次的实际返回，不得编造，也不得引用历史消息中的编号。"
 )
 
 

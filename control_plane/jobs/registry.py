@@ -30,13 +30,16 @@ class JobKind:
         return schema
 
 
+# Args for the `media` kind. `extra="allow"` keeps the payload forward-
+# compatible and lets test/simulation hooks (e.g. simulate_seconds) through
+# without changing the public contract.
+# NOTE: keep this as a comment, not a docstring — pydantic would inject a
+# class docstring into the model-facing args_schema description.
 class MediaArgs(BaseModel):
-    """Args for the `media` kind. `extra="allow"` keeps the payload forward-
-    compatible and lets test/simulation hooks (e.g. simulate_seconds) through
-    without changing the public contract."""
     model_config = ConfigDict(extra="allow")
 
-    prompt: str = Field(min_length=1, max_length=2000, description="要生成的媒体内容描述")
+    prompt: str = Field(min_length=1, max_length=2000,
+                        description="要生成的媒体内容描述（纯文本画面/内容描述；不要填文件链接或 URL）")
     duration: float | None = Field(None, gt=0, description="时长（秒），视频类可选")
 
 
@@ -45,7 +48,9 @@ JOB_KINDS: list[JobKind] = [
     JobKind(
         kind="media",
         system=SYSTEM_OA,
-        description="生成媒体资源（图片/视频）。长耗时任务，立即返回 job_id，完成后自动通知。",
+        description="根据文字描述生成媒体资源（图片/视频）。仅支持按文本描述生成、可选时长；"
+                    "不支持转码、剪辑或处理已有视频文件，不接受视频 URL 作为输入。"
+                    "长耗时任务，立即返回 job_id，完成后自动通知。",
         args_model=MediaArgs,
         submit_path="/api/tasks",
         status_path="/api/tasks/{out_job_id}",
