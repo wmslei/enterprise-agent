@@ -9,6 +9,7 @@ result the model can self-correct from, never a dead run.
 
 import json
 import logging
+import sqlite3
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -75,22 +76,34 @@ class CreateJobTool(Tool):
         client = self._agent.jobs.client_for(server)
         if client is None:  # server retired between discovery and call
             return {"error": f"任务服务器不可用：{server}"}
+        # Local job id generated BEFORE the external submit and handed to the
+        # job server, which echoes it back on status/callback (§7.4): the
+        # callback then correlates by primary key, not by handle guessing.
+        job_id = new_id("job")
         try:
-            out = await client.submit(self._session_id, ctx.run_id, kind, args.args)
+            out = await client.submit(self._session_id, ctx.run_id, kind, args.args, job_id)
         except (MCPAuthorizationLost, MCPAuthorizationRequired):
             raise  # run-level auth failure (§7.5), handled by the run loop, not fed to the model
         except JobError as e:
             return {"error": f"任务提交失败：{e.code}"}
-        job_id = new_id("job")
         now = clock.now()
-        async with db.tx(self._agent.conn):
-            await db.run(self._agent.conn,
-                         "INSERT INTO jobs(job_id,kind,server,session_id,origin_run_id,"
-                         "status,args_json,out_job_id,created_at,updated_at) "
-                         "VALUES(?,?,?,?,?,'running',?,?,?,?)",
-                         job_id, kind, server, self._session_id, ctx.run_id,
-                         json.dumps(args.args, ensure_ascii=False),
-                         out.get("out_job_id"), now, now)
+        try:
+            async with db.tx(self._agent.conn):
+                await db.run(self._agent.conn,
+                             "INSERT INTO jobs(job_id,kind,server,session_id,origin_run_id,"
+                             "status,args_json,out_job_id,created_at,updated_at) "
+                             "VALUES(?,?,?,?,?,'running',?,?,?,?)",
+                             job_id, kind, server, self._session_id, ctx.run_id,
+                             json.dumps(args.args, ensure_ascii=False),
+                             out.get("out_job_id"), now, now)
+        except sqlite3.IntegrityError:
+            # The unique (server, kind, out_job_id) index (§8.2) rejected a
+            # handle this server already handed out for this kind. The external
+            # job exists but is untrackable here — surface it loudly instead of
+            # crashing the run; the orphan is logged for ops.
+            log.error("job submit returned duplicate out_job_id %r (server=%r kind=%r); "
+                      "the external job is orphaned", out.get("out_job_id"), server, kind)
+            return {"error": f"任务提交失败：任务服务器返回了重复的 out_job_id（{out.get('out_job_id')}）"}
         return {"job_id": job_id, "status": "submitted"}
 
     async def _submit_builtin(self, ctx, args: CreateJobArgs) -> dict:

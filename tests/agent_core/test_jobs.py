@@ -42,8 +42,8 @@ class StubJobsClient:
             raise self.kinds_error
         return self.kinds_list
 
-    async def submit(self, session_id, run_id, kind, args):
-        self.submits.append((session_id, run_id, kind, args))
+    async def submit(self, session_id, run_id, kind, args, job_id):
+        self.submits.append((session_id, run_id, kind, args, job_id))
         if self.submit_error:
             raise self.submit_error
         return {"out_job_id": "oj_x"}
@@ -164,17 +164,39 @@ async def test_create_job_happy_path(jagent):
 
     stub = jagent.jobs.client
     # the submit carries the REAL kind ("media") + the owning server, not the
-    # namespaced model-facing name
-    assert stub.submits == [(SID, run_id, "media", {"prompt": "画一只猫"})]
+    # namespaced model-facing name — plus the pre-generated local job_id, which
+    # the job server echoes back on status/callback (§7.4)
+    assert len(stub.submits) == 1
+    s_sid, s_run, s_kind, s_args, s_job_id = stub.submits[0]
+    assert (s_sid, s_run, s_kind, s_args) == (SID, run_id, "media", {"prompt": "画一只猫"})
     jobs = await db.fetchall(jagent.conn, "SELECT * FROM jobs")
     assert len(jobs) == 1
     j = jobs[0]
     assert j["kind"] == "media" and j["server"] == "hub" and j["status"] == "running"
+    assert j["job_id"] == s_job_id  # the row carries the id handed to the job server
     assert j["out_job_id"] == "oj_x" and j["origin_run_id"] == run_id and j["session_id"] == SID
     assert json.loads(j["args_json"]) == {"prompt": "画一只猫"}
     # the model saw the job_id in the tool result and replied accordingly
     tool_msg = [m for m in jagent.llm.calls[-1][0] if m["role"] == "tool"][-1]
     assert j["job_id"] in tool_msg["content"]
+
+
+async def test_create_job_duplicate_out_job_id_is_tool_error(jagent):
+    """The unique (server, kind, out_job_id) index (§8.2) rejects a handle the
+    server already handed out: a clean tool error the model can see, never a
+    crashed run (the orphaned external job is logged for ops)."""
+    await seed_running_job(jagent, out_job_id="oj_x")  # stub always returns oj_x
+    def first(messages, tools):
+        return call("create_job", kind="job__hub__media", args={"prompt": "再画一只"})
+
+    jagent.llm = MockLLM(script=[first, text("提交失败了")])
+    run_id = await submit_msg(jagent, "帮我生成", context={"conversation_id": "c1"})
+    row = await run_row(jagent, run_id)
+    assert row["status"] == "succeeded"  # run survives; the model self-corrects
+    jobs = await db.fetchall(jagent.conn, "SELECT * FROM jobs")
+    assert len(jobs) == 1  # only the seeded job; the conflicting INSERT rolled back
+    tool_msg = [m for m in jagent.llm.calls[-1][0] if m["role"] == "tool"][-1]
+    assert "重复的 out_job_id" in tool_msg["content"]
 
 
 async def test_create_job_unknown_kind_is_tool_error(jagent):
@@ -216,7 +238,9 @@ async def test_create_job_auth_required_fails_run(jagent):
 
 async def test_poll_succeeded_delivers(jagent):
     job_id, _ = await seed_running_job(jagent)
-    jagent.jobs.client.statuses["oj_x"] = {"status": "succeeded", "result": {"url": "http://img/1.png"}}
+    # a matching echoed correlation id passes verification (§7.4)
+    jagent.jobs.client.statuses["oj_x"] = {"status": "succeeded", "result": {"url": "http://img/1.png"},
+                                           "job_id": job_id}
     await jagent.jobs.poll_pass()
     j = await job_row(jagent, job_id)
     assert j["status"] == "succeeded" and j["completed_at"] is not None
@@ -265,6 +289,22 @@ async def test_poll_running_is_noop(jagent):
     await jagent.jobs.poll_pass()
     j = await job_row(jagent, job_id)
     assert j["status"] == "running" and j["consecutive_errors"] == 0
+    assert not await db.fetchall(jagent.conn, "SELECT * FROM runs WHERE origin_job_id IS NOT NULL")
+
+
+async def test_poll_echo_mismatch_is_refused(jagent):
+    """A status response echoing a different correlation id than the one we
+    submitted would write one job's result onto another — refuse and burn the
+    error budget instead of applying it (§7.4)."""
+    job_id, _ = await seed_running_job(jagent)
+    jagent.jobs.client.statuses["oj_x"] = {"status": "succeeded",
+                                           "result": {"url": "http://img/wrong.png"},
+                                           "job_id": "job_someone_else"}
+    await jagent.jobs.poll_pass()
+    j = await job_row(jagent, job_id)
+    assert j["status"] == "running" and j["consecutive_errors"] == 1
+    assert j["result_json"] is None
+    await jagent.runs.drain()
     assert not await db.fetchall(jagent.conn, "SELECT * FROM runs WHERE origin_job_id IS NOT NULL")
 
 

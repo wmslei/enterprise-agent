@@ -36,10 +36,14 @@ CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id, status, run_id);
 -- Nor does the system taxonomy: which internal system owns a kind is the
 -- panel's knowledge (recoverable from kind via the panel registry), so
 -- agent_core neither stores nor interprets it (docs/10 boundary).
--- (server, out_job_id) is the webhook callback's lookup key (§7.4): the
--- unique index below makes that lookup single-row and duplicate deliveries
--- idempotent. Builtin rows (NULL out_job_id) are exempt by the partial
--- index — they have no external handle and never receive callbacks.
+-- Correlation: agent_core generates job_id BEFORE the external submit and
+-- hands it to the job server, which echoes it back on status responses and
+-- webhook callbacks (§7.4) — the callback then correlates by primary key.
+-- The fallback lookup key is (server, kind, out_job_id): the unique index
+-- below keeps that triple single-row, so a server handing out the same
+-- handle under two kinds is fine while a true duplicate fails loudly at
+-- submit. Builtin rows (NULL out_job_id) are exempt by the partial index —
+-- they have no external handle and never receive callbacks.
 CREATE TABLE IF NOT EXISTS jobs(
   job_id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
@@ -84,16 +88,20 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
         await conn.execute("ALTER TABLE jobs DROP COLUMN system")
     # Webhook lookup key (docs/12 §7.4/§8.2): created here rather than in
     # SCHEMA so pre-existing duplicates fail loudly with a clear message
-    # instead of crashing executescript mid-connection.
+    # instead of crashing executescript mid-connection. The key carries kind
+    # (one server may reuse a handle across kinds); the old (server,
+    # out_job_id) index from earlier schemas is dropped.
     dupes = await fetchall(
-        conn, "SELECT server, out_job_id, COUNT(*) c FROM jobs "
-              "WHERE out_job_id IS NOT NULL GROUP BY server, out_job_id HAVING c > 1")
+        conn, "SELECT server, kind, out_job_id, COUNT(*) c FROM jobs "
+              "WHERE out_job_id IS NOT NULL GROUP BY server, kind, out_job_id HAVING c > 1")
     if dupes:
         raise RuntimeError(
-            "jobs table has duplicate (server, out_job_id) rows — the webhook "
-            f"unique index cannot be created: {[(d['server'], d['out_job_id'], d['c']) for d in dupes]}")
-    await conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_jobs_server_outjob "
-                       "ON jobs(server, out_job_id) WHERE out_job_id IS NOT NULL")
+            "jobs table has duplicate (server, kind, out_job_id) rows — the webhook "
+            f"unique index cannot be created: "
+            f"{[(d['server'], d['kind'], d['out_job_id'], d['c']) for d in dupes]}")
+    await conn.execute("DROP INDEX IF EXISTS ux_jobs_server_outjob")
+    await conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_jobs_server_kind_outjob "
+                       "ON jobs(server, kind, out_job_id) WHERE out_job_id IS NOT NULL")
 
 
 async def connect(path: str) -> aiosqlite.Connection:

@@ -43,10 +43,22 @@ async def test_settles_and_notifies(conn, wh_settings, advance):
     assert len(posts) == 1
     assert posts[0].headers["x-webhook-secret"] == "s3cret"
     assert json.loads(posts[0].content) == {
-        "out_job_id": t["task_id"], "status": "succeeded",
+        "out_job_id": t["task_id"], "kind": "media", "status": "succeeded",
         "result": {"kind": "media", "url": f"https://mock-media.example/{t['task_id']}.bin"}}
     row = await db.fetchone(conn, "SELECT notified FROM tasks WHERE task_id=?", t["task_id"])
     assert row["notified"] == 1
+
+
+async def test_callback_echoes_correlation_job_id(conn, wh_settings, advance):
+    """A task submitted with agent_core's job_id carries it back in the payload
+    so the receiver can correlate by primary key (docs/12 §7.4)."""
+    t = await service.create(conn, P, "media", {"simulate_seconds": 5}, job_id="job_abc123")
+    assert t["task_id"]  # mock's own handle is separate
+    advance(6)
+    posts: list = []
+    async with _receiver(posts) as c:
+        await callbacks.process_due(conn, wh_settings, c)
+    assert json.loads(posts[0].content)["job_id"] == "job_abc123"
 
 
 async def test_not_due_yet_is_untouched(conn, wh_settings):
@@ -66,7 +78,7 @@ async def test_failed_task_reports_error(conn, wh_settings, advance):
     async with _receiver(posts) as c:
         await callbacks.process_due(conn, wh_settings, c)
     assert json.loads(posts[0].content) == {
-        "out_job_id": t["task_id"], "status": "failed", "error": "simulated failure"}
+        "out_job_id": t["task_id"], "kind": "media", "status": "failed", "error": "simulated failure"}
 
 
 async def test_notified_task_is_not_pushed_twice(conn, wh_settings, advance):

@@ -162,6 +162,14 @@ class JobManager:
         except JobError as e:
             await self._note_error(job, e)
             return
+        echo = body.get("job_id")
+        if echo is not None and echo != job["job_id"]:
+            # The server echoed a different correlation id than the one we
+            # submitted: applying this status would write one job's result
+            # onto another — refuse and burn the error budget instead.
+            await self._note_error(job, JobError(
+                0, "job_id_mismatch", f"status echo {echo!r} != local job id {job['job_id']!r}"))
+            return
         if job["consecutive_errors"]:
             await db.run(self.agent.conn,
                          "UPDATE jobs SET consecutive_errors=0, updated_at=? WHERE job_id=?",

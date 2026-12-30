@@ -13,12 +13,17 @@ sits OUTSIDE the bearer command router in app.py — callers here are the relay
 (forwarding job servers), not the agent's own control plane command plane, so
 they authenticate with the per-server shared secret instead.
 
-Body: {"out_job_id": str, "status": "running"|"succeeded"|"failed",
-       "result"?: any, "error"?: str}
+Body: {"job_id"?: str, "kind": str, "out_job_id": str,
+       "status": "running"|"succeeded"|"failed", "result"?: any, "error"?: str}
 
-The job is located by (server, out_job_id) — the unique index (docs/12 §8.2)
-makes that a single-row lookup. Terminal transitions go through
-JobManager.apply_callback, whose conditional UPDATE makes replayed or
+`kind` and `out_job_id` are required. `job_id` is agent_core's own id,
+generated at submit and handed to the job server, which echoes it back here
+(docs/12 §7.4): when present it is the primary lookup key (primary key =
+single row) and the echoed kind/out_job_id must agree with the row — a
+disagreement means a cross-wired or forged callback, refused with 409. When
+absent (legacy senders), the job is located by (server, kind, out_job_id) —
+the unique index (§8.2) makes that single-row too. Terminal transitions go
+through JobManager.apply_callback, whose conditional UPDATE makes replayed or
 out-of-order deliveries idempotent: a duplicate callback after the job is
 terminal changes nothing and never double-delivers the completion run.
 """
@@ -55,18 +60,38 @@ async def job_webhook(server: str, request: Request):
     if not isinstance(body, dict):
         raise ApiError(400, "bad_request", "body must be a JSON object")
     out_job_id = body.get("out_job_id")
+    kind = body.get("kind")
     status = body.get("status")
+    job_id = body.get("job_id")
     if not isinstance(out_job_id, str) or not out_job_id:
         raise ApiError(400, "bad_request", "'out_job_id' must be a non-empty string")
+    if not isinstance(kind, str) or not kind:
+        raise ApiError(400, "bad_request", "'kind' must be a non-empty string")
     if status not in ("running", "succeeded", "failed"):
         raise ApiError(400, "bad_request", "'status' must be one of running/succeeded/failed")
+    if job_id is not None and (not isinstance(job_id, str) or not job_id):
+        raise ApiError(400, "bad_request", "'job_id' must be a non-empty string")
 
-    job = await db.fetchone(agent.conn,
-                            "SELECT * FROM jobs WHERE server=? AND out_job_id=?",
-                            (server, out_job_id))
-    if job is None:
-        raise ApiError(404, "not_found",
-                       f"no job for server {server!r} with out_job_id {out_job_id!r}")
-    job = dict(job)
+    if job_id:
+        # Correlation path: the echoed local job id is the primary key.
+        job = await db.fetchone(agent.conn, "SELECT * FROM jobs WHERE job_id=?", (job_id,))
+        if job is None:
+            raise ApiError(404, "not_found", f"no job with job_id {job_id!r}")
+        job = dict(job)
+        if job["server"] != server or job["kind"] != kind or job["out_job_id"] != out_job_id:
+            raise ApiError(409, "callback_mismatch",
+                           f"callback for job {job_id!r} disagrees with the job row "
+                           f"(server/kind/out_job_id); refusing to apply")
+    else:
+        # Legacy fallback (no echoed correlation id): the unique
+        # (server, kind, out_job_id) index (§8.2) keeps this single-row.
+        job = await db.fetchone(agent.conn,
+                                "SELECT * FROM jobs WHERE server=? AND kind=? AND out_job_id=?",
+                                (server, kind, out_job_id))
+        if job is None:
+            raise ApiError(404, "not_found",
+                           f"no job for server {server!r} kind {kind!r} "
+                           f"with out_job_id {out_job_id!r}")
+        job = dict(job)
     await agent.jobs.apply_callback(job, status, body)
     return {"ok": True, "job_id": job["job_id"], "status": status}

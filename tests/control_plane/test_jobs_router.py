@@ -99,25 +99,29 @@ async def test_submit_revoked_is_authorization_lost(env):
 async def test_submit_and_poll_lazy_completion(env, advance):
     session_id, agent_uid = await bound(env, "zhangsan")
     r = await env.client.post("/jobs/submit", headers=await hdrs(env, session_id),
-                              json={"kind": "media", "args": {"prompt": "a cat", "simulate_seconds": 30}})
+                              json={"kind": "media", "args": {"prompt": "a cat", "simulate_seconds": 30},
+                                    "job_id": "job_corr1"})
     assert r.status_code == 200, r.text
     out_job_id = r.json()["out_job_id"]
     assert r.json()["kind"] == "media"
 
     # the task was created for this user on the mock (forwarded with their token);
     # the mock only knows the external uid, so applicant_uid is "zhangsan", not the hub id
-    row = await db.fetchone(env.mi, "SELECT applicant_uid, status FROM tasks WHERE task_id=?", (out_job_id,))
+    row = await db.fetchone(env.mi, "SELECT applicant_uid, status, client_job_id FROM tasks WHERE task_id=?", (out_job_id,))
     assert row["applicant_uid"] == "zhangsan" and row["status"] == "running"
+    assert row["client_job_id"] == "job_corr1"  # correlation id stored on the task
 
     r = await env.client.get("/jobs/status", headers=await hdrs(env, session_id),
                              params={"kind": "media", "out_job_id": out_job_id})
     assert r.json()["status"] == "running"
+    assert r.json()["job_id"] == "job_corr1"  # echoed back on status
 
     advance(31)
     r = await env.client.get("/jobs/status", headers=await hdrs(env, session_id),
                              params={"kind": "media", "out_job_id": out_job_id})
     out = r.json()
     assert out["status"] == "succeeded"
+    assert out["job_id"] == "job_corr1"  # ...still echoed after lazy settlement
     assert out["result"]["url"].endswith(f"{out_job_id}.bin")
 
 
