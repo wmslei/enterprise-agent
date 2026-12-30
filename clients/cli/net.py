@@ -257,25 +257,44 @@ class Session:
 
     async def _connect_once(self) -> None:
         url = ws_url(self.api.server)
-        async with websockets.connect(url, max_size=1 << 20) as ws:
-            hello = {"kind": "hello", "token": self.token}
-            if self.last_seen_id is not None:
-                hello["last_seen_id"] = self.last_seen_id
-            await ws.send(json.dumps(hello))
-            self.ws = ws
-            self.open = True
-            self.backoff = 1.0
-            async for raw in ws:
-                if self._stop.is_set():
-                    return
+        close_code = None
+        try:
+            async with websockets.connect(url, max_size=1 << 20) as ws:
+                hello = {"kind": "hello", "token": self.token}
+                if self.last_seen_id is not None:
+                    hello["last_seen_id"] = self.last_seen_id
+                await ws.send(json.dumps(hello))
+                self.ws = ws
+                self.open = True
+                self.backoff = 1.0
                 try:
-                    frame = json.loads(raw)
-                except json.JSONDecodeError:
-                    continue
-                if frame.get("kind") == "error" and frame.get("code") == "unauthorized":
-                    self.emit("登录已失效，请重新登录")
-                    raise SystemExit(2)
-                self._on_frame(frame)
+                    async for raw in ws:
+                        if self._stop.is_set():
+                            return
+                        try:
+                            frame = json.loads(raw)
+                        except json.JSONDecodeError:
+                            continue
+                        if frame.get("kind") == "error" and frame.get("code") == "unauthorized":
+                            self.emit("登录已失效，请重新登录")
+                            raise SystemExit(2)
+                        self._on_frame(frame)
+                except websockets.exceptions.ConnectionClosedError:
+                    # Remote closed with an abnormal code (e.g. the gateway's
+                    # bare 4401 for an expired token); the code is checked
+                    # after the connection is fully closed.
+                    pass
+                close_code = ws.close_code
+        finally:
+            self.open = False
+            self.ws = None
+        # Remote closed the connection without an error frame: the server
+        # rejects pre-auth with a bare close code (docs/04). 4401 = token
+        # invalid/expired — retrying can never succeed, so stop like the
+        # error-frame path instead of looping forever.
+        if close_code == 4401:
+            self.emit("登录已失效，请重新登录")
+            raise SystemExit(2)
 
     async def run_ws(self) -> None:
         while not self._stop.is_set():
@@ -286,15 +305,16 @@ class Session:
             except SystemExit:
                 raise
             except Exception:
-                self.open = False
-                self.ws = None
                 if self.pending_sends:
                     self.emit(f"[断线] {len(self.pending_sends)} 条消息未确认，不会自动重发")
                     self.pending_sends.clear()
-                if self._stop.is_set():
-                    return
-                await asyncio.sleep(self.backoff)
-                self.backoff = min(self.backoff * 2, 30.0)
+            # A clean return means the server closed the connection (pre-auth
+            # reject or normal shutdown). Back off here too — otherwise a
+            # server-side reject turns into a zero-delay reconnect loop.
+            if self._stop.is_set():
+                return
+            await asyncio.sleep(self.backoff)
+            self.backoff = min(self.backoff * 2, 30.0)
 
     async def run_stdin(self) -> None:
         loop = asyncio.get_running_loop()
