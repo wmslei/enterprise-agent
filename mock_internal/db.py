@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS idempotency_keys(
 -- mode relies on lazy settlement at GET time instead).
 CREATE TABLE IF NOT EXISTS tasks(
   task_id TEXT PRIMARY KEY, kind TEXT NOT NULL, args_json TEXT NOT NULL,
+  client_job_id TEXT,  -- submitter's correlation id, echoed back on status/callback (docs/12 §7.4)
   applicant_uid TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running'
     CHECK(status IN ('running','succeeded','failed')),
   result_json TEXT, error TEXT, finish_at REAL NOT NULL,
@@ -92,6 +93,8 @@ async def init_db(path: str) -> None:
             await conn.execute("ALTER TABLE tasks ADD COLUMN notified INTEGER NOT NULL DEFAULT 0")
         if cols and "notify_attempts" not in cols:
             await conn.execute("ALTER TABLE tasks ADD COLUMN notify_attempts INTEGER NOT NULL DEFAULT 0")
+        if cols and "client_job_id" not in cols:
+            await conn.execute("ALTER TABLE tasks ADD COLUMN client_job_id TEXT")
         # Created after the ALTERs above: on pre-migration databases the tasks
         # table exists without these columns, so the index cannot live in SCHEMA.
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_notify "

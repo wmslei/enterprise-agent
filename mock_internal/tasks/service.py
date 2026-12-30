@@ -16,16 +16,18 @@ from mock_internal import db
 DEFAULT_DURATION = 30.0  # seconds; tests pass a tiny simulate_seconds
 
 
-async def create(conn, p, kind: str, args: dict) -> dict:
+async def create(conn, p, kind: str, args: dict, job_id: str | None = None) -> dict:
     duration = float(args.get("simulate_seconds", DEFAULT_DURATION))
     now = clock.now()
     task_id = new_id("task")
     async with db.tx(conn):
         await db.run(
             conn,
-            "INSERT INTO tasks(task_id,kind,args_json,applicant_uid,status,finish_at,created_at,updated_at) "
-            "VALUES(?,?,?,?,'running',?,?,?)",
-            task_id, kind, json.dumps(args, ensure_ascii=False), p.uid, now + duration, now, now,
+            "INSERT INTO tasks(task_id,kind,args_json,client_job_id,applicant_uid,status,"
+            "finish_at,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,'running',?,?,?)",
+            task_id, kind, json.dumps(args, ensure_ascii=False), job_id, p.uid,
+            now + duration, now, now,
         )
     return {"task_id": task_id, "status": "running"}
 
@@ -39,6 +41,8 @@ async def get(conn, p, task_id: str) -> dict:
         await _settle(conn, row)
         row = await db.fetchone(conn, "SELECT * FROM tasks WHERE task_id=?", (task_id,))
     out = {"status": row["status"]}
+    if row["client_job_id"]:
+        out["job_id"] = row["client_job_id"]  # echoed correlation id (docs/12 §7.4)
     if row["status"] == "succeeded":
         out["result"] = json.loads(row["result_json"]) if row["result_json"] else None
     elif row["status"] == "failed":

@@ -132,6 +132,12 @@ async def submit(request: Request):
     args = body.get("args") or {}
     if not isinstance(args, dict):
         return _err(400, "bad_request", message="args must be an object")
+    # Optional correlation id (docs/12 §7.4): agent_core's local job id, passed
+    # through to the internal system, which echoes it back on status and
+    # callbacks so agent_core can correlate by primary key.
+    job_id = body.get("job_id")
+    if job_id is not None and (not isinstance(job_id, str) or not job_id):
+        return _err(400, "bad_request", message="job_id must be a non-empty string")
     try:
         args = kind.args_model.model_validate(args).model_dump(exclude_none=True)
     except ValidationError:
@@ -143,8 +149,11 @@ async def submit(request: Request):
         return denied
 
     try:
+        payload = {"kind": kind.kind, "args": args}
+        if job_id:
+            payload["job_id"] = job_id
         out = await hub.systems.for_user(user.agent_user_id, kind.system).request(
-            "POST", kind.submit_path, json={"kind": kind.kind, "args": args})
+            "POST", kind.submit_path, json=payload)
         await hub.audit.write(user.agent_user_id, actor, "job.submit", kind.kind, {"status": "ok"})
         return JSONResponse({"out_job_id": out["task_id"], "kind": kind.kind})
     except Exception as e:  # AuthorizationLost / InternalError / Unavailable / other

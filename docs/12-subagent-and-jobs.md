@@ -236,9 +236,10 @@ agent run 启动时一次性 drain 全部 pending 完成合并投递。v1 用户
 
 ```
 GET  /jobs/kinds                        → [{kind, description, args_schema}]
-POST /jobs/submit       {kind, args}    → {out_job_id, kind}
-GET  /jobs/status?kind=&out_job_id=     → {status, result?, error?}
+POST /jobs/submit       {kind, args, job_id?}  → {out_job_id, kind}
+GET  /jobs/status?kind=&out_job_id=     → {status, result?, error?, job_id?}
        status ∈ running | succeeded | failed
+       job_id?: 提交时传入的关联 id，原样回传（§7.4 关联 id 模式）
 
 请求头：Authorization: Bearer ${注册表 token}
         （jobs_servers.json 中对应 server 的 token，须与 panel 的
@@ -312,9 +313,12 @@ job 端点与密钥都在该文件里。
 | 任务 API（submit/status）+ 用户 token 校验 | 在 panel 注册表声明 kind 描述符（system + paths + schema），panel 零新组件以外的改动 |
 | 特殊鉴权/复杂逻辑 | 在 panel 写转发 handler 变体（后续扩展位） |
 
-内部系统**不知道内部 job_id 的存在**（登记是 agent_core 的事，
-JobManager.submit() 是进程内方法调用）；agent_core **不知道用户
-token 的存在**（vault 注入在 panel）。
+内部系统**无需理解内部 job_id 的语义**——它只是 agent_core 在提交前
+生成的关联 id（correlation id）：接入方把它原样存下、在 status 响应与
+webhook 回调里原样回传即可（登记与对账是 agent_core 的事，JobManager
+是进程内方法调用）。agent_core **不知道用户 token 的存在**（vault 注入
+在 panel）。关联 id 让回调/轮询按 agent_core 自己的主键对账，而不是去
+猜外部 handle（§7.6）。
 
 ### 7.5 create_job tool 流程（external kind）
 
@@ -323,11 +327,17 @@ token 的存在**（vault 注入在 panel）。
 ```
 模型 toolcall create_job(kind, args)
   → 校验 kind 在注册表（含用户权限）
-  → POST panel /jobs/submit（triple header）
+  → 先生成本地 job_id（agent_core 主键，提交前就绪，§7.4 关联 id）
+  → POST panel /jobs/submit（triple header，body 带 job_id）
       panel: resolve → vault gate → 用户 token 转发 → out_job_id
-  → 持久化 job（内部 job_id ↔ out_job_id + system）
+      （job_id 透传给内部系统，由其存储并回传）
+  → 持久化 job（job_id ↔ out_job_id + system）
   → tool result 返回 {job_id, status:"submitted"}，run 正常继续/结束
   → 主 agent 告知用户"已提交，完成后通知你"
+
+对账：轮询/回调若回传了 job_id，agent_core 校验其与本地行一致后才写入
+（不一致按错误处理，防止把 A 任务的结果写到 B 任务上）；未回传的按
+(server, kind, out_job_id) 反查（§7.6）。
 
 授权错误翻译（submit 发生在 run 内）：
   authorization_required → 复用 run loop 的 -32002 处理：run 结束，
@@ -350,22 +360,28 @@ agent_core 只在内网，外部 job server 不可直连，回调走两跳中继
 ```
 接入方（外部）                     control_plane（边缘）                agent_core（内网）
 POST /webhooks/jobs/{server}   →  校验 X-Webhook-Secret            →  复验 secret + 校验 body
-     X-Webhook-Secret: …            （JOBS_WEBHOOK_SECRETS_JSON，        + (server, out_job_id)
-                                    按 server 配置，与注册表            反查 + 幂等 apply
-                                    secret 独立轮换）
+     X-Webhook-Secret: …            （JOBS_WEBHOOK_SECRETS_JSON，        + 按 job_id 或
+                                    按 server 配置，与注册表            (server, kind, out_job_id)
+                                    secret 独立轮换）                  反查 + 幂等 apply
                                 →  原样转发 POST /webhook/jobs/{server}
                                     （同 secret 头，状态码/响应体透传）
 ```
 
 ```
-body：  {out_job_id, status ∈ running|succeeded|failed, result?, error?}
+body：  {job_id?, kind, out_job_id, status ∈ running|succeeded|failed, result?, error?}
+
+  job_id：agent_core 提交前生成并交给接入方的关联 id，接入方回传
+          （kind 放 body 而非 URL path，两个 webhook 同此约定）。
+          有 job_id → 按主键反查，且 server/kind/out_job_id 须与该行
+          一致，不一致 409（串线/伪造回调拒绝）；无 job_id（旧版接入
+          方）→ 按 (server, kind, out_job_id) 反查，唯一索引保证单行。
 
 响应语义（agent_core 产生，中继透传）：
   200  {ok, job_id, status}          running 为 no-op（仅确认）
-  400  body 缺字段 / status 非法 / out_job_id 非字符串
+  400  body 缺字段 / status 非法 / out_job_id、kind、job_id 类型非法
   401  secret 缺失或不对（hmac.compare_digest 恒时比较）
-  404  server 未注册 / 该 (server, out_job_id) 无在途或已完成 job
-  409  该 server 是 poll 模式（配置错方向）
+  404  server 未注册 / job_id 或 (server, kind, out_job_id) 无对应 job
+  409  该 server 是 poll 模式（配置错方向）/ 回传的 job_id 与本地行不一致
 ```
 
 要点：
@@ -432,9 +448,10 @@ jobs(
 ```
 
 无 agent_user_id（§4.1 边界原则）。索引：(status)、(session_id)，以及
-**部分唯一索引** `ux_jobs_server_outjob ON jobs(server, out_job_id)
-WHERE out_job_id IS NOT NULL`——同一 server 的 out_job_id 全局唯一，
-webhook 回调按 (server, out_job_id) 反查 job 才有确定性（§7.6）；
+**部分唯一索引** `ux_jobs_server_kind_outjob ON jobs(server, kind,
+out_job_id) WHERE out_job_id IS NOT NULL`——同一 server 同一 kind 下
+out_job_id 全局唯一（跨 kind 允许重复，见 §7.6 关联 id 模式），回调按
+job_id 主键（首选）或 (server, kind, out_job_id) 反查 job 才有确定性；
 builtin kind 的 out_job_id 为 NULL，不受约束。唯一索引建在 `_migrate`
 而非 SCHEMA：启动时先查重复行，有重复直接报错列出（数据问题要炸响，
 不能静默吞），干净库才建索引；存量库重复行需人工清理后重启。

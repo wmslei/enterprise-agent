@@ -34,11 +34,13 @@ MAX_ATTEMPTS = 8
 
 
 def _payload(row: aiosqlite.Row) -> dict:
-    out = {"out_job_id": row["task_id"], "status": row["status"]}
+    out = {"out_job_id": row["task_id"], "kind": row["kind"], "status": row["status"]}
     if row["status"] == "succeeded":
         out["result"] = json.loads(row["result_json"]) if row["result_json"] else None
     elif row["status"] == "failed":
         out["error"] = row["error"] or "task failed"
+    if row["client_job_id"]:
+        out["job_id"] = row["client_job_id"]  # echoed correlation id (docs/12 §7.4)
     return out
 
 

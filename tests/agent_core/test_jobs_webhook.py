@@ -65,7 +65,7 @@ async def deliveries(agent, job_id):
                              "SELECT * FROM runs WHERE origin_job_id=?", (job_id,))
 
 
-async def seed_job(agent, *, out_job_id="oj_w", server="hub", age=0.0):
+async def seed_job(agent, *, out_job_id="oj_w", server="hub", kind="media", age=0.0):
     """A running external job plus its (already finished) origin run/session,
     mirroring test_jobs.seed_running_job."""
     from common import clock
@@ -80,16 +80,16 @@ async def seed_job(agent, *, out_job_id="oj_w", server="hub", age=0.0):
         await db.run(agent.conn,
                      "INSERT INTO jobs(job_id,kind,server,session_id,origin_run_id,status,"
                      "args_json,out_job_id,consecutive_errors,created_at,updated_at) "
-                     "VALUES(?,'media',?,?,?,'running','{}',?,?,?,?)",
-                     job_id, server, SID, origin_run, out_job_id, 0, now, now)
+                     "VALUES(?,?,?,?,?,'running','{}',?,?,?,?)",
+                     job_id, kind, server, SID, origin_run, out_job_id, 0, now, now)
     return job_id
 
 
-# --- happy paths -------------------------------------------------------------------------
+# --- happy paths (legacy fallback: no echoed job_id, located by the triple) -------
 
 async def test_succeeded_callback_completes_and_delivers(whagent, whclient):
     job_id = await seed_job(whagent)
-    r = await hook(whclient, {"out_job_id": "oj_w", "status": "succeeded",
+    r = await hook(whclient, {"kind": "media", "out_job_id": "oj_w", "status": "succeeded",
                         "result": {"url": "https://x/1.bin"}})
     assert r.status_code == 200 and r.json()["job_id"] == job_id
     job = await job_row(whagent, job_id)
@@ -100,7 +100,7 @@ async def test_succeeded_callback_completes_and_delivers(whagent, whclient):
 
 async def test_failed_callback_completes_and_delivers(whagent, whclient):
     job_id = await seed_job(whagent)
-    r = await hook(whclient, {"out_job_id": "oj_w", "status": "failed", "error": "boom"})
+    r = await hook(whclient, {"kind": "media", "out_job_id": "oj_w", "status": "failed", "error": "boom"})
     assert r.status_code == 200
     job = await job_row(whagent, job_id)
     assert job["status"] == "failed" and job["error"] == "boom"
@@ -109,7 +109,7 @@ async def test_failed_callback_completes_and_delivers(whagent, whclient):
 
 async def test_running_callback_is_a_noop(whagent, whclient):
     job_id = await seed_job(whagent)
-    r = await hook(whclient, {"out_job_id": "oj_w", "status": "running"})
+    r = await hook(whclient, {"kind": "media", "out_job_id": "oj_w", "status": "running"})
     assert r.status_code == 200
     job = await job_row(whagent, job_id)
     assert job["status"] == "running"
@@ -120,7 +120,7 @@ async def test_replayed_callback_delivers_once(whagent, whclient):
     """Idempotency anchor: the conditional UPDATE on status='running' makes
     the second (or replayed) callback a no-op — one delivery, ever."""
     job_id = await seed_job(whagent)
-    body = {"out_job_id": "oj_w", "status": "succeeded", "result": {"n": 1}}
+    body = {"kind": "media", "out_job_id": "oj_w", "status": "succeeded", "result": {"n": 1}}
     assert (await hook(whclient, body)).status_code == 200
     assert (await hook(whclient, body)).status_code == 200  # replay
     job = await job_row(whagent, job_id)
@@ -128,34 +128,80 @@ async def test_replayed_callback_delivers_once(whagent, whclient):
     assert len(await deliveries(whagent, job_id)) == 1
 
 
+# --- correlation path: echoed job_id is the primary lookup key ----------------------
+
+async def test_callback_with_echoed_job_id_completes(whagent, whclient):
+    """The correlated path (§7.4): the callback carries agent_core's own job_id
+    (handed over at submit); it is located by primary key, not by handle."""
+    job_id = await seed_job(whagent)
+    r = await hook(whclient, {"job_id": job_id, "kind": "media", "out_job_id": "oj_w",
+                              "status": "succeeded", "result": {"n": 1}})
+    assert r.status_code == 200 and r.json()["job_id"] == job_id
+    job = await job_row(whagent, job_id)
+    assert job["status"] == "succeeded"
+    assert len(await deliveries(whagent, job_id)) == 1
+
+
+async def test_echoed_job_id_mismatch_is_rejected(whagent, whclient):
+    """job_id resolves to a row, but the claimed kind/out_job_id disagree:
+    cross-wired or forged callback — 409, nothing applied."""
+    job_id = await seed_job(whagent)
+    r = await hook(whclient, {"job_id": job_id, "kind": "media", "out_job_id": "oj_OTHER",
+                              "status": "succeeded"})
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "callback_mismatch"
+    assert (await job_row(whagent, job_id))["status"] == "running"
+    r = await hook(whclient, {"job_id": job_id, "kind": "other_kind", "out_job_id": "oj_w",
+                              "status": "succeeded"})
+    assert r.status_code == 409
+    assert (await job_row(whagent, job_id))["status"] == "running"
+
+
+async def test_echoed_job_id_unknown_is_404(whagent, whclient):
+    r = await hook(whclient, {"job_id": "job_ghost", "kind": "media", "out_job_id": "oj_w",
+                              "status": "succeeded"})
+    assert r.status_code == 404
+
+
+async def test_same_out_job_id_across_kinds_is_unambiguous(whagent, whclient):
+    """The collision fix (§8.2): one server may hand out the same handle under
+    two kinds — each callback carries its kind and completes exactly one row."""
+    job_a = await seed_job(whagent, out_job_id="oj_same", kind="media")
+    job_b = await seed_job(whagent, out_job_id="oj_same", kind="report")
+    r = await hook(whclient, {"kind": "report", "out_job_id": "oj_same", "status": "succeeded"})
+    assert r.status_code == 200 and r.json()["job_id"] == job_b
+    assert (await job_row(whagent, job_a))["status"] == "running"
+    assert (await job_row(whagent, job_b))["status"] == "succeeded"
+
+
 # --- auth and gating ---------------------------------------------------------------------
 
 async def test_wrong_secret_rejected(whagent, whclient):
     job_id = await seed_job(whagent)
-    r = await hook(whclient, {"out_job_id": "oj_w", "status": "succeeded"}, secret="nope")
+    r = await hook(whclient, {"kind": "media", "out_job_id": "oj_w", "status": "succeeded"}, secret="nope")
     assert r.status_code == 401
     assert (await job_row(whagent, job_id))["status"] == "running"
 
 
 async def test_missing_secret_rejected(whagent, whclient):
     await seed_job(whagent)
-    r = await hook(whclient, {"out_job_id": "oj_w", "status": "succeeded"}, secret=None)
+    r = await hook(whclient, {"kind": "media", "out_job_id": "oj_w", "status": "succeeded"}, secret=None)
     assert r.status_code == 401
 
 
 async def test_unknown_server_404(whclient):
-    r = await hook(whclient, {"out_job_id": "oj_w", "status": "succeeded"}, server="ghost")
+    r = await hook(whclient, {"kind": "media", "out_job_id": "oj_w", "status": "succeeded"}, server="ghost")
     assert r.status_code == 404
 
 
 async def test_poll_mode_server_rejected_409(whclient):
-    r = await hook(whclient, {"out_job_id": "oj_w", "status": "succeeded"}, server="pollier")
+    r = await hook(whclient, {"kind": "media", "out_job_id": "oj_w", "status": "succeeded"}, server="pollier")
     assert r.status_code == 409
     assert r.json()["error"]["code"] == "server_not_webhook"
 
 
 async def test_unknown_out_job_id_404(whagent, whclient):
-    r = await hook(whclient, {"out_job_id": "oj_none", "status": "succeeded"})
+    r = await hook(whclient, {"kind": "media", "out_job_id": "oj_none", "status": "succeeded"})
     assert r.status_code == 404
 
 
@@ -164,9 +210,11 @@ async def test_unknown_out_job_id_404(whagent, whclient):
 async def test_bad_bodies_rejected(whagent, whclient):
     await seed_job(whagent)
     for body in ({"status": "succeeded"},                                # no out_job_id
+                 {"kind": "media", "status": "succeeded"},               # no out_job_id
+                 {"out_job_id": "oj_w", "status": "succeeded"},          # no kind
                  {"out_job_id": "", "status": "succeeded"},              # empty id
-                 {"out_job_id": "oj_w"},                                 # no status
-                 {"out_job_id": "oj_w", "status": "done"}):              # unknown status
+                 {"kind": "media", "out_job_id": "oj_w"},                # no status
+                 {"kind": "media", "out_job_id": "oj_w", "status": "done"}):  # unknown status
         assert (await hook(whclient, body)).status_code == 400
     r = await whclient.post("/webhook/jobs/hub", content=b"not json",
                       headers={"X-Webhook-Secret": SECRET})

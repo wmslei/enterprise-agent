@@ -76,9 +76,14 @@ class JobClient:
         body = await self._request("GET", "/kinds", session_id, run_id, stage="jobs_kinds")
         return body.get("kinds") or []
 
-    async def submit(self, session_id: str, run_id: str, kind: str, args: dict) -> dict:
+    async def submit(self, session_id: str, run_id: str, kind: str, args: dict,
+                     job_id: str) -> dict:
+        """`job_id` is agent_core's local job id, generated BEFORE the submit
+        and handed to the job server, which echoes it back on status responses
+        and webhook callbacks (docs/12 §7.4) — the callback then correlates by
+        primary key instead of guessing from the external handle."""
         return await self._request("POST", "/submit", session_id, run_id, stage="job_submit",
-                                   json={"kind": kind, "args": args})
+                                   json={"kind": kind, "args": args, "job_id": job_id})
 
     async def status(self, session_id: str, run_id: str, kind: str, out_job_id: str) -> dict:
         return await self._request("GET", "/status", session_id, run_id, stage="job_poll",
