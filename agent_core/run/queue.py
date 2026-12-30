@@ -259,6 +259,12 @@ class RunManager:
                 await self.events.emit(run_id, session_id, "run.started", {})
             hb = asyncio.create_task(self._heartbeat(run_id, session_id))
 
+        if job_id is None:
+            # Persist the user turn before the loop: tool turns persisted
+            # during the run must land after it, or replay order breaks
+            # (docs/05 §3). Cancelled/failed runs keep the user turn too.
+            await agent.session.append(session_id, "user", text, run_id)
+
         try:
             # detached subagents get their own, longer budget (§8.4)
             async with asyncio.timeout(agent.s.subagent_timeout if job_id else agent.s.run_timeout):
@@ -322,7 +328,7 @@ class RunManager:
             await self._finish_subagent_job(item, status, error, reply)
             return
         if status in ("succeeded", "failed"):
-            await agent.session.append(session_id, "user", text, run_id)
+            # the user turn was persisted at run start; only the reply lands here
             if reply is not None:
                 await agent.session.append(session_id, "assistant", reply, run_id)
             try:

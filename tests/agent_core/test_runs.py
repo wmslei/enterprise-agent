@@ -10,6 +10,7 @@ from agent_core.config import Settings
 from agent_core.core import Agent
 from agent_core.llm.base import LLMError, LLMResponse, LLMUsage, ToolCall
 from agent_core.llm.mock import MockLLM, call, text
+from agent_core.session import Session
 from common.models import AgentMessageIn
 
 pytestmark = pytest.mark.anyio
@@ -340,6 +341,66 @@ async def test_usage_accumulates_across_tool_steps(settings):
         usage = dict(evs)["run.succeeded"]["usage"]
         assert usage["llm_calls"] == 2 and usage["tool_calls"] == 1
         assert (usage["input_tokens"], usage["output_tokens"]) == (30, 5)
+    finally:
+        await a.stop()
+
+
+async def test_tool_turns_persist_and_replay(settings):
+    """Tool turns land in session_messages as paired rows and replay across
+    runs (docs/05 §3 — full history, no loss on recovery)."""
+    llm = MockLLM(script=[call("get_current_time"), text("现在是九点"), text("不客气")])
+    a = await Agent.create(settings, llm=llm)
+    try:
+        await a.runs.submit("s1", msg("几点了", "k_tool1"))
+        await a.runs.drain()
+        rows = await db.fetchall(a.conn,
+                                 "SELECT role FROM session_messages WHERE session_id='s1' ORDER BY id")
+        # user turn first (persisted at run start), then the step's tool_calls
+        # turn + result as one unit, then the final reply
+        assert [r["role"] for r in rows] == ["user", "assistant", "tool", "assistant"]
+
+        await a.runs.submit("s1", msg("谢谢", "k_tool2"))
+        await a.runs.drain()
+        msgs = llm.calls[-1][0]
+        asst = [m for m in msgs if m["role"] == "assistant" and m.get("tool_calls")]
+        tools = [m for m in msgs if m["role"] == "tool"]
+        assert asst and len(tools) == 1
+        assert tools[0]["tool_call_id"] == asst[0]["tool_calls"][0]["id"]
+        assert "tool.get_current_time" in tools[0]["content"]
+    finally:
+        await a.stop()
+
+
+async def test_compaction_never_splits_tool_pairs(settings):
+    """The compaction cut must not strand a tool_calls turn from its results,
+    nor leave orphan tool rows in the live half."""
+    a = await Agent.create(settings, llm=MockLLM())
+    try:
+        sess = Session(a.conn, max_chars=1)  # force compaction
+        await a.session.append("s1", "user", "问题一")
+        await a.session.append_batch("s1", "r1", [
+            ("assistant", {"text": None,
+                           "tool_calls": [{"id": "c1", "name": "get_current_time", "arguments": {}}]}),
+            ("tool", {"tool_call_id": "c1", "name": "get_current_time", "content": '{"time":"09:00"}'}),
+        ])
+        await a.session.append("s1", "user", "问题二")
+        await a.session.append("s1", "assistant", "回答二")
+        # 5 live rows: the naive cut at 2 would leave a dangling assistant
+        # tool_calls; the whole group must be compacted together
+        llm = MockLLM(script=[text("摘要要点")])
+        assert await sess.maybe_compact("s1", llm) is True
+        assert "get_current_time" in llm.calls[0][0][-1]["content"]  # structured row flattened into the summary prompt
+        live = await db.fetchall(a.conn,
+                                 "SELECT role FROM session_messages WHERE session_id='s1' AND compacted=0 ORDER BY id")
+        assert [r["role"] for r in live] == ["user", "assistant"]
+        hist = await sess.history("s1", "n1")
+        assert any("摘要要点" in str(m["content"]) for m in hist)
+        pending: set[str] = set()
+        for m in hist:
+            if m["role"] == "assistant" and m.get("tool_calls"):
+                pending = {tc["id"] for tc in m["tool_calls"]}
+            elif m["role"] == "tool":
+                assert m["tool_call_id"] in pending  # every tool row stays paired
     finally:
         await a.stop()
 

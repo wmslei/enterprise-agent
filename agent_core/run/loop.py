@@ -51,13 +51,14 @@ class RunUsage:
         self.tool_calls += other.tool_calls
 
 
-async def build_messages(agent, session_id: str, nonce: str, user_text: str) -> list[dict]:
+async def build_messages(agent, session_id: str, nonce: str) -> list[dict]:
+    """The current user turn is persisted at run start (queue._execute), so
+    history already ends with it — no separate append here."""
     meta = f"当前时间：{datetime.fromtimestamp(clock.now()):%Y-%m-%d %H:%M}"
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": meta},
         *await agent.session.history(session_id, nonce),
-        {"role": "user", "content": user_text},
     ]
 
 
@@ -88,7 +89,7 @@ async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
             registry = registry.only(set(subagent.profile.tools))
         router = await open_tool_plane(agent, session_id, run_id, registry)
     else:
-        messages = await build_messages(agent, session_id, nonce, user_text)
+        messages = await build_messages(agent, session_id, nonce)
         # Tool-plane handshake before run.started (docs/07 §5.2, docs/12 §7.3):
         # MCP servers and the create_job tool (job-kind discovery happens inside
         # it) run in parallel; auth failures from either fail the run with no
@@ -160,4 +161,17 @@ async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
         for i, c in enumerate(resp.tool_calls):
             messages.append({"role": "tool", "tool_call_id": c.id,
                              "content": wrap_data(nonce, f"tool.{c.name}", json.dumps(results[i], ensure_ascii=False))})
+        if subagent is None:
+            # Persist the finished step as one tx: assistant tool_calls turn +
+            # all its tool results together (docs/05 §3 — full history, no
+            # unpaired sequences on replay). Subagent runs never touch the
+            # main session (§2.3).
+            await agent.session.append_batch(session_id, run_id, [
+                ("assistant", {"text": resp.text or None,
+                               "tool_calls": [{"id": c.id, "name": c.name, "arguments": c.arguments}
+                                              for c in resp.tool_calls]}),
+                *[("tool", {"tool_call_id": c.id, "name": c.name,
+                            "content": json.dumps(results[i], ensure_ascii=False)})
+                  for i, c in enumerate(resp.tool_calls)],
+            ])
     return STEP_LIMIT_TEXT

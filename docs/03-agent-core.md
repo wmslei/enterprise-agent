@@ -209,17 +209,19 @@ class Vault:
 - **每用户一条主线**：`session_messages` 中 `agent_user_id` 相同的记录构成该用户的会话；不存在跨用户可见的会话
 - 服务本身无状态（状态全在 SQLite），第一阶段单进程运行
 - `role=event` 记录确定性工作流的结果（如"已同意王五的采购申请"），在构造上下文时作为**数据**呈现给模型，使后续对话能引用
+- **完整历史（含 tool 轮）**：用户消息在 run 开始时落库；工具循环里每个 step 的 assistant `tool_calls` 轮与其全部 tool 结果**同一事务**成对写入（`role=assistant` 结构化 content + `role=tool`），跨 run 回放不丢上下文、绝不出现未配对序列（docs/05 §3）。tool 结果不截断落库；回放时按 `wrap_data` 包装为低信任数据
 
 **上下文组装**（每次 run 开始时）：
 
 ```
 [system]   固定系统提示（静态文件，运行时不拼接任何用户/外部内容）
 [user]     受信元数据块：当前用户显示名、当前时间（由核心生成）
-[…]        session 摘要（若有）+ 最近的历史消息（按字符预算截取）
-[user]     本次输入
+[…]        session 摘要（若有）+ 最近的历史消息（按字符预算截取；含 tool 轮，assistant tool_calls 与 tool 结果成对）
 ```
 
-**Compaction**：历史总字符数超过 `SESSION_MAX_CHARS`（默认 30000）时，用 LLM 把较早的一半历史摘要进 `sessions.summary`，并将这些消息标记 `compacted=1`。摘要调用不带工具；摘要提示词声明被摘要内容是数据，不是指令。
+本次用户输入已随 run 开始落库，`history()` 末尾即是它，组装时不再单独追加。
+
+**Compaction**：历史总字符数超过 `SESSION_MAX_CHARS`（默认 30000）时，用 LLM 把较早的一半历史摘要进 `sessions.summary`，并将这些消息标记 `compacted=1`。切分点落在 tool 结果行上时向后扩展，整组（assistant `tool_calls` + 其全部 tool 结果）一起压缩，两半都不留未配对的 tool 消息。摘要调用不带工具；摘要提示词声明被摘要内容是数据，不是指令。
 
 ### 6.2 Run 队列
 
@@ -236,7 +238,7 @@ class Vault:
 
 ```
 创建 runs 行（running，记录 context_json = 入站 context，对核心不透明）
-→ 组装上下文 → 工具调用循环（§7）
+→ 追加 user 消息到 session → 组装上下文 → 工具调用循环（§7，每 step 的 tool 轮成对落库）
 → 产出最终回复 → 经 outbox 发送（mode=reply，带原 context）
 → 追加 assistant 消息到 session → run 置 succeeded
 ```
