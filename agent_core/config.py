@@ -31,6 +31,7 @@ class Settings:
     llm_base_url: str = ""
     llm_api_key: str = ""
     llm_model: str = ""
+    llm_temperature: str = ""  # parsed to float|None in __post_init__
     run_max_steps: int = 8
     run_timeout: float = 120.0
     heartbeat_interval: float = 25.0  # run.heartbeat cadence during a run (docs/07 §4.1: idle >=25s)
@@ -46,6 +47,7 @@ class Settings:
 
     def __post_init__(self):
         self.agent_webhook = self.agent_webhook.rstrip("/")
+        self.llm_temperature = float(self.llm_temperature) if self.llm_temperature else None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -59,6 +61,7 @@ class Settings:
             "k_agent_to_hub": "K_AGENT_TO_HUB",
             "llm_provider": "LLM_PROVIDER", "llm_base_url": "LLM_BASE_URL",
             "llm_api_key": "LLM_API_KEY", "llm_model": "LLM_MODEL",
+            "llm_temperature": "LLM_TEMPERATURE",
             "run_max_steps": "RUN_MAX_STEPS", "run_timeout": "RUN_TIMEOUT",
             "queue_max": "QUEUE_MAX", "session_max_chars": "SESSION_MAX_CHARS",
             "heartbeat_interval": "HEARTBEAT_INTERVAL",

@@ -75,7 +75,7 @@ async def test_e2e_job_full_cycle(e2e, advance):
     jobs = await agent_db.fetchall(a.conn, "SELECT * FROM jobs")
     assert len(jobs) == 1
     job = jobs[0]
-    assert job["kind"] == "media" and job["server"] == "hub" and job["system"] == "oa" and job["status"] == "running"
+    assert job["kind"] == "media" and job["server"] == "hub" and job["status"] == "running"
     assert job["out_job_id"].startswith("task_")
     assert job["session_id"] == session_id and job["origin_run_id"] == run["run_id"]
     assert json.loads(job["args_json"]) == {"prompt": "画一只猫", "simulate_seconds": 5}

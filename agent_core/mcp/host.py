@@ -16,7 +16,7 @@ from agent_core.llm.base import ToolSpec
 log = logging.getLogger("agent_core")
 
 AUTH_LOST_CODE = -32001
-AUTH_REQUIRED_CODE = -32002  # system never bound: on-demand bind (docs/10 §7)
+AUTH_REQUIRED_CODE = -32002  # authorization gate hit: on-demand bind (docs/10 §7)
 CLIENT_INFO = {"name": "agent-core", "version": "0.2.0"}
 PROTOCOL_VERSION = "2025-03-26"
 
@@ -34,15 +34,18 @@ class MCPAuthorizationLost(Exception):
 
 
 class MCPAuthorizationRequired(Exception):
-    """The tool's system was never bound; the run ends and the hub sends an
-    on-demand bind link instead of feeding the error to the model."""
+    """The user lacks an authorization a tool needs; the run ends and the hub
+    sends an on-demand bind link instead of feeding the error to the model.
+
+    `data` is the panel's gate payload (which system, bind link, ...). It is
+    relayed verbatim into the run's terminal event — agent_core never reads
+    its fields (system isolation: the concept lives at the panel edge).
+    """
 
     def __init__(self, stage: str = "tool_call", data: dict | None = None):
         super().__init__(f"authorization required during {stage}")
         self.stage = stage
-        data = data or {}
-        self.system = data.get("system")
-        self.bind_url = data.get("bind_url")
+        self.data = data or {}
 
 
 class MCPConnection:

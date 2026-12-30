@@ -235,7 +235,7 @@ agent run 启动时一次性 drain 全部 pending 完成合并投递。v1 用户
 **层一：agent_core → panel job router**（HTTP，与 /mcp 同款鉴权形态）：
 
 ```
-GET  /jobs/kinds                        → [{kind, description, args_schema, system}]
+GET  /jobs/kinds                        → [{kind, description, args_schema}]
 POST /jobs/submit       {kind, args}    → {out_job_id, kind}
 GET  /jobs/status?kind=&out_job_id=     → {status, result?, error?}
        status ∈ running | succeeded | failed
@@ -362,7 +362,6 @@ token 的存在**（vault 注入在 panel）。
 jobs(
   job_id TEXT PRIMARY KEY,        -- 内部 id
   kind TEXT NOT NULL,
-  system TEXT,                    -- panel 注册表返回的所属系统；builtin 为 NULL
   session_id TEXT NOT NULL,
   origin_run_id TEXT,             -- 提交它的 run（审计溯源 + 轮询 X-Run-Id）
   status TEXT NOT NULL,           -- submitted|running|succeeded|failed|cancelled
@@ -483,7 +482,7 @@ profile = {
 ```json
 {
   "name": "create_job",
-  "description": "提交长耗时后台任务，立即返回 job_id；任务完成后会自动通知你，由你组织投递。",
+  "description": "提交长耗时后台任务，立即返回 job_id；任务完成后会自动通知你，由你组织投递。回复中引用的 job_id 必须逐字来自本工具本次的实际返回。",
   "inputSchema": {
     "type": "object",
     "properties": {

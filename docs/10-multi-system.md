@@ -270,9 +270,9 @@ agent 调工具(需 system=X)
       无行/pending_bind → 返回 -32002 authorization_required
                            {system, bind_url}
       revoked           → 维持 -32001 AuthorizationLost（reauth 链路）
-  → agent host.py: MCPAuthorizationRequired(system, bind_url)
+  → agent host.py: MCPAuthorizationRequired（gate data 原样持有，不解析字段）
   → queue.py: run 以新终态事件 run.authorization_required 结束
-              payload {system, display_name}（无模型反馈，同 authorization_lost）
+              payload {panel_data, context, usage}（无模型反馈，同 authorization_lost）
   → hub consumer: notify_bind(uid, system)
       创建 ticket（kind=bind, system, hub 发起）
       notices 限流 kind=bind_required_<system>
@@ -385,7 +385,7 @@ control_plane/mcp_server/
 |---|---|
 | mock_internal | 路径前缀拆分、users 加 system/emp_no、oauth_clients/tokens 等加 system、hr_profiles、HR API、/api/me 返回 emp_no、seed 更新（同工号不同 uid）；webhook 按系统签名发送（§8.3） |
 | control_plane | SystemConfig（含 api_url/public_url/webhook_secret）+ 解析（**无兼容合成**，旧 env 与单数字段全删、缺失即启动失败；`oauth_redirect_uri` 保留为 hub 级全局配置）+ DEFAULT_BIND_SYSTEM；agent_users 加 emp_no + 唯一索引；vault/identity/systems client/OAuthClient 按系统；bind 流程 system 化 + 工号核验；-32002；notify_bind；notices kind；tools/ 按系统拆模块（§8.1）；命名清理（§8.2：删 vault.SYSTEM、internal/→systems/、hub.systems）；webhook 按系统拆分（§8.3）；HR 工具（dev 库删库重建，无数据迁移） |
-| agent_core | host.py 识别 -32002；queue.py 新终态事件 run.authorization_required（payload 带 system/display_name）；事件文案表加一项 |
+| agent_core | host.py 识别 -32002；queue.py 新终态事件 run.authorization_required（payload 带 panel_data，原样中转不解析）；事件文案表加一项 |
 | gateway | confirm_binding 接收并记录 system（conversation metadata）；channel_bindings 加 (channel, agent_user_id) active 唯一索引 + confirm 409 |
 | common | models.py：AgentEvent 类型表加 run.authorization_required；事件注册表按系统拆分 `SYSTEM_EVENTS`（§8.3）；contracts（docs/00）同步 |
 

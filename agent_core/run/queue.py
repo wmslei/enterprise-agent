@@ -244,7 +244,7 @@ class RunManager:
         job_id = item.get("job_id")  # set => detached subagent run (docs/12 §8.4)
         status, error, reply = "succeeded", None, None
         auth_stage = "tool_call"
-        auth_required_system: str | None = None
+        auth_required_data: dict | None = None
         hb: asyncio.Task | None = None
         usage = RunUsage()  # attached to the terminal event (docs/05 §12.4)
         subagent = None
@@ -258,6 +258,12 @@ class RunManager:
             async with db.tx(agent.conn):
                 await self.events.emit(run_id, session_id, "run.started", {})
             hb = asyncio.create_task(self._heartbeat(run_id, session_id))
+
+        if job_id is None:
+            # Persist the user turn before the loop: tool turns persisted
+            # during the run must land after it, or replay order breaks
+            # (docs/05 §3). Cancelled/failed runs keep the user turn too.
+            await agent.session.append(session_id, "user", text, run_id)
 
         try:
             # detached subagents get their own, longer budget (§8.4)
@@ -276,9 +282,11 @@ class RunManager:
             auth_stage = getattr(e, "stage", "tool_call")
             status, error = "failed", "authorization_lost"
         except MCPAuthorizationRequired as e:
-            # system never bound: the control plane turns run.authorization_required
-            # into an on-demand bind link (docs/10 §7)
-            auth_required_system = e.system
+            # authorization gate hit: the control plane turns
+            # run.authorization_required into an on-demand bind link (docs/10 §7).
+            # The panel's gate payload is relayed verbatim — agent_core never
+            # interprets it (system isolation).
+            auth_required_data = e.data
             status, error = "failed", "authorization_required"
         except MCPError:
             status, error = "failed", "mcp_unavailable"
@@ -307,7 +315,7 @@ class RunManager:
                                            {"stage": auth_stage, "context": context, "usage": usage.to_dict()})
                 elif error == "authorization_required":
                     await self.events.emit(run_id, session_id, "run.authorization_required",
-                                           {"system": auth_required_system, "context": context,
+                                           {"panel_data": auth_required_data, "context": context,
                                             "usage": usage.to_dict()})
                 else:
                     await self.events.emit(run_id, session_id, "run.failed",
@@ -322,7 +330,7 @@ class RunManager:
             await self._finish_subagent_job(item, status, error, reply)
             return
         if status in ("succeeded", "failed"):
-            await agent.session.append(session_id, "user", text, run_id)
+            # the user turn was persisted at run start; only the reply lands here
             if reply is not None:
                 await agent.session.append(session_id, "assistant", reply, run_id)
             try:

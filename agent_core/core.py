@@ -27,7 +27,7 @@ def make_llm(s: Settings):
     if missing:
         raise ValueError("LLM_PROVIDER=openai_compat requires " + ", ".join(missing))
     from agent_core.llm.openai_compat import OpenAICompatLLM
-    return OpenAICompatLLM(s.llm_base_url, s.llm_api_key, s.llm_model)
+    return OpenAICompatLLM(s.llm_base_url, s.llm_api_key, s.llm_model, s.llm_temperature)
 
 
 class Agent:
