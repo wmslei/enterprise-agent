@@ -71,7 +71,8 @@ CREATE TABLE IF NOT EXISTS usage_records(
   created_at REAL NOT NULL,
   tenant_id TEXT NOT NULL DEFAULT 'default');  -- docs/14 T4: per-tenant usage/quota
 CREATE INDEX IF NOT EXISTS idx_usage_user_day ON usage_records(agent_user_id, day);
-CREATE INDEX IF NOT EXISTS idx_usage_tenant_day ON usage_records(tenant_id, day);
+-- idx_usage_tenant_day is created after _migrate in connect(): pre-T4 DBs have
+-- usage_records without tenant_id, so the index must not run inside SCHEMA.
 
 -- Durable inbox: one serial consumer per agent_user; front/agent events land
 -- here first, then are consumed (docs/13 §5).
@@ -123,6 +124,8 @@ async def connect(path: str) -> aiosqlite.Connection:
     await conn.execute("PRAGMA journal_mode=WAL")
     await conn.executescript(SCHEMA)
     await _migrate(conn)
+    # after _migrate: tenant_id is added to pre-T4 usage_records tables here
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_usage_tenant_day ON usage_records(tenant_id, day)")
     return conn
 
 
