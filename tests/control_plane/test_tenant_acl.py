@@ -59,11 +59,11 @@ async def bound(env, uid, system="oa"):
     return session_id
 
 
-def _media_kind():
-    media = next(k for k in JOB_KINDS if k.kind == "media")
-    return {"kind": media.kind, "system": media.system, "description": media.description,
-            "submit_path": media.submit_path, "status_path": media.status_path,
-            "args_schema": media.args_schema()}
+def _video_kind():
+    video = next(k for k in JOB_KINDS if k.kind == "video")
+    return {"kind": video.kind, "system": video.system, "description": video.description,
+            "submit_path": video.submit_path, "status_path": video.status_path,
+            "args_schema": video.args_schema()}
 
 
 _GET_DOC = {"name": "get_doc", "description": "查文档", "risk": "read", "system": "oa",
@@ -86,7 +86,7 @@ def test_acl_entry_lookup():
     assert acl_allows(acl, "tools", "get_doc", "u2")        # exact entry wins over "*"
     assert acl_allows(acl, "tools", "other", "u1")          # "*" entry, user rule
     assert not acl_allows(acl, "tools", "other", "u2")
-    assert not acl_allows(acl, "job_kinds", "media", "u1")  # no entry at all -> deny
+    assert not acl_allows(acl, "job_kinds", "video", "u1")  # no entry at all -> deny
     assert not acl_allows({}, "tools", "x", "u1")           # empty config -> deny
 
 
@@ -99,13 +99,13 @@ def test_acl_role_rules_fail_closed():
 # ---------------------------------------------------------------- tools surface
 
 
-async def _acl_tenant(env, zhangsan_id, with_media=False):
+async def _acl_tenant(env, zhangsan_id, with_video=False):
     await env.hub.tenants.upsert("acl_t", {
         "tenant_id": "acl_t",
         "tools": [_SEARCH, _GET_DOC],
-        "job_kinds": [_media_kind()] if with_media else [],
+        "job_kinds": [_video_kind()] if with_video else [],
         "acl": {"tools": {"get_doc": ["*"], "search_employees": [f"user:{zhangsan_id}"]},
-                "job_kinds": {"media": [f"user:{zhangsan_id}"]} if with_media else {}},
+                "job_kinds": {"video": [f"user:{zhangsan_id}"]} if with_video else {}},
     })
 
 
@@ -157,17 +157,17 @@ async def test_acl_allowed_user_reaches_next_gate(env):
 async def test_acl_filters_kinds_and_blocks_submit_and_status(env):
     zs = await bound(env, "zhangsan")
     ls = await bound(env, "lisi")
-    await _acl_tenant(env, env.users["zhangsan"], with_media=True)
+    await _acl_tenant(env, env.users["zhangsan"], with_video=True)
 
     r = await jobs_kinds(env, zs, tenant="acl_t")
-    assert [k["kind"] for k in r.json()["kinds"]] == ["media"]
+    assert [k["kind"] for k in r.json()["kinds"]] == ["video"]
     r = await jobs_kinds(env, ls, tenant="acl_t")
     assert r.json()["kinds"] == []
 
-    for r in (await jobs_submit(env, ls, "media", tenant="acl_t"),
-              await jobs_status(env, ls, "media", "oj_x", tenant="acl_t")):
+    for r in (await jobs_submit(env, ls, "video", tenant="acl_t"),
+              await jobs_status(env, ls, "video", "oj_x", tenant="acl_t")):
         assert r.status_code == 400
-        assert r.json()["message"] == "unknown job kind: 'media'"
+        assert r.json()["message"] == "unknown job kind: 'video'"
 
 
 # ---------------------------------------------------------------- tenant attribution

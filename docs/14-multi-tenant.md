@@ -60,7 +60,7 @@ adapter 配置（front，静态）
                    "risk": "read", "endpoint": "GET /hr/employees?query={query}" } ] },
     { "name": "oa",  "...": "..." }
   ],
-  "job_kinds": [ { "kind": "media", "submit_path": "...", "args_schema": {...}, "mode": "webhook" } ],
+  "job_kinds": [ { "kind": "video", "submit_path": "...", "args_schema": {...}, "mode": "webhook" } ],
   "acl": { "search_employees": ["*"], "create_approval": ["role:manager"] }
 }
 ```

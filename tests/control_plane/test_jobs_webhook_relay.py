@@ -10,7 +10,7 @@ from tests.control_plane.conftest import JOB_WEBHOOK_SECRET
 
 pytestmark = pytest.mark.anyio
 
-BODY = {"job_id": "job_abc123", "kind": "media", "out_job_id": "task_1",
+BODY = {"job_id": "job_abc123", "kind": "video", "out_job_id": "task_1",
         "status": "succeeded", "result": {"answer": "42"}}
 
 
@@ -45,7 +45,7 @@ async def test_rejects_missing_secret(hub_client, fake_agent):
 async def test_passthrough_agent_error_status(hub_client, fake_agent):
     fake_agent.job_callback_status = 409
     fake_agent.job_callback_body = {"error": {"code": "webhook_disabled"}}
-    r = await _post(hub_client, body={"kind": "media", "out_job_id": "task_2", "status": "succeeded"})
+    r = await _post(hub_client, body={"kind": "video", "out_job_id": "task_2", "status": "succeeded"})
     assert r.status_code == 409
     assert r.json()["error"]["code"] == "webhook_disabled"
 

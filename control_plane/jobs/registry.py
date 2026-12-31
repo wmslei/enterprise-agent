@@ -33,29 +33,47 @@ class JobKind:
         return schema
 
 
-# Args for the `media` kind. `extra="allow"` keeps the payload forward-
-# compatible and lets test/simulation hooks (e.g. simulate_seconds) through
-# without changing the public contract.
-# NOTE: keep this as a comment, not a docstring — pydantic would inject a
+# Args for the external generation kinds. `extra="allow"` keeps the payload
+# forward-compatible and lets test/simulation hooks (e.g. simulate_seconds)
+# through without changing the public contract.
+# NOTE: keep these as comments, not docstrings — pydantic would inject a
 # class docstring into the model-facing args_schema description.
-class MediaArgs(BaseModel):
+class VideoArgs(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     prompt: str = Field(min_length=1, max_length=2000,
-                        description="要生成的媒体内容描述（纯文本画面/内容描述；不要填文件链接或 URL）")
-    duration: float | None = Field(None, gt=0, description="时长（秒），视频类可选")
+                        description="要生成的视频内容描述（纯文本画面/内容描述；不要填文件链接或 URL）")
+    duration: float | None = Field(None, gt=0, description="时长（秒），可选")
 
 
-# v1 seed registry: one external kind backed by the mock's task API under OA.
+class ImageArgs(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    prompt: str = Field(min_length=1, max_length=2000,
+                        description="要生成的图片内容描述（纯文本画面/内容描述；不要填文件链接或 URL）")
+
+
+# v1 seed registry: external kinds backed by the mock's task API under OA.
 # The 'default' tenant's job_kinds are derived from this list at seed time.
 JOB_KINDS: list[JobKind] = [
     JobKind(
-        kind="media",
+        kind="video",
         system=SYSTEM_OA,
-        description="根据文字描述生成媒体资源（图片/视频）。仅支持按文本描述生成、可选时长；"
+        description="根据文字描述生成视频。仅支持按文本描述生成、可选时长；"
                     "不支持转码、剪辑或处理已有视频文件，不接受视频 URL 作为输入。"
                     "长耗时任务，立即返回 job_id，完成后自动通知。",
-        args_model=MediaArgs,
+        args_model=VideoArgs,
+        submit_path="/api/tasks",
+        status_path="/api/tasks/{out_job_id}",
+        args_extra="allow",
+    ),
+    JobKind(
+        kind="image",
+        system=SYSTEM_OA,
+        description="根据文字描述生成图片。仅支持按文本描述生成；"
+                    "不接受图片 URL 作为输入，不支持编辑已有图片。"
+                    "长耗时任务，立即返回 job_id，完成后自动通知。",
+        args_model=ImageArgs,
         submit_path="/api/tasks",
         status_path="/api/tasks/{out_job_id}",
         args_extra="allow",

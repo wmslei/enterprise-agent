@@ -71,15 +71,15 @@ async def test_kinds_filtered_by_bound_system(env):
     r = await env.client.get("/jobs/kinds", headers=await hdrs(env, oa_session))
     assert r.status_code == 200
     kinds = r.json()["kinds"]
-    assert [k["kind"] for k in kinds] == ["media"]
+    assert [k["kind"] for k in kinds] == ["video", "image"]
     assert kinds[0]["description"]  # system is NOT exposed — agent_core never needs it
     assert "title" not in kinds[0]["args_schema"]
 
     # hr_lisi (E002) is a different person from zhangsan (E003) and never bound oa,
-    # so no emp_no merge pulls an oa token in -> media (an oa kind) must be hidden.
+    # so no emp_no merge pulls an oa token in -> video (an oa kind) must be hidden.
     hr_session, _ = await bound(env, "hr_lisi", run_id="run_2", system="hr")
     r = await env.client.get("/jobs/kinds", headers=await hdrs(env, hr_session, run_id="run_2"))
-    assert r.json()["kinds"] == []  # media lives on oa, which this user never bound
+    assert r.json()["kinds"] == []  # video lives on oa, which this user never bound
 
 
 # --- vault gate ------------------------------------------------------------------
@@ -87,7 +87,7 @@ async def test_kinds_filtered_by_bound_system(env):
 async def test_submit_unbound_system_requires_bind(env):
     hr_session, _ = await bound(env, "hr_zhangsan", system="hr")
     r = await env.client.post("/jobs/submit", headers=await hdrs(env, hr_session),
-                              json={"kind": "media", "args": {"prompt": "x"}})
+                              json={"kind": "video", "args": {"prompt": "x"}})
     assert r.status_code == 403
     body = r.json()
     assert body["error"] == "authorization_required" and body["system"] == "oa"
@@ -98,7 +98,7 @@ async def test_submit_revoked_is_authorization_lost(env):
     session_id, agent_uid = await bound(env, "zhangsan")
     await db.run(env.hub.conn, "UPDATE vault_tokens SET status='revoked' WHERE agent_user_id=?", (agent_uid,))
     r = await env.client.post("/jobs/submit", headers=await hdrs(env, session_id),
-                              json={"kind": "media", "args": {"prompt": "x"}})
+                              json={"kind": "video", "args": {"prompt": "x"}})
     assert r.status_code == 403 and r.json()["error"] == "authorization_lost"
 
 
@@ -107,11 +107,11 @@ async def test_submit_revoked_is_authorization_lost(env):
 async def test_submit_and_poll_lazy_completion(env, advance):
     session_id, agent_uid = await bound(env, "zhangsan")
     r = await env.client.post("/jobs/submit", headers=await hdrs(env, session_id),
-                              json={"kind": "media", "args": {"prompt": "a cat", "simulate_seconds": 30},
+                              json={"kind": "video", "args": {"prompt": "a cat", "simulate_seconds": 30},
                                     "job_id": "job_corr1"})
     assert r.status_code == 200, r.text
     out_job_id = r.json()["out_job_id"]
-    assert r.json()["kind"] == "media"
+    assert r.json()["kind"] == "video"
 
     # the task was created for this user on the mock (forwarded with their token);
     # the mock only knows the external uid, so applicant_uid is "zhangsan", not the hub id
@@ -120,13 +120,13 @@ async def test_submit_and_poll_lazy_completion(env, advance):
     assert row["client_job_id"] == "job_corr1"  # correlation id stored on the task
 
     r = await env.client.get("/jobs/status", headers=await hdrs(env, session_id),
-                             params={"kind": "media", "out_job_id": out_job_id})
+                             params={"kind": "video", "out_job_id": out_job_id})
     assert r.json()["status"] == "running"
     assert r.json()["job_id"] == "job_corr1"  # echoed back on status
 
     advance(31)
     r = await env.client.get("/jobs/status", headers=await hdrs(env, session_id),
-                             params={"kind": "media", "out_job_id": out_job_id})
+                             params={"kind": "video", "out_job_id": out_job_id})
     out = r.json()
     assert out["status"] == "succeeded"
     assert out["job_id"] == "job_corr1"  # ...still echoed after lazy settlement
@@ -139,7 +139,7 @@ async def test_poll_unknown_kind_and_missing_task(env):
                              params={"kind": "nope", "out_job_id": "t_1"})
     assert r.status_code == 400
     r = await env.client.get("/jobs/status", headers=await hdrs(env, session_id),
-                             params={"kind": "media", "out_job_id": "t_missing"})
+                             params={"kind": "video", "out_job_id": "t_missing"})
     assert r.status_code == 404
 
 
@@ -149,7 +149,7 @@ async def test_unknown_kind_and_invalid_args_on_submit(env):
                               json={"kind": "nope", "args": {}})
     assert r.status_code == 400
     r = await env.client.post("/jobs/submit", headers=await hdrs(env, session_id),
-                              json={"kind": "media", "args": {}})  # prompt required
+                              json={"kind": "video", "args": {}})  # prompt required
     assert r.status_code == 400
 
 
@@ -164,7 +164,7 @@ async def test_internal_unavailable_maps_to_503(env, monkeypatch):
 
     monkeypatch.setattr(env.hub.systems, "for_user", lambda uid, system: Boom())
     r = await env.client.post("/jobs/submit", headers=await hdrs(env, session_id),
-                              json={"kind": "media", "args": {"prompt": "x"}})
+                              json={"kind": "video", "args": {"prompt": "x"}})
     assert r.status_code == 503 and r.json()["error"] == "unavailable"
 
 
@@ -177,7 +177,7 @@ async def test_internal_404_maps_to_404(env, monkeypatch):
 
     monkeypatch.setattr(env.hub.systems, "for_user", lambda uid, system: Boom())
     r = await env.client.get("/jobs/status", headers=await hdrs(env, session_id),
-                             params={"kind": "media", "out_job_id": "t_x"})
+                             params={"kind": "video", "out_job_id": "t_x"})
     assert r.status_code == 404 and r.json()["error"] == "not_found"
 
 
@@ -193,7 +193,7 @@ async def test_internal_401_403_maps_to_authorization_lost(env, monkeypatch, sta
 
     monkeypatch.setattr(env.hub.systems, "for_user", lambda uid, system: Boom())
     r = await env.client.post("/jobs/submit", headers=await hdrs(env, session_id),
-                              json={"kind": "media", "args": {"prompt": "x"}})
+                              json={"kind": "video", "args": {"prompt": "x"}})
     assert r.status_code == 403 and r.json()["error"] == "authorization_lost"
     actions = [row["action"] for row in await db.fetchall(
         env.hub.conn, "SELECT action FROM audit_log WHERE action LIKE 'job.%'")]
@@ -205,10 +205,10 @@ async def test_internal_401_403_maps_to_authorization_lost(env, monkeypatch, sta
 async def test_submit_and_status_are_audited(env):
     session_id, agent_uid = await bound(env, "zhangsan")
     r = await env.client.post("/jobs/submit", headers=await hdrs(env, session_id),
-                              json={"kind": "media", "args": {"prompt": "x", "simulate_seconds": 5}})
+                              json={"kind": "video", "args": {"prompt": "x", "simulate_seconds": 5}})
     out_job_id = r.json()["out_job_id"]
     await env.client.get("/jobs/status", headers=await hdrs(env, session_id),
-                         params={"kind": "media", "out_job_id": out_job_id})
+                         params={"kind": "video", "out_job_id": out_job_id})
     actions = {row["action"]: row for row in await db.fetchall(
         env.hub.conn, "SELECT action, agent_user_id FROM audit_log WHERE action IN ('job.submit','job.status')")}
     assert actions["job.submit"]["agent_user_id"] == agent_uid

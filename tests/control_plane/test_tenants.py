@@ -56,11 +56,11 @@ async def bound(env, uid, system="oa"):
 # --- args-model rebuild -------------------------------------------------------------
 
 def test_builtin_schemas_rebuild_with_same_surface():
-    """Every built-in schema (11 tools + the media kind) must rebuild a model
-    whose field surface matches — the seed path depends on this."""
+    """Every built-in schema (11 tools + the video/image kinds) must rebuild a
+    model whose field surface matches — the seed path depends on this."""
     schemas = [(f"tool:{t.name}", t.args.model_json_schema()) for t in build_tools()]
     schemas += [(f"kind:{k.kind}", k.args_schema()) for k in JOB_KINDS]
-    assert len(schemas) == 12
+    assert len(schemas) == 13
     for label, schema in schemas:
         clean = {k: v for k, v in schema.items() if k != "title"}
         model = build_args_model(f"T{label.replace(':', '_').replace('-', '_')}", clean)
@@ -111,7 +111,7 @@ async def test_default_tenant_seeded_at_create(env):
     assert row is not None
     cfg = parse_tenant_config(json.loads(row["config_json"]), known_systems={"oa", "hr"})
     assert {t.name for t in cfg.tools} == BUILTIN_TOOL_NAMES
-    assert [k.kind for k in cfg.job_kinds] == ["media"]
+    assert [k.kind for k in cfg.job_kinds] == ["video", "image"]
     for t in cfg.tools:
         assert (t.handler is None) != (t.endpoint is None)
         if t.handler is not None:
@@ -257,12 +257,12 @@ async def test_call_endpoint_renders_and_drops_none():
 def test_acl_rules_parsed_and_validated():
     cfg = parse_tenant_config({"tenant_id": "t1", "acl": {
         "tools": {"search_docs": ["*", "user:u_1", "role:approver"], "get_doc": ["user:u_2"]},
-        "job_kinds": {"media": ["*"]}}})
+        "job_kinds": {"video": ["*"]}}})
     assert cfg.acl["tools"]["search_docs"] == ["*", "user:u_1", "role:approver"]
     for bad in ({"tools": {"x": ["everyone"]}},        # unknown rule shape
                 {"tools": {"x": []}},                   # empty rule list
                 {"tools": {"x": "user:u"}},             # not a list
-                {"job_kinds": {"media": ["user:UPPER"]}}):  # rule charset
+                {"job_kinds": {"video": ["user:UPPER"]}}):  # rule charset
         with pytest.raises(TenantConfigError):
             parse_tenant_config({"tenant_id": "t1", "acl": bad})
 
