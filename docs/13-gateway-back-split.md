@@ -18,7 +18,7 @@
 | 身份门禁（agent_users.status） | panel `identity/` 包（检查在 `inbound.py`） | ❌ 平台层 |
 | 配额（usage_records / quota） | panel `usage.py` | ❌ 平台层 |
 | 出站渲染 + 发送（outbox / consumers） | panel `consumers.py` + gateway `hub_outbox` | ❌ 一半在 panel |
-| 审批卡片发送 | panel 调 `gateway_back` 发卡片 | ⚠️ 半对 |
+| 审批卡片发送 | panel `outbox` → gateway `POST /messages` | ⚠️ 应统一走 back（§5.5） |
 | 业务绑定（agent_user ↔ 内部系统用户）、授权、pending_actions、approvals | panel | ✅ |
 
 问题：panel 混杂平台层职责，导致「panel 是纯业务层」的目标无法达成；出站消息要绕 panel；身份/配额/会话这些与业务无关的逻辑被锁在 panel 里，难以复用和测试。
@@ -109,7 +109,7 @@
 | `audit_log` | panel | panel | 不动（业务审计） |
 | `inbox` | panel | panel | **不动但输入收窄**：emitter 重定向后不再收 agent 事件，只收 system webhook（approval.created/changed 等）与 back 推来的 action webhook（见 §5.3/§5.6） |
 | `channel_bindings` / `binding_states` / `bind_throttle` | gateway-front | **gateway-back** | 移入（front 退化为纯入口） |
-| `conversations` / `inbound_dedupe` / `message_refs` / `message_deliveries` / `outbound_log` / `hub_outbox` / `chat_*` | gateway | gateway | 不动（gateway 自有；`inbound_dedupe` 留 front 做渠道重投去重） |
+| `conversations` / `inbound_dedupe` / `message_refs` / `message_deliveries` / `outbound_log` / `hub_outbox` / `chat_*` | gateway | gateway | 不动（gateway 自有；`inbound_dedupe` 留 front 做渠道重投去重；`hub_outbox` 改造为 front→back 持久队列，表结构与重试机制不变、投递目标改 back，§5.1） |
 
 > 迁移方式：**不回填历史数据**——切换时清空全部历史数据重建（含 agent_users/user_sessions/usage_records 及 agent_core 的 sessions/runs/jobs），无需双写或回填脚本。停写窗口内一次切换。
 
@@ -136,6 +136,8 @@ front 归一化后转发，ack 渠道。两种消息：
 ```
 
 > 现有 gateway→panel webhook（`/webhooks/gateway`）承载的 `CONNECTION_EVENTS`（`message.received` / `action.invoked` / `binding.removed`，common/models.py:66）随拆分调整：前两者改走上述 front→back 内部通道，不再经 panel；`binding.removed` 由 back 自产自用（解绑编排在 back）：会话清理（`remaining_bindings=0` 时删 `user_sessions`）随 `sessions.py` 移入 back；解绑审计改记 back 自己的日志，**不再推 panel webhook**（panel `audit_log` 少此类记录，已接受）。
+
+> **front → back 投递可靠性**：front 不做直发，**复用现有 `hub_outbox` 持久队列**（`gateway/hub_client.py` 的入队/按用户串行/退避重试/死信机制原样保留），仅把投递目标从 panel `/webhooks/gateway` 改为 back 的等价接收端点；死信通知改经 back 下发。back 宕机时入站消息不丢，语义与现 front→panel 一致。
 
 **反方向（back → front，出站）**：back 的 outbox 消费后经 front 现有发送接口下发（复用现有 `SendMessageRequest` / `UpdateMessageRequest` + 同步 `DeliveryResult`，含 `SendContext.conversation_id` 路由），front 做渠道适配与实际投递；投递链（`hub_outbox`/`message_deliveries`/`outbound_log`）与重试归 front，back 只看同步返回的 delivered/failed 更新 outbox 状态——与决策 #3「两层 outbox 不合并」一致。front 面向 panel 的旧 webhook 入口在 P3/P4 移除。
 
@@ -167,7 +169,7 @@ front 归一化后转发，ack 渠道。两种消息：
 
 ### 5.3 agent_core → gateway-back（事件消费）
 
-`agent_core` 的 emitter 目标从 `panel /webhooks/agent` **重定向到 gateway-back** 的等价端点（同一份 HMAC 签名 `K_TO_AGENT`，事件体不变）。gateway-back 消费：
+`agent_core` 的 emitter 目标从 `panel /webhooks/agent` **重定向到 gateway-back** 的等价端点（同一份 HMAC 签名 `K_AGENT_TO_HUB`，事件体不变）。gateway-back 消费：
 
 | 事件 | gateway-back 动作 |
 |---|---|
@@ -201,6 +203,8 @@ panel `mcp_server/resolve.py` 与 `jobs/router.py::_resolve` 改为：**有 `X-A
 | 绑定确认（case b） | `POST /bindings/confirm` `{agent_user_id, state}` | panel 已知 agent_user_id |
 | 绑定查找/创建（case a） | `POST /bindings/ensure` `{emp_no, state}` → `{agent_user_id}` | panel 只有工号 |
 | 生命周期停用/恢复 | `POST /lifecycle/status` `{agent_user_id, status, reason}` | OA `user.disabled/enabled` 仍从 panel system webhook 进入（§5.5a） |
+| 配额查询（**临时**，P1–P2） | `GET /usage?agent_user_id=` | panel 入站配额检查过渡用，P3 移除（§10） |
+| 身份状态查询（**临时**，P2） | `GET /identity/status?agent_user_id=` | panel 入站门禁过渡用，P3 移除（§10） |
 
 鉴权：复用 `K_TO_AGENT` 或新 `K_HUB_TO_GW`（建议复用，减少密钥）。
 
@@ -225,11 +229,14 @@ back：agent_users.status 更新、在途卡片作废（outbox，经 front 更�
 
 ```jsonc
 POST {PANEL_URL}/webhooks/gateway
+// payload 须符合现有 ActionInvoked Strict 模型（common/models.py:59）：
 { "type": "action.invoked",
-  "payload": { "action_token": "...", "action_id": "...", "context": { } } }
+  "data": { "agent_user_id": "au_xxx",       // ← 必填；back 由自己的 channel_bindings 解析填入
+            "action_token": "...", "action_id": "...",
+            "context": { "conversation_id": "...", "message_ref": "...", "scope": "direct|group" } } }
 ```
 
-panel 校验 `action_token` → 执行审批 → 调 gateway-back 更新卡片（5.5）。**back 无需 open_id↔agent_user 绑定**（`action_token` 已能定位 `pending_actions` 里的 `agent_user_id`）。
+panel 校验 `action_token` → 执行审批 → 调 gateway-back 更新卡片（5.5）。panel 侧执行只依赖 `action_token` 定位 `pending_actions`；`agent_user_id` 字段由 back 用自己的 `channel_bindings` 解析填入（满足模型校验 + panel 审计用）。
 
 ### 5.7 方向原则汇总
 
@@ -380,7 +387,7 @@ gateway-back 入站处理顺序（取代 panel `inbound.py`）：
 - [ ] `docs/10-agent-core-panel-contract.md`：`AgentMessageIn.agent_user_id`、`X-Agent-User-Id` header、emitter 目标变更。
 - [ ] `common/models.py`：`AgentMessageIn` 增字段。
 - [ ] `agent_core/`：run 存 `agent_user_id`（进 context_json）；mcp/jobs 附 header；emitter 目标可配。
-- [ ] `control_plane/`（panel）：`inbound.py`/`consumers.py`/`reconcile.py`/`identity/`/`sessions.py`/`usage.py` 退役；MCP/jobs 解析改 header；OAuth callback 改调 back。
-- [ ] `gateway/`：拆 front/back；back 新增身份/配额/会话/绑定/outbox/事件消费。
+- [ ] `control_plane/`（panel）：`inbound.py`/`consumers.py`/`reconcile.py`/`identity/`/`sessions.py`/`usage.py` 退役；`lifecycle.py` 改「本地部分 + 调 back」（§5.5a）；MCP/jobs 解析改 header；OAuth callback 改调 back。
+- [ ] `gateway/`：拆 front/back；back 新增身份/配额/会话/绑定/outbox/事件消费；`hub_client.py` 投递目标 panel→back；`api.py` 的 `/bindings/*` 退役。
 - [ ] `scripts/`：无（不回填历史数据，切换时清库重建）。
 - [ ] 各服务测试：新增 header 透传、绑定 a/b、卡片去重、门禁用例。
