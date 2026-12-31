@@ -27,7 +27,8 @@ async def on_inbound(hub, row, data: dict) -> None:
     if binding is None:
         # Defensive: the webhook already guides unbound identities. Re-guide here
         # only if the binding vanished between webhook and consume.
-        await hub.binding_flow.guide(channel, channel_user_id, data["conversation_id"])
+        await hub.binding_flow.guide(channel, channel_user_id, data["conversation_id"],
+                                     data.get("tenant_id", "default"))
         return
 
     uid = binding["agent_user_id"]
@@ -59,7 +60,8 @@ async def on_inbound(hub, row, data: dict) -> None:
 
     session_id = await hub.sessions.ensure(uid)
     message = AgentMessageIn(source="user", text=text, context=context,
-                             idempotency_key=data["idempotency_key"], agent_user_id=uid)
+                             idempotency_key=data["idempotency_key"], agent_user_id=uid,
+                             tenant_id=data.get("tenant_id", "default"))
     for attempt in range(3):
         try:
             status, body = await hub.agent.post_message(session_id, message)

@@ -41,13 +41,15 @@ class CreateJobArgs(BaseModel):
 class CreateJobTool(Tool):
     """A Tool whose spec() carries the per-run dynamic kind enum."""
 
-    def __init__(self, agent, session_id: str, by_kind: dict, agent_user_id: str | None = None):
+    def __init__(self, agent, session_id: str, by_kind: dict, agent_user_id: str | None = None,
+                 tenant_id: str | None = None):
         super().__init__(name="create_job", description=CREATE_JOB_DESCRIPTION,
                          args=CreateJobArgs, risk="write", handler=self._submit)
         self._agent = agent
         self._session_id = session_id
         self._by_kind = by_kind
         self._agent_user_id = agent_user_id  # persisted on the jobs row (docs/13 §5.4)
+        self._tenant_id = tenant_id  # docs/14 T1: header passthrough to the panel
 
     def spec(self) -> ToolSpec:
         schema = {
@@ -83,7 +85,7 @@ class CreateJobTool(Tool):
         job_id = new_id("job")
         try:
             out = await client.submit(self._session_id, ctx.run_id, kind, args.args, job_id,
-                                      agent_user_id=self._agent_user_id)
+                                      agent_user_id=self._agent_user_id, tenant_id=self._tenant_id)
         except (MCPAuthorizationLost, MCPAuthorizationRequired):
             raise  # run-level auth failure (§7.5), handled by the run loop, not fed to the model
         except JobError as e:
@@ -136,7 +138,8 @@ class CreateJobTool(Tool):
 
 
 def build_create_job(agent, session_id: str, discovered: list[dict],
-                     agent_user_id: str | None = None) -> Tool:
+                     agent_user_id: str | None = None,
+                     tenant_id: str | None = None) -> Tool:
     """One create_job tool for this run (docs/12 §9.4).
 
     `discovered` are the job servers' kind descriptors for the resolved user
@@ -149,4 +152,4 @@ def build_create_job(agent, session_id: str, discovered: list[dict],
     for d in discovered:
         if d.get("kind") and d.get("server"):
             by_kind[kind_model_name(d["server"], d["kind"])] = d
-    return CreateJobTool(agent, session_id, by_kind, agent_user_id)
+    return CreateJobTool(agent, session_id, by_kind, agent_user_id, tenant_id=tenant_id)

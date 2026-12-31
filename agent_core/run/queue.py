@@ -76,6 +76,8 @@ class RunManager:
         context = dict(message.context) if message.context else {}
         if message.agent_user_id:
             context["agent_user_id"] = message.agent_user_id
+        if message.tenant_id:  # docs/14 T1: same pass-through as agent_user_id -> X-Tenant-Id
+            context["tenant_id"] = message.tenant_id
         async with db.tx(conn):
             await db.run(
                 conn,
@@ -255,6 +257,7 @@ class RunManager:
         usage = RunUsage()  # attached to the terminal event (docs/05 §12.4)
         subagent = None
         agent_user_id = (context or {}).get("agent_user_id")  # docs/13 §5.2 pass-through
+        tenant_id = (context or {}).get("tenant_id")  # docs/14 T1 pass-through
         if job_id is not None:
             from agent_core.subagent import PROFILES, SubagentSpec
             profile = PROFILES.get(item.get("profile") or "worker") or PROFILES["worker"]
@@ -282,7 +285,7 @@ class RunManager:
             async with asyncio.timeout(agent.s.subagent_timeout if job_id else agent.s.run_timeout):
                 reply = await run_tools_loop(agent, session_id, run_id, text, context, on_start=on_start,
                                              usage=usage, subagent=subagent,
-                                             agent_user_id=agent_user_id)
+                                             agent_user_id=agent_user_id, tenant_id=tenant_id)
             if reply == STEP_LIMIT_TEXT:
                 status, error = "failed", "step_limit"
         except asyncio.CancelledError:

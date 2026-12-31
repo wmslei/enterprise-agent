@@ -74,6 +74,11 @@ class Inbound:
             self.conn, ib.channel, ib.channel_user_id,
             ib.conversation_ref, ib.scope, dict(ib.metadata or {}))
 
+        # Tenant is an adapter-level static config (docs/14 T1): the channel app
+        # that produced this message decides the tenant, never the message itself.
+        adapter = self.hub.adapters.get(ib.channel)
+        tenant_id = getattr(adapter, "tenant_id", "default") if adapter else "default"
+
         event = InboundMessage(
             channel=ib.channel,
             channel_user_id=ib.channel_user_id,
@@ -82,6 +87,7 @@ class Inbound:
             text=ib.text,
             message_id=message_id,
             idempotency_key=message_id,
+            tenant_id=tenant_id,
             metadata=dict(ib.metadata or {}),
         )
         await self.hub.back_outbox.enqueue(route_key_of(ib.channel, ib.channel_user_id),

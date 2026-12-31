@@ -115,7 +115,8 @@ async def test_subagent_job_full_cycle(sagent):
     assert detached["input_text"] == "整理周报"
     assert delivery["origin_job_id"] == job["job_id"] and delivery["status"] == "succeeded"
     assert "已完成" in delivery["input_text"] and "周报已整理" in delivery["input_text"]
-    assert json.loads(delivery["context_json"]) == CTX  # delivery reuses origin context (§6)
+    # delivery reuses origin context (§6); the queue injects tenant_id (docs/14 T1)
+    assert json.loads(delivery["context_json"]) == {**CTX, "tenant_id": "default"}
 
     # the detached run never emits message.completed and was never queued (§8.4)
     evs = [t for t, _ in await events_of(sagent, detached["run_id"])]

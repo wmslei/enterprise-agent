@@ -53,7 +53,7 @@ class MCPAuthorizationRequired(Exception):
 
 class MCPConnection:
     def __init__(self, http: httpx.AsyncClient, url: str, token: str, session_id: str, run_id: str,
-                 agent_user_id: str | None = None):
+                 agent_user_id: str | None = None, tenant_id: str | None = None):
         self.http = http
         self.url = url
         self._headers = {
@@ -64,6 +64,8 @@ class MCPConnection:
         }
         if agent_user_id:  # docs/13 §5.4: the panel resolves the user from this header
             self._headers["X-Agent-User-Id"] = agent_user_id
+        if tenant_id:  # docs/14 T1: same trust anchor as X-Agent-User-Id
+            self._headers["X-Tenant-Id"] = tenant_id
         self._id = 0
         self._stage = "tools_list"  # until the first tools/call switches it to "tool_call"
 

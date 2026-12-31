@@ -64,7 +64,7 @@ def create_api_router(settings) -> APIRouter:
                 # unbound identity: guide inline (no agent_user_id to key an outbox row),
                 # then mark the event seen so front's retry does not re-guide.
                 await hub.binding_flow.guide(data["channel"], data["channel_user_id"],
-                                             data["conversation_id"])
+                                             data["conversation_id"], data.get("tenant_id", "default"))
                 await hub.inbox.enqueue("front", env.event_id, env.type, None, data, status="ignored")
             else:
                 await hub.inbox.enqueue("front", env.event_id, env.type, binding["agent_user_id"], data)

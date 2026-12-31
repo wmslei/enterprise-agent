@@ -38,6 +38,7 @@ class InboundMessage(Strict):
     text: str = Field(max_length=16 * 1024)
     message_id: str
     idempotency_key: str = Field(min_length=1, max_length=128)
+    tenant_id: str = "default"  # docs/14 T1: the adapter's tenant, stamped by front
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -164,6 +165,7 @@ class SendContext(Strict):
     conversation_id: str | None = None
     reply_to: str | None = None
     channel_metadata: dict[str, Any] = Field(default_factory=dict)
+    tenant_id: str = "default"  # docs/14 T1: run context carries the tenant end-to-end
 
 
 class Delivery(Strict):
@@ -282,3 +284,4 @@ class AgentMessageIn(Strict):
     context: dict[str, Any] | None = None
     idempotency_key: str = Field(min_length=1, max_length=128)
     agent_user_id: str | None = None
+    tenant_id: str = "default"  # docs/14 T1: rides into runs.context_json -> X-Tenant-Id

@@ -278,8 +278,9 @@ async def test_app_registers_feishu_only_when_configured(settings, hub, monkeypa
     class FakeFeishu:
         name = "feishu"
 
-        def __init__(self, app_id, app_secret):
+        def __init__(self, app_id, app_secret, tenant_id="default"):
             self.app_id = app_id
+            self.tenant_id = tenant_id
 
         def on_hub(self, h):
             pass

@@ -102,13 +102,16 @@ async def test_e2e_job_full_cycle(e2e, advance):
     assert d["status"] == "succeeded" and d["session_id"] == session_id
     assert result["url"] in d["input_text"] and job["job_id"] in d["input_text"]
     # origin context reused (§6), plus the agent_user_id the queue stores alongside
-    assert json.loads(d["context_json"]) == {**CTX, "agent_user_id": agent_uid}
+    # and the tenant_id injected by the queue (docs/14 T1)
+    assert json.loads(d["context_json"]) == {**CTX, "agent_user_id": agent_uid,
+                                             "tenant_id": "default"}
 
     # 4) the delivery run's reply carries the context (gateway-back delivers it)
     evs = await agent_db.fetchall(a.conn, "SELECT type, payload_json FROM run_events "
                                           "WHERE run_id=? ORDER BY seq", (d["run_id"],))
     mc = [json.loads(r["payload_json"]) for r in evs if r["type"] == "message.completed"]
-    assert len(mc) == 1 and mc[0]["context"] == {**CTX, "agent_user_id": agent_uid}
+    assert len(mc) == 1 and mc[0]["context"] == {**CTX, "agent_user_id": agent_uid,
+                                                 "tenant_id": "default"}
 
 
 async def test_e2e_failed_task_delivers_failure(e2e, advance):

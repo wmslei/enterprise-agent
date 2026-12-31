@@ -141,7 +141,8 @@ async def test_run_handshakes_prefixes_and_strips(mcp_settings):
         init, call_body = fake.bodies[0], fake.bodies[3]
         assert init["params"]["clientInfo"]["name"] == "agent-core"
         assert call_body["params"]["name"] == "search_docs"  # prefix stripped on the wire
-        assert call_body["params"]["_meta"]["context"] == {"conversation_id": "c1"}
+        assert call_body["params"]["_meta"]["context"] == {"conversation_id": "c1",
+                                                           "tenant_id": "default"}
 
         # every /mcp request carried the triple (docs/07 §5.1)
         for r in fake.requests:

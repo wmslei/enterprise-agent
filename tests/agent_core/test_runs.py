@@ -41,7 +41,8 @@ async def test_simple_reply_goes_to_original_context(settings):
         assert [t for t, _ in evs] == ["run.queued", "run.started", "message.completed", "run.succeeded"]
         payload = dict(evs)[ "message.completed"]
         assert payload["message"] == {"type": "text", "text": "你好，张三"}
-        assert payload["context"] == {"conversation_id": "c1"}  # context echoed back verbatim
+        # context echoed back verbatim; the queue injects tenant_id (docs/14 T1)
+        assert payload["context"] == {"conversation_id": "c1", "tenant_id": "default"}
 
         # session remembers the exchange; the second turn sees it
         llm.script.append(text("ok"))

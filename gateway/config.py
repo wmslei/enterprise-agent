@@ -26,6 +26,9 @@ class Settings:
     # Feishu channel (docs/architecture.md §5): enabled when both are set.
     feishu_app_id: str = ""
     feishu_app_secret: str = ""
+    # Tenant per channel app (docs/14 T1): one adapter = one company = one tenant.
+    feishu_tenant_id: str = "default"
+    chat_tenant_id: str = "default"
 
     def __post_init__(self):
         self.back_webhook = self.back_webhook.rstrip("/")
@@ -40,6 +43,7 @@ class Settings:
             "k_back_to_front": "K_BACK_TO_FRONT", "chat_allow_register": "CHAT_ALLOW_REGISTER",
             "chat_token_ttl": "CHAT_TOKEN_TTL", "chat_static_dir": "CHAT_STATIC_DIR",
             "feishu_app_id": "FEISHU_APP_ID", "feishu_app_secret": "FEISHU_APP_SECRET",
+            "feishu_tenant_id": "FEISHU_TENANT_ID", "chat_tenant_id": "CHAT_TENANT_ID",
         }
         types = {f.name: f.type for f in fields(cls)}
         kwargs = {}

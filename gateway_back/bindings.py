@@ -6,6 +6,7 @@ import sqlite3
 
 from gateway_back import db
 from common import clock
+from common.errors import ApiError
 from common.ids import new_id
 
 log = logging.getLogger("gateway_back")
@@ -34,13 +35,14 @@ async def next_priority(conn, agent_user_id: str) -> int:
 
 
 async def create(conn, channel: str, channel_user_id: str, agent_user_id: str, display_name: str = "",
-                 system: str | None = None):
+                 system: str | None = None, tenant_id: str = "default"):
     async with db.tx(conn):
         priority = await next_priority(conn, agent_user_id)
         cur = await conn.execute(
             "INSERT INTO channel_bindings(channel,channel_user_id,agent_user_id,display_name,priority,system,"
-            "created_at) VALUES(?,?,?,?,?,?,?)",
-            (channel, channel_user_id, agent_user_id, display_name, priority, system, clock.now()))
+            "created_at,tenant_id) VALUES(?,?,?,?,?,?,?,?)",
+            (channel, channel_user_id, agent_user_id, display_name, priority, system, clock.now(),
+             tenant_id))
         return cur.lastrowid
 
 
@@ -97,30 +99,38 @@ async def set_status(conn, agent_user_id: str, status: str, reason: str = "") ->
     log.info("agent_user %s -> %s (%s)", agent_user_id, status, reason or "-")
 
 
-async def find_or_create_by_emp_no(conn, emp_no: str, display_name: str) -> str:
+async def find_or_create_by_emp_no(conn, emp_no: str, display_name: str,
+                                   tenant_id: str = "default") -> str:
     """Resolve the agent_user for an internal account's emp_no (docs/13 §6 case a).
 
     An emp_no hit reuses the user (cross-channel merge); otherwise a new active
     agent_user is minted. A concurrent creation colliding on the unique index
     re-looks-up and reuses.
+
+    Cross-tenant guard (docs/14 §2/§5): an emp_no already owned by another
+    tenant cannot bind here — the account belongs to that company, not this one.
     """
     row = await db.fetchone(
-        conn, "SELECT agent_user_id FROM agent_users WHERE emp_no=? AND emp_no<>''", (emp_no,))
+        conn, "SELECT agent_user_id, tenant_id FROM agent_users WHERE emp_no=? AND emp_no<>''", (emp_no,))
     if row:
+        if row["tenant_id"] != tenant_id:
+            raise ApiError(409, "tenant_mismatch", "该内部账号属于其他企业，无法绑定到当前渠道。")
         return row["agent_user_id"]
     agent_user_id = new_id("u")
     try:
         async with db.tx(conn):
             await db.run(
                 conn,
-                "INSERT INTO agent_users(agent_user_id,display_name,status,created_at,emp_no) "
-                "VALUES(?,?,'active',?,?)",
-                agent_user_id, display_name, clock.now(), emp_no)
+                "INSERT INTO agent_users(agent_user_id,display_name,status,created_at,emp_no,tenant_id) "
+                "VALUES(?,?,'active',?,?,?)",
+                agent_user_id, display_name, clock.now(), emp_no, tenant_id)
     except sqlite3.IntegrityError:
         row = await db.fetchone(
-            conn, "SELECT agent_user_id FROM agent_users WHERE emp_no=? AND emp_no<>''", (emp_no,))
+            conn, "SELECT agent_user_id, tenant_id FROM agent_users WHERE emp_no=? AND emp_no<>''", (emp_no,))
         if row:
+            if row["tenant_id"] != tenant_id:
+                raise ApiError(409, "tenant_mismatch", "该内部账号属于其他企业，无法绑定到当前渠道。")
             return row["agent_user_id"]
         raise
-    log.info("agent_user %s created for emp_no %s", agent_user_id, emp_no)
+    log.info("agent_user %s created for emp_no %s (tenant %s)", agent_user_id, emp_no, tenant_id)
     return agent_user_id
