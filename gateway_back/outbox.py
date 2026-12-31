@@ -168,11 +168,16 @@ class Outbox:
                 async with db.tx(self.conn):
                     await db.run(self.conn, "UPDATE message_records SET last_seq=? WHERE msg_id=?",
                                  (payload["seq"], mr["msg_id"]))
+                    await db.run(self.conn, "UPDATE outbox SET status='sent' WHERE msg_id=?",
+                                 (row["msg_id"],))
                 log.info("outbox updated %s -> %s", payload["message_ref"], row["msg_id"])
             elif row["kind"] == "action":
                 status, body = await self.panel.action_invoked(payload)
                 if status not in (200, 202):
                     raise Unavailable(f"panel action http {status}")
+                async with db.tx(self.conn):
+                    await db.run(self.conn, "UPDATE outbox SET status='sent' WHERE msg_id=?",
+                                 (row["msg_id"],))
                 log.info("outbox action delivered: %s", row["msg_id"])
             else:
                 raise Unavailable(f"unknown outbox kind {row['kind']}")
