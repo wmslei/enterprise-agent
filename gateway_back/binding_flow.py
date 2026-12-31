@@ -100,6 +100,13 @@ class BindingFlow:
         row = await db.fetchone(self.conn, "SELECT * FROM binding_states WHERE state_hash=?", (h,))
         if row is None:
             raise ApiError(404, "not_found")
+        # Cross-tenant guard (docs/14 §2/§5): case b's agent_user arrives from the
+        # panel's global identity lookup and may belong to another tenant; case a
+        # enforces the same rule at creation time (find_or_create_by_emp_no).
+        urow = await db.fetchone(self.conn, "SELECT tenant_id FROM agent_users WHERE agent_user_id=?",
+                                 (agent_user_id,))
+        if urow and (urow["tenant_id"] or "default") != (row["tenant_id"] or "default"):
+            raise ApiError(409, "tenant_mismatch", "该内部账号属于其他企业，无法绑定到当前渠道。")
         bound = await bindings.get_active(self.conn, row["channel"], row["channel_user_id"])
         if bound and bound["agent_user_id"] != agent_user_id:
             raise ApiError(409, "conflict", "identity already bound to another agent_user")

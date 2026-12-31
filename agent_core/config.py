@@ -75,10 +75,13 @@ class Settings:
             "max_concurrent_delegates": "MAX_CONCURRENT_DELEGATES",
         }
         types = {f.name: f.type for f in fields(cls)}
+        # Fields where an explicitly empty value is meaningful ("disable the
+        # plane", docs/14 T3) and must not fall back to the dataclass default.
+        empty_ok = {"mcp_url", "job_url"}
         kwargs = {}
         for name, var in env.items():
             raw = os.getenv(var)
-            if raw is None or raw == "":
+            if raw is None or (raw == "" and name not in empty_ok):
                 continue
             t = types[name]
             kwargs[name] = (

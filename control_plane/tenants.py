@@ -460,7 +460,14 @@ async def seed_default_tenant(store: TenantStore) -> bool:
     Returns True when the row was inserted."""
     existing = await db.fetchone(store.conn, "SELECT 1 FROM tenants WHERE tenant_id=?", DEFAULT_TENANT_ID)
     if existing:
-        await store.get(DEFAULT_TENANT_ID)  # validate the existing row too
+        try:
+            await store.get(DEFAULT_TENANT_ID)  # validate the existing row too
+        except TenantConfigError as e:
+            # A broken default row must not brick startup (docs/14 §5): the panel
+            # comes up and requests to this tenant degrade to an empty surface
+            # (resolve_tenant) until the row — or the env that broke it — is fixed.
+            log.error("default tenant config is invalid; the default tenant has no "
+                      "surface until it is fixed: %s", e)
         return False
     config = default_tenant_config()
     await store.upsert(DEFAULT_TENANT_ID, config)

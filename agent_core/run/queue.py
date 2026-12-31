@@ -262,11 +262,14 @@ class RunManager:
             from agent_core.subagent import PROFILES, SubagentSpec
             profile = PROFILES.get(item.get("profile") or "worker") or PROFILES["worker"]
             subagent = SubagentSpec(profile=profile)
-            if not agent_user_id:
+            if not agent_user_id or not tenant_id:
                 # detached runs carry no context; the identity lives on the jobs row
-                jrow = await db.fetchone(agent.conn, "SELECT agent_user_id FROM jobs WHERE job_id=?",
+                jrow = await db.fetchone(agent.conn,
+                                         "SELECT agent_user_id, tenant_id FROM jobs WHERE job_id=?",
                                          (job_id,))
-                agent_user_id = jrow["agent_user_id"] if jrow else None
+                if jrow:
+                    agent_user_id = agent_user_id or jrow["agent_user_id"]
+                    tenant_id = tenant_id or jrow["tenant_id"]
 
         async def on_start() -> None:
             nonlocal hb

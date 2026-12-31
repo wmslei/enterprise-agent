@@ -109,6 +109,24 @@ async def test_same_tenant_emp_no_reuses_user(env):
     assert uid1 == uid2
 
 
+async def test_confirm_cross_tenant_holder_is_rejected(env):
+    """Case b: the panel's global identity lookup may hand back a user owned by
+    another tenant; the same 409 tenant_mismatch guard as case a applies
+    (docs/14 §2/§5)."""
+    uid = await bindings.find_or_create_by_emp_no(env.conn, "E300", "张三", "acme")
+    flow = env.hub.binding_flow
+    state = await flow._state_for("feishu", "ou_c2", "beta")
+    with pytest.raises(ApiError) as ei:
+        await flow.confirm(state, uid, BindingDisplay(name="张三"))
+    assert ei.value.status == 409 and ei.value.code == "tenant_mismatch"
+    assert await db.fetchone(env.conn, "SELECT 1 AS x FROM channel_bindings WHERE agent_user_id=?",
+                             (uid,)) is None
+    # same tenant: confirm succeeds
+    uid2 = await bindings.find_or_create_by_emp_no(env.conn, "E301", "李四", "beta")
+    state2 = await flow._state_for("feishu", "ou_c3", "beta")
+    assert await flow.confirm(state2, uid2, BindingDisplay(name="李四"))
+
+
 # --- inbound routing carries the tenant to the agent --------------------------
 
 
@@ -131,6 +149,31 @@ async def test_on_inbound_passes_tenant_to_agent(env):
         "tenant_id": "acme", "metadata": {}})
     _sid, message = env.hub.agent.posts[0]
     assert message.tenant_id == "acme"
+
+
+async def test_quota_gate_uses_authoritative_tenant_not_payload(env):
+    """docs/14 §5: the event payload claims a quota-free tenant while the
+    user's stored row belongs to an over-quota one — the gate must still block
+    (and the run's passthrough must carry the authoritative tenant too)."""
+    env.settings.tenant_daily_token_quotas = {"acme": 10}
+    async with db.tx(env.conn):
+        await db.run(
+            env.conn,
+            "INSERT INTO agent_users(agent_user_id,display_name,status,created_at,emp_no,tenant_id) "
+            "VALUES('u_q1','Q','active',?,'','acme')",
+            (clock.now(),))
+        await db.run(
+            env.conn,
+            "INSERT INTO channel_bindings(channel, channel_user_id, agent_user_id, display_name,"
+            " priority, status, created_at) VALUES('simple_chat','cu_q1','u_q1','Q',1,'active',?)",
+            (clock.now(),))
+    await env.hub.usage.record("e_q1", "u_q1", "", "", {"input_tokens": 50})
+    env.hub.agent = FakeAgent()
+    await inbound.on_inbound(env.hub, None, {
+        "channel": "simple_chat", "channel_user_id": "cu_q1", "conversation_id": "c_q1",
+        "message_id": "m_q1", "text": "你好", "idempotency_key": "k_q1",
+        "tenant_id": "beta", "metadata": {}})
+    assert env.hub.agent.posts == []  # blocked by acme's quota despite the payload saying beta
 
 
 # --- webhook: unbound identity is guided with the tenant from the event --------

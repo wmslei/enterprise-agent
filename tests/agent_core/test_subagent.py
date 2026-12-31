@@ -139,6 +139,40 @@ async def test_subagent_job_full_cycle(sagent):
     assert "整理周报" not in msgs and "周报已整理：3 项进展" not in msgs
 
 
+async def test_subagent_run_restores_tenant_from_job_row(sagent, monkeypatch):
+    """docs/14 T1: detached subagent runs carry no context; agent_user_id and
+    tenant_id are both restored from the jobs row, so the subagent's panel
+    calls keep the parent's tenant instead of falling back to default."""
+    import agent_core.run.queue as q
+    seen: dict = {}
+    real = q.run_tools_loop
+
+    async def spy(agent_, session_id, run_id, text, context, **kw):
+        if kw.get("subagent") is not None:  # the delivery run also calls the loop
+            seen.update(kw)
+        return await real(agent_, session_id, run_id, text, context, **kw)
+
+    monkeypatch.setattr(q, "run_tools_loop", spy)
+    now = clock.now()
+    async with db.tx(sagent.conn):
+        await db.run(sagent.conn, "INSERT OR IGNORE INTO sessions(session_id,summary,created_at,updated_at) "
+                                 "VALUES(?, 't', ?, ?)", SID, now, now)
+        origin = new_id("run")
+        await db.run(sagent.conn, "INSERT INTO runs(run_id,session_id,status,input_text,context_json) "
+                                 "VALUES(?,?,'succeeded','seed',?)", origin, SID, json.dumps(CTX))
+        job_id = new_id("job")
+        await db.run(sagent.conn,
+                     "INSERT INTO jobs(job_id,kind,session_id,origin_run_id,status,args_json,"
+                     "out_job_id,created_at,updated_at,tenant_id,agent_user_id) "
+                     "VALUES(?,'subagent',?,?,'running','{}',NULL,?,?,'t_acme','u_sub1')",
+                     job_id, SID, origin, now, now)
+    # outside the tx: the detached run takes db.tx on the same connection
+    await sagent.runs.enqueue_detached(SID, origin_job_id=job_id, text="任务", profile="worker")
+    await sagent.runs.drain()
+    assert seen.get("tenant_id") == "t_acme"
+    assert seen.get("agent_user_id") == "u_sub1"
+
+
 async def test_subagent_detached_run_does_not_occupy_session_slot(sagent):
     """While a subagent runs detached, the session still accepts new messages (§8.4)."""
     gate = asyncio.Event()

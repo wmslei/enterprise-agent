@@ -24,9 +24,10 @@ class UsageService:
         self.conn = conn
         self.s = settings
 
-    async def _tenant_of(self, agent_user_id: str) -> str:
+    async def tenant_of(self, agent_user_id: str) -> str:
         """Authoritative tenant of a user: back's own agent_users row (docs/14
-        §5 — the header is a passthrough, the stored row is the authority)."""
+        §5 — the header is a passthrough, the stored row is the authority).
+        Public because the quota gate must use it too, not the event payload."""
         r = await db.fetchone(self.conn, "SELECT tenant_id FROM agent_users WHERE agent_user_id=?",
                               (agent_user_id,))
         return (r["tenant_id"] if r else None) or "default"
@@ -42,7 +43,7 @@ class UsageService:
 
         model = usage.get("model")
         model = model if isinstance(model, str) and model else None
-        tenant_id = await self._tenant_of(agent_user_id)
+        tenant_id = await self.tenant_of(agent_user_id)
         async with db.tx(self.conn):
             await db.run(
                 self.conn,
