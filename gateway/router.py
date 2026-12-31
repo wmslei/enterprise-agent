@@ -142,5 +142,6 @@ class Router:
             else:
                 result = await adapter.send(target, message)  # downgrade: append a new message
             if not result.ok:
-                log.warning("update delivery failed on %s: %s", d["channel"], result.error)
+                log.error("update delivery failed: ref=%s seq=%s channel=%s msg_id=%s error=%s",
+                          message_ref, seq, d["channel"], d["channel_message_id"], result.error)
         return {"applied": True}
