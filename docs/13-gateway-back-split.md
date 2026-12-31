@@ -136,7 +136,9 @@ front 归一化后转发，ack 渠道。两种消息：
 
 > 现有 gateway→panel webhook（`/webhooks/gateway`）承载的 `CONNECTION_EVENTS`（`message.received` / `action.invoked` / `binding.removed`，common/models.py:66）随拆分调整：前两者改走上述 front→back 内部通道，不再经 panel；`binding.removed` 由 back 自产自用（解绑编排在 back）：会话清理（`remaining_bindings=0` 时删 `user_sessions`）随 `sessions.py` 移入 back；解绑审计改记 back 自己的日志，**不再推 panel webhook**（panel `audit_log` 少此类记录，已接受）。
 
-**反方向（back → front，出站）**：back 的 outbox 消费后经 front 现有发送接口下发（复用现有 `SendMessageRequest` / `UpdateMessageRequest` + 同步 `DeliveryResult`，含 `SendContext.conversation_id` 路由），front 做渠道适配与实际投递；投递链（`hub_outbox`/`message_deliveries`/`outbound_log`）与重试归 front，back 只看同步返回的 delivered/failed 更新 outbox 状态——与决策 #3「两层 outbox 不合并」一致。front 面向 panel 的旧 webhook 入口与发送接口在 P3/P4 移除。
+**反方向（back → front，出站）**：back 的 outbox 消费后经 front 现有发送接口下发（复用现有 `SendMessageRequest` / `UpdateMessageRequest` + 同步 `DeliveryResult`，含 `SendContext.conversation_id` 路由），front 做渠道适配与实际投递；投递链（`hub_outbox`/`message_deliveries`/`outbound_log`）与重试归 front，back 只看同步返回的 delivered/failed 更新 outbox 状态——与决策 #3「两层 outbox 不合并」一致。front 面向 panel 的旧 webhook 入口在 P3/P4 移除。
+
+> **front 现有 HTTP 端点的归宿**（gateway/api.py）：`POST /messages`、`PUT /messages/{message_ref}` **保留**，改由 back 调用（上段）；`POST /bindings/confirm`、`POST /bindings/unbind`（api.py:37,45）**随绑定状态机迁 back 而退役**，由 back 的 `/bindings/confirm`/`/bindings/ensure`（§5.5）取代；`/unbind` 命令本就由 back 内部处理（§5.1 binding.removed）。feishu 适配器走 WS 长连接（lark_oapi ws client），无 HTTP 入站端点；simple_chat 的 `/chat/*`（register/login/logout/history/ws）留在 front。
 
 ### 5.2 gateway-back → agent_core（投递消息）
 
@@ -175,12 +177,13 @@ front 归一化后转发，ack 渠道。两种消息：
 
 ### 5.4 agent_core → panel（tool 调用，header 透传）
 
-`agent_core` 在 run 上下文持有 `agent_user_id`，调 panel MCP/Jobs 时附 header：
+`agent_core` 在 run 上下文持有 `agent_user_id`，调 panel MCP/Jobs 时附 header（**两组独立密钥**，非 `K_TO_AGENT`）：
 
 ```
-Authorization: Bearer ${K_TO_AGENT}
-X-Session-Id:   ses_xxx
-X-Run-Id:       run_xxx
+MCP  请求：Authorization: Bearer ${K_AGENT_MCP}    ← agent 侧 token 在 mcp_servers.json
+Jobs 请求：Authorization: Bearer ${K_AGENT_JOBS}   ← agent 侧 token 在 jobs_servers.json
+X-Session-Id:    ses_xxx
+X-Run-Id:        run_xxx
 X-Agent-User-Id: au_xxx        ← 新增（来自 5.2 的 agent_user_id）
 ```
 
@@ -194,8 +197,24 @@ panel `mcp_server/resolve.py` 与 `jobs/router.py::_resolve` 改为：**有 `X-A
 | 更新卡片 | `POST /messages/update` | 审批后刷新卡片状态 |
 | 绑定确认（case b） | `POST /bindings/confirm` `{agent_user_id, state}` | panel 已知 agent_user_id |
 | 绑定查找/创建（case a） | `POST /bindings/ensure` `{emp_no, state}` → `{agent_user_id}` | panel 只有工号 |
+| 生命周期停用/恢复 | `POST /lifecycle/status` `{agent_user_id, status, reason}` | OA `user.disabled/enabled` 仍从 panel system webhook 进入（§5.5a） |
 
 鉴权：复用 `K_TO_AGENT` 或新 `K_HUB_TO_GW`（建议复用，减少密钥）。
+
+### 5.5a 用户生命周期事件（OA user.disabled/enabled）的拆分归宿
+
+现状：OA → panel `/webhooks/systems/oa` → `lifecycle.on_disabled/on_enabled`，一次横切 6 处：`agent_users.status`、`vault.revoke_all`、`pending_actions` 作废、在途审批卡片作废（`outbox.update`）、`sessions.delete`、`inbox` 清理 / 恢复时 `notify_reauth`。拆分后各处分属 panel 与 back，编排方式定为 **panel 仍是 OA 事件入口，本地部分先做，再调 back**：
+
+```
+OA → panel system webhook（不变）
+panel 本地：vault.revoke_all（撤销授权，panel 业务）、pending_actions.finish（本地表）
+panel → back：POST /lifecycle/status {agent_user_id, status, reason}
+back：agent_users.status 更新、在途卡片作废（outbox，经 front 更新渠道卡片）、
+      inbox 清理、sessions.delete（P3 前由 back 调 agent_core DELETE）、
+      恢复（enabled）时按 identity_map_b 各系统发 reauth 提示（notices 节流已随迁）
+```
+
+> 时序：`agent_users` P2 迁走前该编排仍全在 panel；P2 起 panel 改调 back REST；`sessions.delete` P3 前由 back 代调 agent_core（§5.2）。
 
 ### 5.6 gateway-back → panel（action webhook）
 
@@ -322,6 +341,7 @@ gateway-back 入站处理顺序（取代 panel `inbound.py`）：
 **P2 · 身份 + 绑定迁到 gateway-back**
 - 移 `agent_users` + 绑定编排到 back（`find_or_create_by_emp_no`、`bind`、`binding_states` 归位）。
 - panel OAuth callback 改：查 `identity_map_b` → 调 back `ensure`/`confirm` → 建映射；panel `identity.ensure`/`agent_users` 退役。
+- 生命周期事件（`lifecycle.on_disabled/on_enabled`）改为 panel 本地部分 + 调 back `POST /lifecycle/status`（§5.5a）。
 - panel 入站 `identity.status` **临时**经 `panel→back` REST（P3 移除）。
 - 验证：绑定 a/b 两分支 E2E；`disabled`/`pending` 门禁。
 
