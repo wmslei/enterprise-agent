@@ -199,6 +199,8 @@ panel `mcp_server/resolve.py` 与 `jobs/router.py::_resolve` 改为：**有 `X-A
 | 调用 | 端点（建议） | 用途 |
 |---|---|---|
 | 发卡片 | `POST /messages`（outbox 入队） | `pending_action` 创建后发卡；带 `run_id` 供 dedup |
+| 发通知 | `POST /messages` 带 `notice: {kind, force?}` | reauth/bind 等限频通知；back 按 `(to, kind)` 用 notices 表节流，窗口内返回 `queued=false` 静默吞掉；`force` 绕过（如用户刚恢复启用）。front 不感知该字段 |
+| 清除通知节流 | `POST /notices/clear` `{agent_user_id, kind}` | OAuth 流程失败时调用，避免用户被 notice_interval 锁死在静默期 |
 | 更新卡片 | `POST /messages/update` | 审批后刷新卡片状态 |
 | 绑定确认（case b） | `POST /bindings/confirm` `{agent_user_id, state}` | panel 已知 agent_user_id |
 | 绑定查找/创建（case a） | `POST /bindings/ensure` `{emp_no, state}` → `{agent_user_id}` | panel 只有工号 |

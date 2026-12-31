@@ -70,23 +70,30 @@ class Hub:
             log.warning("back send failed for %s: http %s %s", uid, status, body)
 
     async def notify_reauth(self, uid: str, system: str, force: bool = False) -> None:
-        if not force and not await self.identity.should_notify(uid, "reauth"):
-            return
+        """Reauth link, rate-limited by gateway-back (notice kind 'reauth').
+        force bypasses the interval (user just re-enabled)."""
         ticket = await self.identity.create_ticket("reauth", system, agent_user_id=uid)
         link = f"{self.s.hub_public_url}/oauth/reauth?ticket={ticket}"
-        await self.audit.write(uid, "hub", "identity.reauth_requested", None, {"system": system})
-        await self.reply(uid, f"你的内部系统授权已失效，请点击链接重新授权：{link}")
+        status, body = await self.back.notify(
+            uid, "reauth", f"你的内部系统授权已失效，请点击链接重新授权：{link}", force=force)
+        if status in (200, 202) and body.get("queued", True):
+            await self.audit.write(uid, "hub", "identity.reauth_requested", None, {"system": system})
+        else:
+            log.warning("back reauth notice failed for %s: http %s %s", uid, status, body)
 
     async def notify_bind(self, uid: str, system: str) -> None:
-        """On-demand additional-system bind (docs/10 §7): triggered by -32002."""
+        """On-demand additional-system bind (docs/10 §7): rate-limited by
+        gateway-back (notice kind bind_required_<system>)."""
         kind = f"bind_required_{system}"
-        if not await self.identity.should_notify(uid, kind):
-            return
         ticket = await self.identity.create_ticket("bind", system, agent_user_id=uid)
         link = f"{self.s.hub_public_url}/oauth/bind?ticket={ticket}"
         display = self.s.systems[system].display_name
-        await self.audit.write(uid, "hub", "identity.bind_requested", None, {"system": system})
-        await self.reply(uid, f"使用{display}还需要一次授权，请点击链接完成：{link}")
+        status, body = await self.back.notify(
+            uid, kind, f"使用{display}还需要一次授权，请点击链接完成：{link}")
+        if status in (200, 202) and body.get("queued", True):
+            await self.audit.write(uid, "hub", "identity.bind_requested", None, {"system": system})
+        else:
+            log.warning("back bind notice failed for %s: http %s %s", uid, status, body)
 
     # --- event dispatch (inbox consumer) ----------------------------------------------
 

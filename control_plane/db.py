@@ -41,8 +41,6 @@ CREATE INDEX IF NOT EXISTS idx_pa_user ON pending_actions(agent_user_id, type, t
 CREATE TABLE IF NOT EXISTS audit_log(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, agent_user_id TEXT, actor TEXT NOT NULL,
   action TEXT NOT NULL, target TEXT, detail_json TEXT NOT NULL, prev_hash TEXT NOT NULL, hash TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS notices(agent_user_id TEXT NOT NULL, kind TEXT NOT NULL, last_at REAL NOT NULL,
-  PRIMARY KEY(agent_user_id, kind));
 """
 
 
@@ -66,6 +64,9 @@ _ADDED_COLUMNS = {
 
 
 async def _migrate(conn: aiosqlite.Connection) -> None:
+    # notice rate-limiting moved to gateway-back (single shared limiter for
+    # panel-originated and agent-event-originated notices); drop the orphan
+    await conn.execute("DROP TABLE IF EXISTS notices")
     for table, columns in _ADDED_COLUMNS.items():
         rows = await conn.execute_fetchall(f"PRAGMA table_info({table})")
         have = {r[1] for r in rows}

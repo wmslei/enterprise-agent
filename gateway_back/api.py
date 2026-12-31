@@ -3,6 +3,10 @@
 - POST /webhooks/front      front -> back events (K_FRONT_TO_BACK)
 - POST /webhooks/agent      agent -> back events (K_AGENT_TO_BACK)
 - POST /messages            panel -> back (K_PANEL_TO_BACK), outbox enqueue, docs/13 §5.5
+                            (request may carry notice meta: back rate-limits
+                            by (to, kind) before enqueueing)
+- POST /notices/clear       panel -> back (K_PANEL_TO_BACK), drop a notice
+                            rate-limit record (failed OAuth flow re-notify)
 - POST /bindings/confirm    panel -> back (K_PANEL_TO_BACK), docs/13 §6 case b
 - POST /bindings/ensure     panel -> back (K_PANEL_TO_BACK), docs/13 §6 case a
 - POST /lifecycle/status    panel -> back (K_PANEL_TO_BACK), docs/13 §5.5a
@@ -18,6 +22,7 @@ from pydantic import ValidationError
 
 from gateway_back import bindings, db
 from gateway_back.binding_flow import ApiError
+from gateway_back.inbound import mark_notice, should_notify
 from common import signing
 from common.errors import install_error_handlers  # noqa: F401  (registered in app.py)
 from common.errors import ApiError as CommonApiError
@@ -127,12 +132,39 @@ def create_api_router(settings) -> APIRouter:
         rows = await bindings.list_active(hub.conn, req.to)
         if not rows:
             raise CommonApiError(404, "not_found", "no active binding", {"reason": "no_binding"})
+        if req.notice and not req.notice.force:
+            # rate-limited notice: suppress until notice_interval has passed
+            # since the same kind last went out to this user
+            if not await should_notify(hub, req.to, req.notice.kind):
+                log.info("notice suppressed: user=%s kind=%s", req.to, req.notice.kind)
+                return {"queued": False, "suppressed": True, "kind": req.notice.kind}
         msg_id = await hub.outbox.send(
             req.to, req.message.model_dump(mode="json"),
             req.context.model_dump(mode="json") if req.context else None,
             mode=req.delivery.mode, must_deliver=req.delivery.must_deliver,
             run_id=req.run_id, msg_id=req.msg_id)
+        if req.notice and req.notice.force:
+            # forced send still refreshes the rate-limit record so later
+            # non-forced notices of the same kind are spaced out
+            await mark_notice(hub, req.to, req.notice.kind)
         return {"queued": True, "msg_id": msg_id}
+
+    @router.post("/notices/clear")
+    async def clear_notice(request: Request):
+        """panel -> back: drop a notice rate-limit record. Used when an OAuth
+        flow ends in failure — the user has no link and must not be locked
+        out of re-notices for notice_interval."""
+        await verify(request, settings.k_panel_to_back)
+        body = json.loads(await request.body())
+        agent_user_id = body.get("agent_user_id")
+        kind = body.get("kind")
+        if not agent_user_id or not kind:
+            raise CommonApiError(422, "validation_error", "agent_user_id and kind required", {})
+        conn = request.app.state.hub.conn
+        async with db.tx(conn):
+            await db.run(conn, "DELETE FROM notices WHERE agent_user_id=? AND kind=?",
+                         (agent_user_id, kind))
+        return {"cleared": True}
 
     @router.post("/messages/update")
     async def update_message(request: Request):

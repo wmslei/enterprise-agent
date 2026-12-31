@@ -12,6 +12,7 @@ import httpx
 from control_plane.config import Settings
 from control_plane.errors import Unavailable
 from common import signing
+from common.ids import new_id
 
 
 class BackClient:
@@ -37,6 +38,25 @@ class BackClient:
     async def send(self, payload: dict) -> tuple[int, dict]:
         """POST /messages — a SendMessageRequest body (targets resolved by back)."""
         return await self._call("POST", "/messages", payload)
+
+    async def notify(self, agent_user_id: str, kind: str, text: str,
+                     force: bool = False) -> tuple[int, dict]:
+        """POST /messages with notice meta — back rate-limits by (user, kind)
+        and suppresses repeats inside notice_interval. Returns the back
+        response; body carries queued=false when the notice was suppressed."""
+        payload = {
+            "msg_id": new_id("msg"), "to": agent_user_id,
+            "message": {"type": "text", "text": text},
+            "notice": {"kind": kind, "force": force},
+            "delivery": {"mode": "push", "must_deliver": False},
+        }
+        return await self._call("POST", "/messages", payload)
+
+    async def clear_notice(self, agent_user_id: str, kind: str) -> tuple[int, dict]:
+        """POST /notices/clear — drop the rate-limit record after a failed
+        OAuth flow so the next trigger re-notifies immediately."""
+        return await self._call("POST", "/notices/clear",
+                                {"agent_user_id": agent_user_id, "kind": kind})
 
     async def update_message(self, agent_user_id: str, msg_id: str, message: dict) -> tuple[int, dict]:
         """POST /messages/update — refresh a card by its original msg_id

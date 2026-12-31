@@ -85,6 +85,20 @@ async def _browser(env) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=env.client.app), base_url="http://hub")
 
 
+async def test_notify_reauth_sends_notice_meta(env):
+    """Rate limiting lives in gateway-back now (docs/13 §5.5): the panel sends
+    the notice with meta; force is forwarded for back to honor."""
+    await env.bind("zhangsan")
+    uid = env.users["zhangsan"]
+    await env.hub.notify_reauth(uid, "oa")
+    await env.settle()
+    payload = env.conn.to(uid)[-1]["payload"]
+    assert payload["notice"] == {"kind": "reauth", "force": False}
+    await env.hub.notify_reauth(uid, "oa", force=True)
+    await env.settle()
+    assert env.conn.to(uid)[-1]["payload"]["notice"]["force"] is True
+
+
 async def test_reauth_requires_same_account(env):
     await env.bind("zhangsan")
     uid = env.users["zhangsan"]

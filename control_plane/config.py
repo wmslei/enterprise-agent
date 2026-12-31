@@ -104,7 +104,6 @@ class Settings:
     oauth_redirect_uri: str = ""  # global; system is carried by the ticket, not the URL
     vault_key: str = DEV_VAULT_KEY
     pending_ttl: int = 1800
-    notice_interval: int = 600  # rate limit for "account unavailable" / reauth notices
     executing_retry_after: int = 30
     bind_pending_ttl: int = 1800
     ticket_ttl: int = 600  # one-shot oauth ticket lifetime (renamed from bind_session_ttl, docs/10 §5)

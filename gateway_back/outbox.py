@@ -69,7 +69,7 @@ class Outbox:
                     "INSERT INTO outbox(msg_id,agent_user_id,kind,payload_json,run_id,next_attempt_at,created_at) "
                     "VALUES(?,?,'send',?,?,?,?)",
                     msg_id, agent_user_id,
-                    req.model_dump_json(), run_id, clock.now(), clock.now())
+                    req.model_dump_json(exclude={"notice"}), run_id, clock.now(), clock.now())
                 if run_id:
                     await db.run(
                         self.conn,

@@ -180,6 +180,19 @@ class SendTarget(Strict):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class NoticeMeta(Strict):
+    """Marks a /messages request as a rate-limited notice (docs/13 §5.5).
+
+    gateway-back dedupes by (to, kind) via its notices table: a notice whose
+    kind was delivered within notice_interval is suppressed (200 + queued=
+    false) instead of reaching the user. force bypasses the check (e.g. the
+    user was just re-enabled and must be notified). front never sees this
+    field — back consumes it at the API edge and enqueues plain messages.
+    """
+    kind: str
+    force: bool = False
+
+
 class SendMessageRequest(Strict):
     msg_id: str
     to: str
@@ -188,6 +201,7 @@ class SendMessageRequest(Strict):
     delivery: Delivery = Field(default_factory=Delivery)
     targets: list[SendTarget] = Field(default_factory=list)
     run_id: str | None = None  # agent run that issued a confirm card (docs/13 §7 dedupe)
+    notice: NoticeMeta | None = None
 
 
 class DeliveryResult(Strict):

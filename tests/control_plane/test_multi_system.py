@@ -41,6 +41,17 @@ async def _count(conn, table):
     return (await db.fetchone(conn, f"SELECT COUNT(*) c FROM {table}"))["c"]
 
 
+async def test_notify_bind_sends_notice_meta(env):
+    """Rate limiting lives in gateway-back now (docs/13 §5.5): the panel sends
+    the notice with meta instead of rate-limiting locally."""
+    await env.bind("zhangsan")
+    a = env.users["zhangsan"]
+    await env.hub.notify_bind(a, "hr")
+    await env.settle()
+    payload = env.conn.to(a)[-1]["payload"]
+    assert payload["notice"] == {"kind": "bind_required_hr", "force": False}
+
+
 # --- additional-system bind (docs/10 §5.1, _attach_bind) ----------------------
 
 async def test_attach_second_system_maps_and_stores_token(env):

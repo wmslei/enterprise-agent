@@ -101,7 +101,10 @@ async def callback(request: Request, code: str = "", state: str = "", error: str
         # the flow ended without a bind: clear the throttle so the next trigger
         # re-sends a fresh link instead of staying silent for notice_interval
         kind = "reauth" if row["kind"] == "reauth" else f"bind_required_{system}"
-        await hub.identity.clear_notice(row["agent_user_id"], kind)
+        try:
+            await hub.back.clear_notice(row["agent_user_id"], kind)
+        except Exception:
+            log.warning("clear_notice failed for %s/%s", row["agent_user_id"], kind)
         return page("授权失败", message, 400)
 
     if me.get("status") != "active":
@@ -182,7 +185,10 @@ async def _attach_bind(hub, row, token: dict, me: dict, system: str):
         except Exception:
             pass
         await hub.audit.write(uid, "oauth", "bind.failed", None, {"reason": reason, "system": system})
-        await hub.identity.clear_notice(uid, f"bind_required_{system}")
+        try:
+            await hub.back.clear_notice(uid, f"bind_required_{system}")
+        except Exception:
+            log.warning("clear_notice failed for %s/%s", uid, system)
         return page("授权失败", message, 400)
 
     _, body = await hub.back.identity_status(uid)

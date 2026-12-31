@@ -86,10 +86,16 @@ async def should_notify(hub, agent_user_id: str, kind: str) -> bool:
         (agent_user_id, kind))
     if row and now - row["last_at"] < hub.s.notice_interval:
         return False
+    await mark_notice(hub, agent_user_id, kind)
+    return True
+
+
+async def mark_notice(hub, agent_user_id: str, kind: str) -> None:
+    """Record a notice send (also used by forced /messages notices) so later
+    non-forced notices of the same kind are rate-limited."""
     async with db.tx(hub.conn):
         await db.run(
             hub.conn,
             "INSERT INTO notices(agent_user_id,kind,last_at) VALUES(?,?,?) "
             "ON CONFLICT(agent_user_id,kind) DO UPDATE SET last_at=excluded.last_at",
-            (agent_user_id, kind, now))
-    return True
+            (agent_user_id, kind, clock.now()))
