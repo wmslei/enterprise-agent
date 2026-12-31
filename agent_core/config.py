@@ -1,7 +1,6 @@
 import logging
 import os
 from dataclasses import dataclass, fields
-from pathlib import Path
 
 log = logging.getLogger("agent_core")
 
@@ -10,21 +9,23 @@ log = logging.getLogger("agent_core")
 DEV_K_TO_AGENT = "dev-only-to-agent-key"
 DEV_K_AGENT_TO_BACK = "dev-only-agent-to-back-key"
 
-# Neither tool plane has an env fallback: the MCP servers and the job servers
-# each come from one JSON registry file (docs/07 §5.1, docs/12 §7.1). Repo-root
-# defaults; see mcp_servers.example.json / jobs_servers.example.json.
-_DEFAULT_MCP_SERVERS_CONFIG = str(Path(__file__).resolve().parents[1] / "config" / "mcp_servers.json")
-_DEFAULT_JOBS_SERVERS_CONFIG = str(Path(__file__).resolve().parents[1] / "config" / "jobs_servers.json")
+# docs/14 T3: the tool/job planes are a single panel endpoint each, configured
+# by env — no registry files, no periodic refresh. The token defaults mirror
+# the panel's development defaults (control_plane.config DEV_K_AGENT_MCP /
+# DEV_K_AGENT_JOBS); outside local demos set both halves from the same env.
+DEV_MCP_TOKEN = "dev-only-agent-to-hub-mcp-key"
+DEV_JOB_TOKEN = "dev-only-agent-to-hub-jobs-key"
 
 
 @dataclass
 class Settings:
     db_path: str = "data/agent_core.db"
     agent_webhook: str = "http://localhost:8004/webhooks/agent"  # gateway-back, full URL posted as-is
-    mcp_servers_config: str = _DEFAULT_MCP_SERVERS_CONFIG  # MCP registry file; "" disables the MCP plane
-    mcp_refresh_interval: float = 60.0  # periodic re-read of the MCP registry (docs/07 §5.1)
-    jobs_servers_config: str = _DEFAULT_JOBS_SERVERS_CONFIG  # job registry file; "" disables the job plane
-    jobs_refresh_interval: float = 60.0  # periodic re-read of the job registry (docs/12 §7.1)
+    mcp_url: str = "http://localhost:8003/mcp"  # panel MCP endpoint (docs/14 T3); "" disables the tool plane
+    mcp_token: str = DEV_MCP_TOKEN              # Bearer for the panel MCP endpoint (pair: panel K_AGENT_MCP)
+    job_url: str = "http://localhost:8003/jobs"  # panel jobs router base; "" disables the job plane
+    job_token: str = DEV_JOB_TOKEN              # Bearer for the panel jobs API (pair: panel K_AGENT_JOBS)
+    job_webhook_secret: str = ""                # set => webhook mode; empty => poll mode (docs/12 §7.4)
     k_to_agent: str = DEV_K_TO_AGENT          # inbound Bearer on the command plane
     k_agent_to_back: str = DEV_K_AGENT_TO_BACK  # event webhook HMAC (docs/13 §5.3)
     llm_provider: str = "mock"
@@ -55,8 +56,9 @@ class Settings:
         load_env()
         env = {
             "db_path": "DB_PATH", "agent_webhook": "AGENT_WEBHOOK",
-            "mcp_servers_config": "MCP_SERVERS_CONFIG", "mcp_refresh_interval": "MCP_REFRESH_INTERVAL",
-            "jobs_servers_config": "JOBS_SERVERS_CONFIG", "jobs_refresh_interval": "JOBS_REFRESH_INTERVAL",
+            "mcp_url": "MCP_URL", "mcp_token": "MCP_TOKEN",
+            "job_url": "JOB_URL", "job_token": "JOB_TOKEN",
+            "job_webhook_secret": "JOB_WEBHOOK_SECRET",
             "k_to_agent": "K_TO_AGENT",
             "k_agent_to_back": "K_AGENT_TO_BACK",
             "llm_provider": "LLM_PROVIDER", "llm_base_url": "LLM_BASE_URL",

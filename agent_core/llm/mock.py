@@ -43,7 +43,7 @@ def demo_handler(messages: list[dict], tools: list[ToolSpec]) -> LLMResponse:
     names = {t.name for t in tools}
 
     def find(suffix: str) -> str | None:
-        """Resolve a builtin/MCP tool name regardless of the mcp__<server>__ prefix."""
+        """Resolve a builtin/MCP tool name regardless of the mcp__<system>__ prefix."""
         for n in names:
             if n == suffix or n.endswith("__" + suffix):
                 return n

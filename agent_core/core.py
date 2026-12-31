@@ -8,8 +8,6 @@ from agent_core.config import Settings
 from agent_core.events.emitter import Emitter
 from agent_core.events.store import EventStore
 from agent_core.jobs.manager import JobManager
-from agent_core.jobs.plane import JobPlane
-from agent_core.mcp.plane import ToolPlane
 from agent_core.run.queue import RunManager
 from agent_core.session import Session
 from agent_core.tools.builtin import build_registry
@@ -44,8 +42,6 @@ class Agent:
         self.session = Session(self.conn, settings.session_max_chars)
         self.llm = llm or make_llm(settings)
         self.tools = build_registry()
-        self.plane = ToolPlane(settings.mcp_servers_config, settings.mcp_refresh_interval)
-        self.job_plane = JobPlane(settings.jobs_servers_config, settings.jobs_refresh_interval)
         self.runs = RunManager(self)
         self.jobs = JobManager(self)
         self.events = EventStore(self.conn)
@@ -67,12 +63,8 @@ class Agent:
         await self.jobs.start()
         if self.s.background:
             self._bg = [asyncio.create_task(self.emitter.run_forever())]
-            self.plane.start()  # periodic MCP registry refresh (docs/07 §5.1)
-            self.job_plane.start()  # periodic job registry refresh (docs/12 §7.1)
 
     async def stop(self) -> None:
-        await self.plane.stop()
-        await self.job_plane.stop()
         await self.jobs.stop()
         for t in self._bg:
             t.cancel()

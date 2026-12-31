@@ -94,10 +94,10 @@ async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
     else:
         messages = await build_messages(agent, session_id, nonce)
         # Tool-plane handshake before run.started (docs/07 §5.2, docs/12 §7.3):
-        # MCP servers and the create_job tool (job-kind discovery happens inside
-        # it) run in parallel; auth failures from either fail the run with no
-        # preceding run.started, availability problems degrade (MCP raises,
-        # job discovery returns []).
+        # the panel MCP endpoint and the create_job tool (job-kind discovery
+        # happens inside it) run in parallel; auth failures from either fail
+        # the run with no preceding run.started, availability problems degrade
+        # (MCP raises, job discovery returns []).
         router, create_job = await asyncio.gather(
             open_tool_plane(agent, session_id, run_id, agent.tools, agent_user_id,
                             tenant_id=tenant_id),

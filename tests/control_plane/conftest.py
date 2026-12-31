@@ -128,14 +128,14 @@ class FakeAgent:
 
     def __init__(self, key: str):
         self.key = key
-        self.job_callbacks: list[tuple[str, dict, dict]] = []  # (server, headers, body)
+        self.job_callbacks: list[tuple[dict, dict]] = []  # (headers, body)
         self.job_callback_status = 200
         self.job_callback_body: dict | None = None  # default {"ok": True}
 
     async def handler(self, request: httpx.Request) -> httpx.Response:
         parts = request.url.path.strip("/").split("/")
-        if request.method == "POST" and len(parts) == 3 and parts[0] == "webhook" and parts[1] == "jobs":
-            self.job_callbacks.append((parts[2], dict(request.headers), json.loads(request.content or b"{}")))
+        if request.method == "POST" and len(parts) == 2 and parts[0] == "webhook" and parts[1] == "jobs":
+            self.job_callbacks.append((dict(request.headers), json.loads(request.content or b"{}")))
             body = self.job_callback_body if self.job_callback_body is not None else {"ok": True}
             return httpx.Response(self.job_callback_status, json=body)
         if request.headers.get("Authorization") != f"Bearer {self.key}":
@@ -210,7 +210,7 @@ async def hub_settings(tmp_path):
     return Settings(db_path=str(tmp_path / "hub.db"),
                     agent_api_url="http://agent", back_api_url="http://back",
                     systems=systems, default_bind_system="oa",
-                    jobs_webhook_secrets={"hub": JOB_WEBHOOK_SECRET},
+                    jobs_webhook_secret=JOB_WEBHOOK_SECRET,
                     background=False)
 
 

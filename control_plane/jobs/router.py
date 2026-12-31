@@ -10,8 +10,9 @@ Auth: `Authorization: Bearer ${K_AGENT_JOBS}` + `X-Session-Id`/`X-Run-Id` pair.
 header means the 'default' tenant. An unknown tenant or an invalid config
 sees no kinds at all, and kind lookups fail identically to "unknown kind"
 (docs/14 §5: never distinguish missing from not-allowed).
-The agent-side token for this router lives in the jobs registry file
-(jobs_servers.json); K_AGENT_JOBS here is the hub-side half of that pair.
+The agent-side token for this router is its JOB_TOKEN (docs/14 T3: single
+endpoint, no registry file); K_AGENT_JOBS here is the hub-side half of that
+pair.
 Every request resolves the user live (never cached), gates on the kind's system
 vault status, and forwards with the user's vault token (docs/12 §7.2). The
 panel is stateless for jobs — persistence lives in agent_core (§8.2).

@@ -36,7 +36,7 @@ class FakeMCP:
         self.auth_lost_at = auth_lost_at  # "tools/list" | "tools/call" | None
         self.auth_required_at = auth_required_at  # "tools/call" | None (docs/10 §7)
         self.http_status = http_status
-        self.tool = {"name": "search_docs", "description": "检索文档",
+        self.tool = {"name": "search_docs", "system": "hub", "description": "检索文档",
                      "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}}}
         self.call_out = {"ok": True, "results": [{"doc_id": "d1", "title": "采购制度"}]}
 
@@ -107,13 +107,11 @@ async def events_of(agent, run_id):
 
 
 @pytest.fixture
-def mcp_settings(settings, tmp_path):
-    # the tool plane is fully driven by the JSON registry (docs/07 §5.1):
-    # point the agent at a temp file carrying the fake hub's endpoint + token
-    cfg = tmp_path / "mcp.json"
-    cfg.write_text(json.dumps({"servers": [
-        {"name": "hub", "auth": "session", "url": MCP_URL, "token": MCP_TOKEN}]}), encoding="utf-8")
-    settings.mcp_servers_config = str(cfg)
+def mcp_settings(settings):
+    # the tool plane is a single endpoint (docs/14 T3): point the agent at
+    # the fake panel's URL + token
+    settings.mcp_url = MCP_URL
+    settings.mcp_token = MCP_TOKEN
     return settings
 
 
@@ -243,8 +241,8 @@ async def test_mcp_transport_failure_is_mcp_unavailable(mcp_settings):
         await agent.stop()
 
 
-async def test_empty_registry_path_disables_the_plane(settings):
-    # the default conftest settings have mcp_servers_config="" — runs work with builtins only
+async def test_empty_mcp_url_disables_the_plane(settings):
+    # the default conftest settings have mcp_url="" — runs work with builtins only
     fake = FakeMCP()
     llm = MockLLM(script=[text("你好")])
     agent = await make_agent(settings, llm, fake)

@@ -1,7 +1,7 @@
 """agent_core db migration tests: the webhook unique index (docs/12 §7.4/§8.2).
 
 The index lives in _migrate (not SCHEMA) so pre-existing duplicate
-(server, kind, out_job_id) rows fail loudly with an actionable message instead
+(tenant_id, kind, out_job_id) rows fail loudly with an actionable message instead
 of crashing executescript mid-connection.
 """
 
@@ -23,7 +23,7 @@ async def test_connect_creates_unique_index(tmp_path):
     conn = await db.connect(path)
     try:
         idx = await db.fetchall(
-            conn, "SELECT name FROM sqlite_master WHERE type='index' AND name='ux_jobs_server_kind_outjob'")
+            conn, "SELECT name FROM sqlite_master WHERE type='index' AND name='ux_jobs_tenant_kind_outjob'")
         assert idx, "unique index not created on a clean database"
     finally:
         await conn.close()
@@ -31,16 +31,16 @@ async def test_connect_creates_unique_index(tmp_path):
 
 async def _seed_duplicate(path, job_ids=("j1", "j2")):
     """Create the index-able state a pre-migration database would be in:
-    two jobs sharing (server, kind, out_job_id), no index."""
+    two jobs sharing (tenant_id, kind, out_job_id), no index."""
     conn = await db.connect(path)
     try:
-        await db.run(conn, "DROP INDEX IF EXISTS ux_jobs_server_kind_outjob")
+        await db.run(conn, "DROP INDEX IF EXISTS ux_jobs_tenant_kind_outjob")
         for jid in job_ids:
             await db.run(
                 conn,
-                "INSERT INTO jobs(job_id,kind,server,session_id,status,args_json,"
+                "INSERT INTO jobs(job_id,kind,tenant_id,session_id,status,args_json,"
                 "created_at,updated_at,out_job_id) "
-                "VALUES(?,'media','hub','s1','running','{}',0,0,'oj_same')",
+                "VALUES(?,'media','default','s1','running','{}',0,0,'oj_same')",
                 jid)
     finally:
         await conn.close()
@@ -64,7 +64,7 @@ async def test_builtins_are_exempt_from_the_index(tmp_path):
         for jid in ("b1", "b2", "b3"):
             await db.run(
                 conn,
-                "INSERT INTO jobs(job_id,kind,server,session_id,status,args_json,created_at,updated_at) "
+                "INSERT INTO jobs(job_id,kind,tenant_id,session_id,status,args_json,created_at,updated_at) "
                 "VALUES(?,'subagent',NULL,'s1','running','{}',0,0)",
                 jid)
         # re-running the migration must not raise
@@ -74,8 +74,8 @@ async def test_builtins_are_exempt_from_the_index(tmp_path):
 
 
 async def test_same_out_job_id_different_kinds_is_allowed(tmp_path):
-    """The (server, kind, out_job_id) key is the whole fix: one server may hand
-    out the same handle under two kinds without tripping the index."""
+    """The (tenant_id, kind, out_job_id) key is the whole fix: one tenant may
+    hand out the same handle under two kinds without tripping the index."""
     path = str(tmp_path / "agent.db")
     await _fresh_db(path)
     conn = await db.connect(path)
@@ -83,9 +83,9 @@ async def test_same_out_job_id_different_kinds_is_allowed(tmp_path):
         for jid, kind in (("k1", "media"), ("k2", "report")):
             await db.run(
                 conn,
-                "INSERT INTO jobs(job_id,kind,server,session_id,status,args_json,"
+                "INSERT INTO jobs(job_id,kind,tenant_id,session_id,status,args_json,"
                 "created_at,updated_at,out_job_id) "
-                "VALUES(?,?,'hub','s1','running','{}',0,0,'oj_same')",
+                "VALUES(?,?,'default','s1','running','{}',0,0,'oj_same')",
                 jid, kind)
         await db._migrate(conn)  # must not raise: kinds differ
     finally:
