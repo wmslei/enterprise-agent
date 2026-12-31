@@ -125,6 +125,7 @@ front 归一化后转发，ack 渠道。两种消息：
 // 入站消息
 { "type": "inbound.message",
   "channel": "feishu", "channel_user_id": "<open_id>",
+  "conversation_id": "conv_xxx",                // gateway conversations 表内部 id（回复定位用）
   "conversation_ref": { "chat_id": "...", "chat_type": "p2p|group" },
   "text": "...", "message_id": "...", "idempotency_key": "...",
   "metadata": { } }
@@ -156,6 +157,8 @@ front 归一化后转发，ack 渠道。两种消息：
 鉴权：`Authorization: Bearer ${K_TO_AGENT}`（不变）。
 
 > **实现要点**：`agent_user_id` 必须落进 `runs.context_json`（随 `AgentMessageIn.context` 持久化），而非独立列。job 完成的 delivery run 复用 origin run 的 context（`jobs/manager.py::_deliver`），subagent run 继承父 run context——存进 context 后整条链自动继承，tool loop 从 context 取 `X-Agent-User-Id` 附 header，emitter 事件同样携带。
+
+> **回复定位链（context 往返）必须保留**：back 入站时把 `conversation_id`/`reply_to`(=message_id)/`scope` 放进 `AgentMessageIn.context`（同现 `inbound.py:18` 的做法）→ agent_core 存 `runs.context_json` → `message.completed`/`run.authorization_lost` payload 带回 `context`（`queue.py:309`）→ back 渲染时以 `context` 作 `SendContext`（`mode="reply"`）→ front 按 `conversation_id` 查 `conversations` 表优先投递该会话，其余绑定作 fallback。缺了这条链，所有回复退化为 push（推全部绑定、首个成功即停），可能发错渠道/群。主动推送（引导/配额/通知/OA 审批卡片）无 context，维持 push 语义；panel 发卡片时如已知会话可透传 context（`issue_card` 已支持）。
 
 > **back 对 agent_core 的其他调用**（现 panel `agent_client.py` 中的非投递调用，随迁 back）：
 > - `GET /sessions/{id}` + `GET /runs/{id}/events?after_seq=N`——**事件对账**（现 `reconcile.py`）：巡检终态 run、重放 webhook 丢失的事件，游标 `reconcile_cursors`（§4 已随 outbox 迁）。P1 时 back 用事件流自建的会话目录（收到过事件/进过 outbox 的 session；零事件会话无需对账），P3 随 `user_sessions` 迁完升级为全量目录。
