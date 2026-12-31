@@ -34,7 +34,12 @@ class Router:
         cached = await db.fetchone(self.conn, "SELECT response_json FROM outbound_log WHERE msg_id=?",
                                    (req.msg_id,))
         if cached:
-            return SendMessageResponse.model_validate_json(cached["response_json"])
+            resp = SendMessageResponse.model_validate_json(cached["response_json"])
+            if resp.status == "delivered":
+                return resp
+            # A failed send delivered nothing on every channel, so re-attempting
+            # it cannot duplicate; don't replay the stale failed response
+            # (docs/13 §5: back tracks the sync delivered/failed and retries).
 
         conv = None
         if req.delivery.mode == "reply" and req.context and req.context.conversation_id:
@@ -79,7 +84,9 @@ class Router:
                                    status="delivered" if ok else "failed",
                                    deliveries=deliveries)
         async with db.tx(self.conn):
-            await db.run(self.conn, "INSERT OR IGNORE INTO outbound_log(msg_id,response_json,created_at) "
+            # REPLACE (not IGNORE): a successful re-attempt must overwrite a
+            # previously cached failed response for the same msg_id.
+            await db.run(self.conn, "INSERT OR REPLACE INTO outbound_log(msg_id,response_json,created_at) "
                          "VALUES(?,?,?)", req.msg_id, resp.model_dump_json(), clock.now())
         return resp
 

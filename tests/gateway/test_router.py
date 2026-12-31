@@ -53,6 +53,24 @@ async def test_push_all_fail(hub, conn):
     assert await db.fetchone(conn, "SELECT * FROM message_refs") is None
 
 
+async def test_failed_send_re_attempted_on_retry(hub, conn):
+    fail = FakeAdapter("simple_chat", fail=True)
+    hub.register(fail)
+    req = _req(targets=[_t()])
+    r1 = await hub.router.send(req)
+    assert r1.status == "failed"
+    # back retries the same msg_id after a failed send (docs/13 §5): the cached
+    # failed response must not block the re-attempt (nothing was delivered).
+    fail.fail = False
+    r2 = await hub.router.send(req)
+    assert r2.status == "delivered"
+    assert fail.texts() == ["hi", "hi"]
+    # delivered responses stay cached: no further delivery on a later retry.
+    r3 = await hub.router.send(req)
+    assert r3.status == "delivered"
+    assert fail.texts() == ["hi", "hi"]
+
+
 async def test_must_deliver_tries_all(hub, conn):
     ok = FakeAdapter("simple_chat")
     ok2 = FakeAdapter("feishu")

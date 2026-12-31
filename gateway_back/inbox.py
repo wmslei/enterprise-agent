@@ -23,7 +23,10 @@ class Inbox:
     def __init__(self, conn, dispatch):
         self.conn = conn
         self._dispatch = dispatch  # async (row, data) -> None
-        self._lock = asyncio.Lock()
+        # Per-user consumption locks: one user's events stay strictly ordered,
+        # while a slow dispatch (e.g. agent retries) never blocks other users.
+        # DB access itself is serialized by the connection-level tx lock.
+        self._locks: dict = {}
         self._kicks: dict = {}
         self._workers: dict = {}
         self._stopping = False
@@ -89,8 +92,9 @@ class Inbox:
                              (clock.now(), err[:MAX_ERROR], row["id"]))
 
     async def _worker(self, agent_user_id):
+        lock = self._locks.setdefault(agent_user_id, asyncio.Lock())
         while not self._stopping:
-            async with self._lock:
+            async with lock:
                 await self._consume(agent_user_id)
             ev = self._kicks.pop(agent_user_id, None)
             if ev is not None:

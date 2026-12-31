@@ -1,8 +1,12 @@
-"""gateway_back outbox unit tests: successful rows must be marked sent.
+"""gateway_back outbox unit tests: sent-state bookkeeping and retry semantics.
 
-Regression: update/action rows that succeeded at front/panel were left
-status='pending', so process_due re-fetched and re-sent them forever
-(observed as a PUT /messages/{ref} flood against front in manual testing).
+Regressions covered:
+- update/action rows that succeeded at front/panel were left status='pending',
+  so process_due re-fetched and re-sent them forever (observed as a
+  PUT /messages/{ref} flood against front in manual testing).
+- send rows answered HTTP 200 with body status='failed' (nothing delivered on
+  any channel) were marked sent and silently lost; they must retry and
+  eventually dead-letter (docs/13 §5: back tracks the sync delivered/failed).
 """
 
 import pytest
@@ -35,6 +39,39 @@ class FakePanel:
     async def action_invoked(self, payload):
         self.calls.append(payload)
         return 200, {}
+
+
+class FailedFront(FakeFront):
+    """front answers HTTP 200 but reports the send failed on every channel."""
+
+    async def send(self, payload):
+        self.sends.append(payload)
+        return 200, {"message_ref": "mr_fake", "status": "failed",
+                     "deliveries": [{"channel": "feishu", "status": "failed", "error": "boom"}]}
+
+
+async def test_failed_send_not_marked_sent_and_dead_letters(tmp_path):
+    conn = await db.connect(str(tmp_path / "back.db"))
+    try:
+        front = FailedFront()
+        ob = Outbox(conn, front, FakePanel())
+        mid = await ob.send("u_1", {"type": "text", "text": "hi"})
+        assert await ob.process_due() == 1
+        row = await db.fetchone(
+            conn, "SELECT status, attempts, last_error FROM outbox WHERE msg_id=?", mid)
+        assert row["status"] == "pending"  # a failed send must not be marked sent
+        assert row["attempts"] == 1
+        assert "boom" in row["last_error"]
+        assert await ob.process_due() == 0  # backoff scheduled, nothing due yet
+        # exhaust the remaining retries -> dead letter with visibility
+        for _ in range(7):
+            await db.run(conn, "UPDATE outbox SET next_attempt_at=0 WHERE msg_id=?", mid)
+            assert await ob.process_due() == 1
+        row = await db.fetchone(conn, "SELECT status FROM outbox WHERE msg_id=?", mid)
+        assert row["status"] == "dead"
+        assert len(front.sends) == 8
+    finally:
+        await conn.close()
 
 
 async def test_update_marked_sent_no_reflood(tmp_path):

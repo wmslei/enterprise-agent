@@ -145,6 +145,12 @@ class Outbox:
                 status, body = await self.front.send(payload)
                 if status != 200:
                     raise Unavailable(f"front send http {status}")
+                if body.get("status") == "failed":
+                    # docs/13 §5: back tracks the sync delivered/failed result.
+                    # A failed send delivered nothing, so retrying is safe.
+                    errs = "; ".join(f"{d.get('channel')}: {d.get('error')}"
+                                     for d in body.get("deliveries") or [])
+                    raise Unavailable(f"front delivery failed [{errs}]")
                 ref = body.get("message_ref")
                 if not ref:
                     raise Unavailable("front send response missing message_ref")
