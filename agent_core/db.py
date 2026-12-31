@@ -90,6 +90,10 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
         await conn.execute("ALTER TABLE jobs ADD COLUMN tenant_id TEXT")
     if jcols and "agent_user_id" not in jcols:  # docs/13 §5.4 pass-through
         await conn.execute("ALTER TABLE jobs ADD COLUMN agent_user_id TEXT")
+    # Old (server, ...) indexes must go before the column drops: SQLite refuses
+    # DROP COLUMN while an index still references the column.
+    await conn.execute("DROP INDEX IF EXISTS ux_jobs_server_outjob")
+    await conn.execute("DROP INDEX IF EXISTS ux_jobs_server_kind_outjob")
     if "system" in jcols:  # dropped: system taxonomy stays at the panel edge
         await conn.execute("ALTER TABLE jobs DROP COLUMN system")
     if "server" in jcols:  # dropped: the job registry is gone (docs/14 T3),
@@ -98,8 +102,7 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
     # Webhook lookup key (docs/12 §7.4/§8.2, docs/14 T3): created here rather
     # than in SCHEMA so pre-existing duplicates fail loudly with a clear
     # message instead of crashing executescript mid-connection. The key
-    # carries kind (one tenant may reuse a handle across kinds); the old
-    # (server, ...) indexes from earlier schemas are dropped.
+    # carries kind (one tenant may reuse a handle across kinds).
     dupes = await fetchall(
         conn, "SELECT tenant_id, kind, out_job_id, COUNT(*) c FROM jobs "
               "WHERE out_job_id IS NOT NULL GROUP BY tenant_id, kind, out_job_id HAVING c > 1")
@@ -108,8 +111,6 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
             "jobs table has duplicate (tenant_id, kind, out_job_id) rows — the webhook "
             f"unique index cannot be created: "
             f"{[(d['tenant_id'], d['kind'], d['out_job_id'], d['c']) for d in dupes]}")
-    await conn.execute("DROP INDEX IF EXISTS ux_jobs_server_outjob")
-    await conn.execute("DROP INDEX IF EXISTS ux_jobs_server_kind_outjob")
     await conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_jobs_tenant_kind_outjob "
                        "ON jobs(tenant_id, kind, out_job_id) WHERE out_job_id IS NOT NULL")
 

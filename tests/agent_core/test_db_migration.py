@@ -5,6 +5,7 @@ The index lives in _migrate (not SCHEMA) so pre-existing duplicate
 of crashing executescript mid-connection.
 """
 
+import aiosqlite
 import pytest
 
 from agent_core import db
@@ -69,6 +70,42 @@ async def test_builtins_are_exempt_from_the_index(tmp_path):
                 jid)
         # re-running the migration must not raise
         await db._migrate(conn)
+    finally:
+        await conn.close()
+
+
+async def test_drops_server_column_with_its_index(tmp_path):
+    """A pre-T3 database carries jobs.server plus ux_jobs_server_kind_outjob;
+    SQLite refuses DROP COLUMN while an index still references the column, so
+    the migration must drop the old indexes before dropping the column."""
+    path = str(tmp_path / "old.db")
+    async with aiosqlite.connect(path) as raw:
+        await raw.execute(
+            "CREATE TABLE jobs("
+            "job_id TEXT PRIMARY KEY, kind TEXT NOT NULL, server TEXT,"
+            "session_id TEXT NOT NULL, origin_run_id TEXT,"
+            "status TEXT NOT NULL, args_json TEXT NOT NULL, out_job_id TEXT,"
+            "result_json TEXT, error TEXT, consecutive_errors INTEGER NOT NULL DEFAULT 0,"
+            "agent_user_id TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL,"
+            "completed_at REAL)")
+        await raw.execute(
+            "CREATE UNIQUE INDEX ux_jobs_server_kind_outjob "
+            "ON jobs(server, kind, out_job_id) WHERE out_job_id IS NOT NULL")
+        await raw.execute(
+            "INSERT INTO jobs(job_id,kind,server,session_id,status,args_json,"
+            "created_at,updated_at,out_job_id) "
+            "VALUES('j1','media','srv1','s1','running','{}',0,0,'oj1')")
+        await raw.commit()
+
+    conn = await db.connect(path)
+    try:
+        cols = {r["name"] for r in await db.fetchall(conn, "PRAGMA table_info(jobs)")}
+        assert "server" not in cols
+        assert "tenant_id" in cols
+        idx = {r["name"] for r in await db.fetchall(
+            conn, "SELECT name FROM sqlite_master WHERE type='index'")}
+        assert "ux_jobs_server_kind_outjob" not in idx
+        assert "ux_jobs_tenant_kind_outjob" in idx
     finally:
         await conn.close()
 
