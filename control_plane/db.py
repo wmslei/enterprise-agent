@@ -8,6 +8,11 @@ import aiosqlite
 # per-connection lock; nesting within the same task joins the outer transaction.
 
 SCHEMA = """
+-- Per-tenant tool/job-kind configuration (docs/14 T2, decision 5): DB-backed,
+-- pre-seeded with a 'default' row derived from the built-in definitions.
+CREATE TABLE IF NOT EXISTS tenants(
+  tenant_id TEXT PRIMARY KEY, config_json TEXT NOT NULL,
+  created_at REAL NOT NULL, updated_at REAL NOT NULL);
 -- Identity, vault and OAuth (docs/08 §3: migrated from agent_core).
 -- Since docs/13 the agent_user lifecycle lives in gateway-back; the panel keeps
 -- only mapping B, the vault, tickets, HITL state and the audit trail.

@@ -6,6 +6,10 @@ Layer-one surface (docs/12 §7.1), same auth shape as /mcp:
   GET  /jobs/status?kind=&out_job_id=    → {status, result?, error?}
 
 Auth: `Authorization: Bearer ${K_AGENT_JOBS}` + `X-Session-Id`/`X-Run-Id` pair.
+`X-Tenant-Id` (docs/14 §2) selects the tenant's job-kind config; a missing
+header means the 'default' tenant. An unknown tenant or an invalid config
+sees no kinds at all, and kind lookups fail identically to "unknown kind"
+(docs/14 §5: never distinguish missing from not-allowed).
 The agent-side token for this router lives in the jobs registry file
 (jobs_servers.json); K_AGENT_JOBS here is the hub-side half of that pair.
 Every request resolves the user live (never cached), gates on the kind's system
@@ -21,11 +25,20 @@ from pydantic import ValidationError
 
 from common.errors import ApiError
 from control_plane.errors import AuthorizationLost, InternalError, Unavailable
-from control_plane.jobs.registry import JOB_KINDS, JobKind, get_kind
+from control_plane.jobs.registry import JobKind
+from control_plane.tenants import DEFAULT_TENANT_ID, resolve_tenant
 
 log = logging.getLogger("control_plane")
 
 router = APIRouter()
+
+
+async def _tenant_kinds(hub, request: Request) -> dict[str, JobKind]:
+    """Kind lookup for this request's tenant; empty when the tenant is unknown
+    or its config is invalid (docs/14 §5)."""
+    tenant_id = request.headers.get("X-Tenant-Id") or DEFAULT_TENANT_ID
+    tcfg = await resolve_tenant(hub, tenant_id)
+    return {k.kind: k for k in tcfg.job_kinds} if tcfg is not None else {}
 
 
 def _err(status: int, error: str, *, data: dict | None = None, **extra) -> JSONResponse:
@@ -114,9 +127,9 @@ async def list_kinds(request: Request):
 
     # per-user filtering (docs/12 §7.3): only kinds whose system is bound+active.
     out = []
-    for kind in JOB_KINDS:
+    for kind in (await _tenant_kinds(hub, request)).values():
         if await hub.vault.status(user.agent_user_id, kind.system) == "active":
-            # `system` stays in the panel's registry (gating above); it is not
+            # `system` stays in the tenant config (gating above); it is not
             # part of the discovery payload — agent_core never needs it.
             out.append({"kind": kind.kind, "description": kind.description,
                         "args_schema": kind.args_schema()})
@@ -138,7 +151,9 @@ async def submit(request: Request):
     if not isinstance(body, dict):
         return _err(400, "bad_request", message="body must be an object")
 
-    kind = get_kind(body.get("kind", "")) if isinstance(body.get("kind"), str) else None
+    kind = None
+    if isinstance(body.get("kind"), str):
+        kind = (await _tenant_kinds(hub, request)).get(body["kind"])
     if kind is None:
         return _err(400, "bad_request", message=f"unknown job kind: {body.get('kind')!r}")
     args = body.get("args") or {}
@@ -180,7 +195,7 @@ async def status(request: Request, kind: str = Query(...), out_job_id: str = Que
     if user is None:
         return _err(403, "authorization_lost")
 
-    jd = get_kind(kind)
+    jd = (await _tenant_kinds(hub, request)).get(kind)
     if jd is None:
         return _err(400, "bad_request", message=f"unknown job kind: {kind!r}")
 

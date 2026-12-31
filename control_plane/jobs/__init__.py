@@ -5,7 +5,8 @@ for job traffic — agent_core never talks to an internal system directly, and
 user vault tokens are injected here on-behalf-of (same as the MCP tool path).
 """
 
-from control_plane.jobs.registry import JOB_KINDS, JobKind, get_kind
-from control_plane.jobs.router import router as jobs_router
+# NOTE: no router import here — control_plane.tenants imports this package's
+# registry, and the router imports tenants; eager re-export would cycle.
+from control_plane.jobs.registry import JOB_KINDS, JobKind
 
-__all__ = ["JOB_KINDS", "JobKind", "get_kind", "jobs_router"]
+__all__ = ["JOB_KINDS", "JobKind"]
