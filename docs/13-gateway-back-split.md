@@ -14,9 +14,9 @@
 |---|---|---|
 | 消息归一化、渠道适配 | gateway-front | ✅ |
 | open_id ↔ agent_user 绑定 | gateway `channel_bindings` | ✅ |
-| 会话解析（user_id → session_id） | panel `sessions.py` + panel `conversations` 表 | ❌ 平台层 |
-| 身份门禁（agent_users.status） | panel `identity.py` | ❌ 平台层 |
-| 配额（usage_records / quota） | panel `quota.py` | ❌ 平台层 |
+| 会话解析（user_id → session_id） | panel `sessions.py` + `user_sessions` 表 | ❌ 平台层 |
+| 身份门禁（agent_users.status） | panel `identity/` 包（检查在 `inbound.py`） | ❌ 平台层 |
+| 配额（usage_records / quota） | panel `usage.py` | ❌ 平台层 |
 | 出站渲染 + 发送（outbox / consumers） | panel `consumers.py` + gateway `hub_outbox` | ❌ 一半在 panel |
 | 审批卡片发送 | panel 调 `gateway_back` 发卡片 | ⚠️ 半对 |
 | 业务绑定（agent_user ↔ 内部系统用户）、授权、pending_actions、approvals | panel | ✅ |
@@ -76,8 +76,8 @@
 |---|---|---|
 | 渠道适配、归一化、ack | gateway-front | 现有 `gateway/adapters`、`normalize` |
 | open_id ↔ agent_user 绑定存储 | **gateway-back** | `channel_bindings` 从 front 移入 |
-| 身份门禁（agent_users.status） | **gateway-back** | 从 panel `identity.py` 移入 |
-| 配额（usage_records / quota） | **gateway-back** | 从 panel `quota.py` + `usage_records` 移入 |
+| 身份门禁（agent_users.status） | **gateway-back** | 从 panel `identity/` + `inbound.py` 移入 |
+| 配额（usage_records / quota） | **gateway-back** | 从 panel `usage.py` + `usage_records` 移入 |
 | 会话解析（user_id → session_id） | **gateway-back** | 从 panel `sessions.py` 移入；`user_sessions` 表移入 |
 | 绑定编排（emp_no → find_or_create agent_user → 绑 open_id） | **gateway-back** | 新增 `find_or_create_by_emp_no` + `bind` |
 | 出站渲染 + 发送（outbox） | **gateway-back** | `consumers.py` 渲染逻辑移入；`outbox` 表移入 |
@@ -103,11 +103,12 @@
 | `notices` | panel | gateway-back | 移入 |
 | `reconcile_cursors` | panel | gateway-back | 移入（outbox 对账游标随 outbox） |
 | `identity_map_b` | panel | panel | **不动**（业务绑定） |
-| `vault_tokens` / `vault_auth_states` | panel | panel | 不动（授权） |
-| `pending_actions` / `pending_approvals` | panel | panel | 不动 |
-| `oauth_states` | panel | panel | 不动 |
+| `vault_tokens` / `oauth_tickets` | panel | panel | 不动（授权；`oauth_tickets` 即 OAuth state 票据表） |
+| `pending_actions` | panel | panel | 不动（无独立 pending_approvals 表，审批数据在 pending_actions 内） |
+| `audit_log` | panel | panel | 不动（业务审计） |
+| `inbox` | panel | panel | **不动但输入收窄**：emitter 重定向后不再收 agent 事件，只收 system webhook（approval.created/changed 等）与 back 推来的 action webhook（见 §5.3/§5.6） |
 | `channel_bindings` / `binding_states` / `bind_throttle` | gateway-front | **gateway-back** | 移入（front 退化为纯入口） |
-| `conversations` / `message_refs` / `message_deliveries` / `outbound_log` / `hub_outbox` / `chat_*` | gateway | gateway | 不动（gateway 自有） |
+| `conversations` / `inbound_dedupe` / `message_refs` / `message_deliveries` / `outbound_log` / `hub_outbox` / `chat_*` | gateway | gateway | 不动（gateway 自有；`inbound_dedupe` 留 front 做渠道重投去重） |
 
 > 迁移方式：**不回填历史数据**——切换时清空全部历史数据重建（含 agent_users/user_sessions/usage_records 及 agent_core 的 sessions/runs/jobs），无需双写或回填脚本。停写窗口内一次切换。
 
@@ -132,15 +133,21 @@ front 归一化后转发，ack 渠道。两种消息：
   "action_token": "...", "action_id": "...", "message_ref": "...", "metadata": { } }
 ```
 
+> 现有 gateway→panel webhook（`/webhooks/gateway`）承载的 `CONNECTION_EVENTS`（`message.received` / `action.invoked` / `binding.removed`，common/models.py:66）随拆分调整：前两者改走上述 front→back 内部通道，不再经 panel；`binding.removed` 由 back 自产自用（解绑编排在 back），panel 不再消费。
+
+**反方向（back → front，出站）**：back 的 outbox 消费后经 front 现有发送接口下发（复用现有 `SendMessageRequest` / `UpdateMessageRequest` + 同步 `DeliveryResult`，含 `SendContext.conversation_id` 路由），front 做渠道适配与实际投递；投递链（`hub_outbox`/`message_deliveries`/`outbound_log`）与重试归 front，back 只看同步返回的 delivered/failed 更新 outbox 状态——与决策 #3「两层 outbox 不合并」一致。front 面向 panel 的旧 webhook 入口与发送接口在 P3/P4 移除。
+
 ### 5.2 gateway-back → agent_core（投递消息）
 
 `POST /sessions/{session_id}/messages`，**新增 `agent_user_id` 字段**：
 
 ```jsonc
-// AgentMessageIn（common/models.py 增加可选字段，向后兼容）
-{ "content": [ { "kind": "text", "text": "..." } ],
-  "metadata": { },
-  "agent_user_id": "au_xxx" }        // ← 新增
+// AgentMessageIn（common/models.py 增加可选字段，向后兼容；现有字段见 models.py:230）
+{ "source": "user",
+  "text": "...",                        // 纯文本，max 16KB
+  "context": { },
+  "idempotency_key": "...",
+  "agent_user_id": "au_xxx" }           // ← 新增可选字段
 ```
 
 鉴权：`Authorization: Bearer ${K_TO_AGENT}`（不变）。
@@ -155,10 +162,10 @@ front 归一化后转发，ack 渠道。两种消息：
 |---|---|
 | `message.completed` | 渲染（`consumers.py` 逻辑）→ outbox；**若该 `run_id` 已发过审批卡片则丢弃文本**（dedup，见 §7） |
 | `run.failed` / `run.cancelled` | 渲染错误提示 → outbox |
-| `usage.record` | 记 `usage_records`（配额） |
+| 终态事件（`run.succeeded`/`run.failed`/`run.cancelled`）payload 的 `usage` 字段 | 记 `usage_records`（配额）——usage 不是独立事件类型，随终态事件携带（现 `consumers.py` 即如此记账） |
 | `run.authorization_required` / `run.authorization_lost` | 渲染绑定/重新授权提示 → outbox；链接来自 panel 透传的 opaque gate payload |
 
-> `agent_core` 不关心 emitter 目标是 panel 还是 gateway-back，只改配置 `AGENT_WEBHOOK`。
+> `agent_core` 不关心 emitter 目标是 panel 还是 gateway-back，只改配置 `AGENT_WEBHOOK`（back 需用同一 `K_AGENT_TO_HUB` 密钥验签）。重定向后 panel `inbox` 不再有 agent 事件输入，仅保留 system/action webhook 消费（§4）。
 
 ### 5.4 agent_core → panel（tool 调用，header 透传）
 
@@ -217,12 +224,12 @@ front ──inbound/action──▶ back ──post_message──▶ agent_core 
 
 ```
 用户首次发消息 → back 查 agent_users：无记录/未激活
-  → back 渲染「绑定引导」，链接指向 panel /auth/bind（带 back 签发的 state）
+  → back 渲染「绑定引导」，链接指向 panel /oauth/bind（带 back 签发的 state）
 
-panel /auth/bind：创建 panel 自己的 oauth_state，存 back 的 state，
+panel /oauth/bind：创建 panel 自己的 oauth_ticket，存 back 的 state，
   跳转内部系统 OAuth 授权页
 
-授权回调 → panel /auth/{system}/callback：
+授权回调 → panel /oauth/callback（单回调端点，state 区分系统；重新授权走 /oauth/reauth）：
   1. 拿内部用户 id（工号）
   2. 查 identity_map_b（agent_user_id ↔ 内部用户）
      ├─ case a：无映射（只有工号）
@@ -343,7 +350,7 @@ gateway-back 入站处理顺序（取代 panel `inbound.py`）：
 - [ ] `docs/10-agent-core-panel-contract.md`：`AgentMessageIn.agent_user_id`、`X-Agent-User-Id` header、emitter 目标变更。
 - [ ] `common/models.py`：`AgentMessageIn` 增字段。
 - [ ] `agent_core/`：run 存 `agent_user_id`（进 context_json）；mcp/jobs 附 header；emitter 目标可配。
-- [ ] `control_plane/`（panel）：`inbound.py`/`consumers.py`/`identity.py`/`sessions.py`/`quota.py` 退役；MCP/jobs 解析改 header；OAuth callback 改调 back。
+- [ ] `control_plane/`（panel）：`inbound.py`/`consumers.py`/`identity/`/`sessions.py`/`usage.py` 退役；MCP/jobs 解析改 header；OAuth callback 改调 back。
 - [ ] `gateway/`：拆 front/back；back 新增身份/配额/会话/绑定/outbox/事件消费。
 - [ ] `scripts/`：无（不回填历史数据，切换时清库重建）。
 - [ ] 各服务测试：新增 header 透传、绑定 a/b、卡片去重、门禁用例。
