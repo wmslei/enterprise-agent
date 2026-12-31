@@ -14,7 +14,6 @@ DEV_K_BACK_TO_FRONT = "dev-only-back-to-front-key"
 class Settings:
     db_path: str = "data/gateway.db"
     back_webhook: str = "http://localhost:8004/webhooks/front"  # full URL, posted as-is
-    back_api_url: str = "http://localhost:8004"                 # gateway-back REST (bound checks)
     k_front_to_back: str = DEV_K_FRONT_TO_BACK  # outbound HMAC (front -> back)
     k_back_to_front: str = DEV_K_BACK_TO_FRONT  # inbound HMAC verify (back -> front ops API)
     chat_allow_register: bool = True
@@ -30,7 +29,6 @@ class Settings:
 
     def __post_init__(self):
         self.back_webhook = self.back_webhook.rstrip("/")
-        self.back_api_url = self.back_api_url.rstrip("/")
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -38,7 +36,7 @@ class Settings:
         load_env()
         env = {
             "db_path": "DB_PATH", "back_webhook": "BACK_WEBHOOK",
-            "back_api_url": "BACK_API_URL", "k_front_to_back": "K_FRONT_TO_BACK",
+            "k_front_to_back": "K_FRONT_TO_BACK",
             "k_back_to_front": "K_BACK_TO_FRONT", "chat_allow_register": "CHAT_ALLOW_REGISTER",
             "chat_token_ttl": "CHAT_TOKEN_TTL", "chat_static_dir": "CHAT_STATIC_DIR",
             "feishu_app_id": "FEISHU_APP_ID", "feishu_app_secret": "FEISHU_APP_SECRET",

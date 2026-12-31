@@ -49,7 +49,7 @@ describe("store: message frames", () => {
     expect(s.lastSeenId).toBe(7);
     s = applyFrame(s, msg(5, "dup")); // duplicate: no advance regression
     expect(s.lastSeenId).toBe(7);
-    s = applyFrame(s, { kind: "ready", channel_user_id: "u", bound: true });
+    s = applyFrame(s, { kind: "ready", channel_user_id: "u" });
     expect(s.lastSeenId).toBe(7);
   });
 });

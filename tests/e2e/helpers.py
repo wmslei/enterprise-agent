@@ -110,7 +110,6 @@ def bind_user(services, chat_user: str, internal_user: str,
     register_chat(services.gateway_url, chat_user)
     token = login_chat(services.gateway_url, chat_user)
     ws = ChatWS(services.gateway_url, token)
-    assert ws.ready["bound"] is False
     ws.send("你好")
     guide = ws.recv_message(timeout=timeout, pred=lambda f: "绑定" in f.get("text", ""))
     page = browser_oauth_bind(extract_bind_link(guide["text"]), internal_user)

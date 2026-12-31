@@ -125,8 +125,7 @@ class Session:
     def _on_frame(self, frame: dict) -> None:
         kind = frame.get("kind")
         if kind == "ready":
-            self.emit("已连接。" if frame.get("bound") else
-                      "已连接（未绑定内部账号：发一条消息获取绑定链接）。")
+            self.emit("已连接。未绑定内部账号？发一条消息即可获取绑定链接。")
         elif kind == "ack":
             self.pending_sends.discard(frame.get("client_msg_id"))
         elif kind == "message":

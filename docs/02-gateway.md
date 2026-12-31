@@ -300,7 +300,7 @@ chat_messages(
 
 | type | 字段 | 说明 |
 |------|------|------|
-| `ready` | `channel_user_id`、`bound` | 认证成功；`bound` 表示是否已绑定内部账号 |
+| `ready` | `channel_user_id` | 认证成功。绑定状态不在此帧：front 不感知绑定（docs/13 §4），未绑定用户发消息后由 back 回绑定引导 |
 | `ack` | `client_msg_id`、`id` | 已收到用户消息（先 ACK，不等 agent） |
 | `message` | `id`、`message_ref`、`message`、`ts` | 新消息，`message` 为 00 文档 §4 的 `Message` |
 | `update` | `message_ref`、`message` | 已发消息的更新（如确认卡片变为"已同意"） |
@@ -425,7 +425,7 @@ class ChannelAction:
   reconciler（front 丢失事件的对账巡检）。对外端点：`/webhooks/front`、
   `/webhooks/agent`、`POST /messages`（panel 发卡/回复）、`/messages/update`、
   `/bindings/confirm`、`/bindings/ensure`、`/lifecycle/status`、
-  `GET /identity/status`、`/bindings/status`。
+  `GET /identity/status`。
 
 **新契约**（`common/models.py`，docs/13 §5）
 

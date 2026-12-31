@@ -188,29 +188,3 @@ async def test_event_id_unique_per_enqueue(hub, conn):
     await hub.back_outbox.enqueue("simple_chat:alice", "inbound.message", {})
     rows = await db.fetchall(conn, "SELECT event_id FROM hub_outbox")
     assert len({r["event_id"] for r in rows}) == 2
-
-
-async def test_binding_status(hub, conn):
-    class Bound:
-        def handler(self, request: httpx.Request) -> httpx.Response:
-            assert request.url.path == "/bindings/status"
-            assert request.url.params["channel"] == "simple_chat"
-            return httpx.Response(200, json={"bound": True})
-
-    client = httpx.AsyncClient(transport=httpx.MockTransport(Bound().handler))
-    hub.back_outbox.http = client
-    try:
-        assert await hub.back_outbox.binding_status("simple_chat", "alice") is True
-    finally:
-        await client.aclose()
-
-    # transport error -> False (fail closed)
-    def boom(request):
-        raise httpx.ConnectError("down")
-
-    client = httpx.AsyncClient(transport=httpx.MockTransport(boom))
-    hub.back_outbox.http = client
-    try:
-        assert await hub.back_outbox.binding_status("simple_chat", "alice") is False
-    finally:
-        await client.aclose()

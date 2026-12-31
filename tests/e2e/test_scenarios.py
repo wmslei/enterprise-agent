@@ -18,7 +18,6 @@ def test_c34_new_user_binds_via_oauth(services):
     token = h.login_chat(services.gateway_url, "e2e_c34")
     ws = h.ChatWS(services.gateway_url, token)
     try:
-        assert ws.ready["bound"] is False
         ws.send("你好")
         ws.recv_kind("ack", timeout=10)
         guide = ws.recv_message(pred=lambda f: "绑定" in f.get("text", ""))
@@ -123,8 +122,6 @@ def test_c37_two_clients_same_account_sync(services):
     ws_a, _ = h.bind_user(services, "e2e_c37", "lisi")
     ws_b = h.ChatWS(services.gateway_url, h.login_chat(services.gateway_url, "e2e_c37"))
     try:
-        assert ws_b.ready["bound"] is True
-
         # message fan-out: one outbound row, same id on both connections
         ws_a.send("你好")
         reply_a = ws_a.recv_message(timeout=60, pred=lambda f: "演示模式" in f.get("text", ""))

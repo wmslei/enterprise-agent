@@ -137,7 +137,6 @@ class FourServices:
         gateway = gateway_config.Settings(**{
             "db_path": f"{self.tmpdir}/gateway.db",
             "back_webhook": f"{back_url}/webhooks/front",
-            "back_api_url": back_url,
             **self.gateway_overrides,
         })
         # keep dev defaults consistent across services (per-direction keys, docs/06 §6)

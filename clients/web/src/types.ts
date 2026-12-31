@@ -13,7 +13,7 @@ export interface CardAction {
 
 /** adapter -> client frames, discriminated by `kind`. */
 export type ServerFrame =
-  | { kind: "ready"; channel_user_id: string; bound: boolean }
+  | { kind: "ready"; channel_user_id: string }
   | { kind: "ack"; id: number; client_msg_id: string | null }
   | { kind: "message"; id: number; direction: "in" | "out"; version: number; text: string }
   | { kind: "message_deleted"; id: number; direction: "in" | "out"; version: number }

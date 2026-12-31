@@ -157,24 +157,6 @@ class BackOutbox:
         except Exception:
             log.warning("dead-letter notice failed on %s", channel, exc_info=True)
 
-    # --- front -> back REST (bound checks for simple_chat) --------------------------
-
-    async def binding_status(self, channel: str, channel_user_id: str) -> bool:
-        """GET /bindings/status on gateway-back, signed with K_FRONT_TO_BACK."""
-        raw = b""
-        headers = {"Content-Type": "application/json",
-                   **signing.make_headers(self.s.k_front_to_back, raw)}
-        try:
-            r = await (await self._client()).request(
-                "GET", f"{self.s.back_api_url}/bindings/status",
-                params={"channel": channel, "channel_user_id": channel_user_id},
-                content=raw, headers=headers)
-            if r.status_code == 200:
-                return bool(r.json().get("bound"))
-        except (httpx.HTTPError, ValueError):
-            pass
-        return False
-
     async def run_forever(self, interval: float = 0.5) -> None:
         while True:
             try:

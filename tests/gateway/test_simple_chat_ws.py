@@ -6,36 +6,18 @@ its own event loop, so the DB connection is created inside that loop.
 
 import json
 
-import pytest
 from starlette.testclient import TestClient
 
 from common import signing
-from gateway import back_client
 from gateway.app import create_app
 from gateway.config import Settings
 
 K_BACK_TO_FRONT = "dev-only-back-to-front-key"
 
-# Binding state lives in gateway-back now (docs/13 §4); the ready frame asks
-# back over REST. Stub it with a module-level set instead of real HTTP.
-BOUND: set[str] = set()
-
-
-async def _fake_binding_status(self, channel, channel_user_id):
-    return channel_user_id in BOUND
-
-
-@pytest.fixture(autouse=True)
-def _stub_binding_status(monkeypatch):
-    """Patch only for this module's tests; never leak into other modules."""
-    monkeypatch.setattr(back_client.BackOutbox, "binding_status", _fake_binding_status)
-
 
 def make_client(tmp_path, **kw) -> TestClient:
-    BOUND.clear()  # module-level stub state must not leak between tests
     s = Settings(db_path=str(tmp_path / "ws.db"), background=False,
-                 back_webhook="http://back.test/webhooks/front",
-                 back_api_url="http://back.test", **kw)
+                 back_webhook="http://back.test/webhooks/front", **kw)
     return TestClient(create_app(s))
 
 
@@ -79,11 +61,9 @@ def recv(ws, kind=None):
 
 
 def bind_alice(client, token):
-    """Mark alice as bound in the stubbed back; returns the agent user's token state."""
-    ws = connect(client, token)
-    assert recv(ws, "ready")["bound"] is False
-    BOUND.add("alice")
-    ws.__exit__(None, None, None)
+    """Front is unaware of bindings (docs/13 §4): an unbound user simply sends
+    a message and gateway-back answers with the bind link. Kept so tests read
+    as 'bind before chatting'; returns the agent user id."""
     return "au_1"
 
 
@@ -175,20 +155,16 @@ def test_first_frame_must_be_hello(tmp_path):
         ws.__exit__(None, None, None)
 
 
-def test_ready_and_bind_flow(tmp_path):
+def test_ready_frame(tmp_path):
+    """The ready frame carries no binding state: front is unaware of bindings
+    (docs/13 §4); an unbound user gets the bind link from gateway-back on
+    their first message, exactly like any other channel."""
     with make_client(tmp_path) as client:
         register(client)
         token = login(client)
         ws = connect(client, token)
-        ready = recv(ws, "ready")
-        assert ready == {"kind": "ready", "channel_user_id": "alice", "bound": False}
+        assert recv(ws, "ready") == {"kind": "ready", "channel_user_id": "alice"}
         ws.__exit__(None, None, None)
-
-        # after binding, a fresh connection reports bound=True
-        bind_alice(client, token)
-        ws2 = connect(client, token)
-        assert recv(ws2, "ready")["bound"] is True
-        ws2.__exit__(None, None, None)
 
 
 def test_offline_replay_and_last_seen_cursor(tmp_path):
@@ -320,7 +296,7 @@ def test_unbind_command(tmp_path):
         bind_alice(client, token)
 
         ws = connect(client, token)
-        assert recv(ws, "ready")["bound"] is True
+        assert recv(ws, "ready") is not None
         ws.send_text(json.dumps({"kind": "message", "text": "/unbind"}))
         assert recv(ws, "ack") is not None
 

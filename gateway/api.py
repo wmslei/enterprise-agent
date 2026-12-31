@@ -1,7 +1,7 @@
 """C3 ops API called by gateway-back: POST /messages, PUT /messages/{ref},
 POST /conversations/purge (docs/13 §5.1). The binding endpoints moved to
-gateway-back; simple_chat's bound flag is answered by back's own
-GET /bindings/status.
+gateway-back; front stays unaware of bindings entirely (docs/13 §4) —
+an unbound user's first message is answered by back's bind guide.
 
 Handlers read the hub from `request.app.state.hub`, which the lifespan sets."""
 

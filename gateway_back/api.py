@@ -11,7 +11,6 @@
 - POST /bindings/ensure     panel -> back (K_PANEL_TO_BACK), docs/13 §6 case a
 - POST /lifecycle/status    panel -> back (K_PANEL_TO_BACK), docs/13 §5.5a
 - GET  /identity/status     panel -> back (K_PANEL_TO_BACK), approvals checks
-- GET  /bindings/status     front -> back (K_FRONT_TO_BACK), simple_chat bound flag
 """
 
 import json
@@ -214,17 +213,5 @@ def create_api_router(settings) -> APIRouter:
         await verify(request, settings.k_panel_to_back)
         status = await bindings.user_status(request.app.state.hub.conn, agent_user_id)
         return {"agent_user_id": agent_user_id, "status": status}
-
-    # --- front REST -----------------------------------------------------------------
-
-    @router.get("/bindings/status")
-    async def binding_status(request: Request, channel: str, channel_user_id: str):
-        raw = await request.body()
-        ts = request.headers.get("X-Timestamp", "")
-        sig = request.headers.get("X-Signature", "")
-        if not signing.verify(settings.k_front_to_back, ts, sig, raw):
-            raise CommonApiError(401, "invalid_signature", "signature check failed")
-        binding = await bindings.get_active(request.app.state.hub.conn, channel, channel_user_id)
-        return {"bound": binding is not None}
 
     return router

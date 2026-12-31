@@ -19,8 +19,7 @@ def anyio_backend():
 @pytest.fixture
 def settings(tmp_path):
     return Settings(db_path=str(tmp_path / "gateway.db"), background=False,
-                    back_webhook="http://back.test/webhooks/front",
-                    back_api_url="http://back.test")
+                    back_webhook="http://back.test/webhooks/front")
 
 
 @pytest.fixture
