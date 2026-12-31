@@ -60,7 +60,7 @@ adapter 配置（front，静态）
                    "risk": "read", "endpoint": "GET /hr/employees?query={query}" } ] },
     { "name": "oa",  "...": "..." }
   ],
-  "job_kinds": [ { "kind": "media", "submit_path": "...", "args_schema": {...}, "mode": "webhook" } ],
+  "job_kinds": [ { "kind": "video", "submit_path": "...", "args_schema": {...}, "mode": "webhook" } ],
   "acl": { "search_employees": ["*"], "create_approval": ["role:manager"] }
 }
 ```
@@ -91,11 +91,26 @@ adapter 配置（front，静态）
 ## 6. 实施顺序（依赖 docs/13）
 
 1. **前置**：docs/13 P0–P4 完成（header 透传机制、back 落库 agent_users/conversations 就绪）。
-2. T1：`tenant_id` 进 adapter 配置 + front 归一化 + back 落库 + post_message/context/header 透传（若 P0 已带则跳过）。
-3. T2：panel 租户配置化（systems/job_kinds 声明式 + code 插件引用），硬编码 `tools/hr.py`/`oa.py`/`registry.py` 迁移为配置。
-4. T3：agent_core 删注册表/Plane，切 env 单端点；工具命名改 `{system}_{tool}`；discover_kinds 合并 builtin。
-5. T4：ACL + 调用时二次校验；panel 表加 `tenant_id`；配额按租户。
-6. T5：跨租户隔离测试 + 全量回归。
+2. T1：`tenant_id` 进 adapter 配置 + front 归一化 + back 落库 + post_message/context/header 透传（若 P0 已带则跳过）。**✅ 已完成**：
+   - front：`Settings.feishu_tenant_id`/`chat_tenant_id`（env `FEISHU_TENANT_ID`/`CHAT_TENANT_ID`，默认 `default`）；归一化时从 adapter 盖章进 `InboundMessage.tenant_id`。
+   - back：`agent_users`/`channel_bindings`/`binding_states` 三表加 `tenant_id` 列（含 `_migrate`）；租户在 state 铸造时固定，`ensure`/`confirm` 沿 state 落库；`find_or_create_by_emp_no` 跨租户守卫 → `409 tenant_mismatch`（§2 的用户级实现，账号-租户成员校验留 T4）。
+   - agent_core：`AgentMessageIn.tenant_id` → run context（与 `agent_user_id` 同机制）→ `MCPConnection`/`JobClient` 的 `X-Tenant-Id` header；`SendContext` 加 `tenant_id` 使回复链路端到端携带。
+   - 已知取舍：~~jobs poller 暂不带 tenant（jobs 表 T3 加列后补）~~（T3 已补：jobs 表 `tenant_id`，poll/webhook 回调整链携带）；detached run context 为空时 tenant=None。
+3. T2：panel 租户配置化（systems/job_kinds 声明式 + code 插件引用），硬编码 `tools/hr.py`/`oa.py`/`registry.py` 迁移为配置。**✅ 已完成**：
+   - `tenants` 表 + TenantStore（updated_at 缓存、validate-then-write upsert）；`default` 租户由内置定义播种（幂等，每次启动重校验）。
+   - 声明式优先：thin forwarder 携带 endpoint 模板通用渲染；编排类工具经 PLUGINS code 插件库引用 Python handler。
+   - `/mcp` 与 `/jobs/*` 按请求解析 `X-Tenant-Id`（缺省 = default）；未知租户/非法配置收敛为空面，过滤 bug 不会泄漏他租户工具（§5）。
+   - `tools/list` 每条工具携带所属 system（T3 命名输入）。
+4. T3：agent_core 删注册表/Plane，切 env 单端点；工具命名改 `mcp__{system}__{tool}`（见 §7 决策 4）；discover_kinds 合并 builtin。**✅ 已完成**：
+   - agent_core：删 mcp/jobs 注册表与 Plane 层；env 单端点 `MCP_URL/MCP_TOKEN/JOB_URL/JOB_TOKEN`（空 URL 即禁用该面）；`JOB_WEBHOOK_SECRET` 有无派生 webhook/poll 模式；工具命名 `mcp__{system}__{tool}`（无 system tag 跳过 + warn；撞名跳过）。
+   - jobs 表 `server` 列 → `tenant_id`（含 `_migrate`），唯一索引改 `(tenant_id, kind, out_job_id)`；poll/webhook 回调整链带 tenant。
+   - panel：`/webhooks/jobs` 单端点单密钥（`JOBS_WEBHOOK_SECRET`）；discover_kinds 合并 builtin（裸名）。
+5. T4：ACL + 调用时二次校验；panel 表加 `tenant_id`；配额按租户。**✅ 已完成**：
+   - `tenants.acl_allows`：精确条目 > `"*"` 条目 > fail-closed；规则支持 `"*"` 与 `user:<agent_user_id>`，`role:` 规则 v1 无角色来源恒拒（fail-closed）。
+   - `/mcp`：`tools/list` 按 ACL 过滤（denied 不可见）；`tools/call` 解析后二次校验，拒绝与"未知工具"响应同形（audit 内部区分 `acl_denied`/`unknown_tool`）。`/jobs/*`：kinds 按 ACL 过滤，submit/status 拒绝同形 `unknown job kind`。
+   - panel 四表（`identity_map_b`/`vault_tokens`/`oauth_tickets`/`pending_actions`）加 `tenant_id`（含迁移）；mcp/jobs gate 的 `create_ticket` 带请求租户，OAuth 回调把 ticket 的租户写进 vault/mapping。取舍：`pending_actions`（审批卡）与 hub 主动通知（notify_reauth/notify_bind）、state 首绑的 ticket 无租户来源，落 `default`。
+   - back：`usage_records` 加 `tenant_id`（record 从 `agent_users` 取权威租户，不信事件 payload）；`exceeded` 双重配额 = 按用户 `DAILY_TOKEN_QUOTA` + 按租户 `TENANT_DAILY_TOKEN_QUOTA_JSON`（back 本地 env，整租户日消耗）。
+6. T5：跨租户隔离测试 + 全量回归。**✅ 已完成**：`tests/control_plane/test_tenant_acl.py`（acl_allows 单元 + tools/kinds 按用户过滤 + call/submit 同形拒绝 + ticket/vault/mapping 租户落库 + 双自定义租户互不可见）+ `tests/gateway_back/test_usage_tenant.py`（usage 租户归属 + 租户配额只影响本租户）；全量 428 passed。
 
 > T2 与 T3 可并行（契约先行：先定 tools/list 返回形状与 header）。T1 是其余一切的前提。
 
@@ -104,3 +119,5 @@ adapter 配置（front，静态）
 1. **租户来源**：已定——渠道应用（adapter）配置即租户，最上游静态确定，不查存储。
 2. **配置化边界**：已定——声明式配置为主 + code 插件兜底（编排型工具可引用内置 handler）。
 3. **实施时机**：已定——**docs/13 gateway-back 拆分完成后**再做；透传机制（context → header）复用 P0 成果，建议 P0 顺手带 `tenant_id`。
+4. **工具命名**：已定——保留 `mcp__` 前缀，即 `mcp__{system}__{tool}`（system 为内部业务系统名，如 `hr`/`oa`；示例 `mcp__hr__search_employees`）。
+5. **租户配置存储**：已定——上库表（不用 JSON 文件）；表里预建一行默认租户（`tenant_id='default'`）。

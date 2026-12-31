@@ -41,9 +41,9 @@ class RouterLLM:
 
 @pytest.fixture
 async def sagent(agent):
-    """The base fixture disables the job plane (jobs_servers_config=""):
-    discovery returns [] and create_job carries only the builtin subagent
-    kind (§9.4)."""
+    """The base fixture disables the job plane (job_url=""): discovery
+    returns [] and create_job carries only the builtin subagent kind
+    (§9.4)."""
     agent.llm = RouterLLM()
     yield agent
     # let any blocked/blocked-later detached run finish before teardown
@@ -115,7 +115,8 @@ async def test_subagent_job_full_cycle(sagent):
     assert detached["input_text"] == "整理周报"
     assert delivery["origin_job_id"] == job["job_id"] and delivery["status"] == "succeeded"
     assert "已完成" in delivery["input_text"] and "周报已整理" in delivery["input_text"]
-    assert json.loads(delivery["context_json"]) == CTX  # delivery reuses origin context (§6)
+    # delivery reuses origin context (§6); the queue injects tenant_id (docs/14 T1)
+    assert json.loads(delivery["context_json"]) == {**CTX, "tenant_id": "default"}
 
     # the detached run never emits message.completed and was never queued (§8.4)
     evs = [t for t, _ in await events_of(sagent, detached["run_id"])]
@@ -136,6 +137,40 @@ async def test_subagent_job_full_cycle(sagent):
                              "SELECT content_json FROM session_messages WHERE session_id=?", (SID,))
     msgs = [json.loads(r["content_json"]) for r in hist]
     assert "整理周报" not in msgs and "周报已整理：3 项进展" not in msgs
+
+
+async def test_subagent_run_restores_tenant_from_job_row(sagent, monkeypatch):
+    """docs/14 T1: detached subagent runs carry no context; agent_user_id and
+    tenant_id are both restored from the jobs row, so the subagent's panel
+    calls keep the parent's tenant instead of falling back to default."""
+    import agent_core.run.queue as q
+    seen: dict = {}
+    real = q.run_tools_loop
+
+    async def spy(agent_, session_id, run_id, text, context, **kw):
+        if kw.get("subagent") is not None:  # the delivery run also calls the loop
+            seen.update(kw)
+        return await real(agent_, session_id, run_id, text, context, **kw)
+
+    monkeypatch.setattr(q, "run_tools_loop", spy)
+    now = clock.now()
+    async with db.tx(sagent.conn):
+        await db.run(sagent.conn, "INSERT OR IGNORE INTO sessions(session_id,summary,created_at,updated_at) "
+                                 "VALUES(?, 't', ?, ?)", SID, now, now)
+        origin = new_id("run")
+        await db.run(sagent.conn, "INSERT INTO runs(run_id,session_id,status,input_text,context_json) "
+                                 "VALUES(?,?,'succeeded','seed',?)", origin, SID, json.dumps(CTX))
+        job_id = new_id("job")
+        await db.run(sagent.conn,
+                     "INSERT INTO jobs(job_id,kind,session_id,origin_run_id,status,args_json,"
+                     "out_job_id,created_at,updated_at,tenant_id,agent_user_id) "
+                     "VALUES(?,'subagent',?,?,'running','{}',NULL,?,?,'t_acme','u_sub1')",
+                     job_id, SID, origin, now, now)
+    # outside the tx: the detached run takes db.tx on the same connection
+    await sagent.runs.enqueue_detached(SID, origin_job_id=job_id, text="任务", profile="worker")
+    await sagent.runs.drain()
+    assert seen.get("tenant_id") == "t_acme"
+    assert seen.get("agent_user_id") == "u_sub1"
 
 
 async def test_subagent_detached_run_does_not_occupy_session_slot(sagent):
@@ -403,7 +438,7 @@ async def test_restart_fails_orphan_subagent_jobs(sagent, settings):
                      job_x, SID, origin["run_id"], now, now)
 
     from agent_core.core import Agent
-    a2 = await Agent.create(settings, llm=MockLLM())  # same db file; jobs_servers_config=""
+    a2 = await Agent.create(settings, llm=MockLLM())  # same db file; job plane disabled
     await a2.start()
     try:
         assert (await job_row(a2, job_a))["status"] == "failed"

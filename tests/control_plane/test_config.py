@@ -106,23 +106,3 @@ def test_create_app_lifespan_fails_fast(monkeypatch):
     with pytest.raises(ValueError, match="hr"):
         with TestClient(app):  # entering runs the lifespan, before any DB/HTTP work
             pass
-
-def test_parse_job_webhook_secrets_valid():
-    from control_plane.config import parse_job_webhook_secrets
-
-    assert parse_job_webhook_secrets('{"hub": "s3cret", "other": "k2"}') == {"hub": "s3cret", "other": "k2"}
-
-
-@pytest.mark.parametrize("raw", [
-    "not json",
-    "[]",
-    "{}",                    # empty object: nothing to relay
-    '{"hub": ""}',           # empty secret
-    '{"hub": 1}',            # non-string secret
-    "{1: 'x'}",              # non-string key
-])
-def test_parse_job_webhook_secrets_rejects_malformed(raw):
-    from control_plane.config import parse_job_webhook_secrets
-
-    with pytest.raises(ValueError):
-        parse_job_webhook_secrets(raw)

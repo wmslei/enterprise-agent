@@ -72,21 +72,6 @@ def parse_systems(raw: str) -> dict[str, SystemConfig]:
     return systems
 
 
-def parse_job_webhook_secrets(raw: str) -> dict[str, str]:
-    """Parse JOBS_WEBHOOK_SECRETS_JSON: {server: X-Webhook-Secret} for the job
-    callback relay edge (docs/12 §7.6). Fail fast on anything malformed."""
-    try:
-        items = json.loads(raw)
-    except ValueError as e:
-        raise ValueError(f"JOBS_WEBHOOK_SECRETS_JSON is not valid JSON: {e}") from e
-    if not isinstance(items, dict) or not items:
-        raise ValueError("JOBS_WEBHOOK_SECRETS_JSON must be a non-empty JSON object {server: secret}")
-    for k, v in items.items():
-        if not isinstance(k, str) or not isinstance(v, str) or not v:
-            raise ValueError(f"JOBS_WEBHOOK_SECRETS_JSON entries must be non-empty strings: {items!r}")
-    return dict(items)
-
-
 @dataclass
 class Settings:
     db_path: str = "data/control_plane.db"
@@ -94,12 +79,12 @@ class Settings:
     back_api_url: str = "http://localhost:8004"    # gateway-back REST (docs/13 §5.5)
     hub_public_url: str = "http://localhost:8003"  # browser-facing control plane URL (OAuth links)
     k_to_agent: str = DEV_K_TO_AGENT          # control plane -> agent (Bearer on command plane)
-    k_agent_mcp: str = DEV_K_AGENT_MCP        # agent -> control plane MCP server (Bearer); the agent-side MCP token lives in mcp_servers.json
-    k_agent_jobs: str = DEV_K_AGENT_JOBS      # agent -> control plane jobs router (Bearer); the agent-side jobs token lives in jobs_servers.json
+    k_agent_mcp: str = DEV_K_AGENT_MCP        # agent -> control plane MCP server (Bearer); agent side: MCP_TOKEN
+    k_agent_jobs: str = DEV_K_AGENT_JOBS      # agent -> control plane jobs router (Bearer); agent side: JOB_TOKEN
     k_panel_to_back: str = DEV_K_PANEL_TO_BACK    # control plane -> gateway-back (REST HMAC, docs/13 §5.5)
     k_back_to_panel: str = DEV_K_BACK_TO_PANEL    # gateway-back -> control plane (action webhook HMAC, docs/13 §5.6)
     systems: dict[str, SystemConfig] = field(default_factory=dict)  # sole source of system config (docs/10 §3)
-    jobs_webhook_secrets: dict[str, str] = field(default_factory=dict)  # job server -> relay edge secret (docs/12 §7.6); empty disables the relay edge
+    jobs_webhook_secret: str = ""  # relay edge -> agent_core shared secret (docs/12 §7.6, docs/14 T3); empty disables the relay edge
     default_bind_system: str = "hr"  # system used when /oauth/bind gets no explicit system param
     oauth_redirect_uri: str = ""  # global; system is carried by the ticket, not the URL
     vault_key: str = DEV_VAULT_KEY
@@ -147,9 +132,9 @@ class Settings:
         if not raw_systems:
             raise ValueError("OAUTH_SYSTEMS_JSON is required and must be a non-empty JSON array (docs/10 §3)")
         kwargs["systems"] = parse_systems(raw_systems)
-        raw_job_secrets = os.getenv("JOBS_WEBHOOK_SECRETS_JSON", "")
-        if raw_job_secrets:
-            kwargs["jobs_webhook_secrets"] = parse_job_webhook_secrets(raw_job_secrets)
+        raw_job_secret = os.getenv("JOBS_WEBHOOK_SECRET", "")
+        if raw_job_secret:
+            kwargs["jobs_webhook_secret"] = raw_job_secret
         s = cls(**kwargs)
         dev_secrets = {c.client_secret or c.webhook_secret for c in s.systems.values()}
         if DEV_VAULT_KEY == s.vault_key or any(x.startswith("dev-only") for x in dev_secrets):

@@ -1,6 +1,6 @@
 import logging
 import os
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 
 log = logging.getLogger("gateway_back")
 
@@ -27,6 +27,10 @@ class Settings:
     k_back_to_agent: str = DEV_K_BACK_TO_AGENT   # back -> agent command plane Bearer
     k_agent_to_back: str = "dev-only-agent-to-back-key"  # agent -> back event webhook HMAC (verify)
     daily_token_quota: int = 0  # per-user tokens per day (docs/05 §12.4); 0 = unlimited
+    # docs/14 T4: per-tenant whole-tenant daily spend ceilings, e.g.
+    # {"acme": 5000000}; a tenant missing from the map has no tenant ceiling.
+    # Env TENANT_DAILY_TOKEN_QUOTA_JSON (parsed in from_env).
+    tenant_daily_token_quotas: dict = field(default_factory=dict)
     bind_state_ttl: int = 600        # binding state lives 10 minutes
     bind_throttle_window: int = 60   # at most 1 binding link per identity per window
     notice_interval: int = 600       # rate limit for fixed rejection notices (quota/disabled)
@@ -66,6 +70,16 @@ class Settings:
                 int(raw) if t is int else float(raw) if t is float else raw
             )
         s = cls(**kwargs)
+        raw_tq = os.getenv("TENANT_DAILY_TOKEN_QUOTA_JSON", "")
+        if raw_tq:
+            import json
+            try:
+                parsed = json.loads(raw_tq)
+                if not isinstance(parsed, dict):
+                    raise ValueError("not an object")
+                s.tenant_daily_token_quotas = {str(k): int(v) for k, v in parsed.items()}
+            except (ValueError, TypeError):
+                log.warning("TENANT_DAILY_TOKEN_QUOTA_JSON is not a valid JSON object; ignoring")
         if "panel_public_url" not in kwargs:
             s.panel_public_url = os.getenv("HUB_PUBLIC_URL", "").rstrip("/") or s.panel_public_url
         devs = {DEV_K_FRONT_TO_BACK, DEV_K_BACK_TO_FRONT, DEV_K_PANEL_TO_BACK,

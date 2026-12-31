@@ -33,80 +33,63 @@ class JobManager:
         self.agent = agent
         self._task: asyncio.Task | None = None
 
-    def client_for(self, server: str | None) -> JobClient | None:
-        """Per-server job client from the registry (docs/12 §7.1). Built fresh
-        each call (no I/O) so a registry refresh is picked up immediately;
-        None when the server is not (or no longer) configured."""
-        if not server:
+    def client(self) -> JobClient | None:
+        """The single panel job client (docs/14 T3). Built fresh each call
+        (no I/O); None when the job plane is disabled (empty JOB_URL)."""
+        s = self.agent.s
+        if not s.job_url:
             return None
-        for cfg in self.agent.job_plane.servers:
-            if cfg.name == server:
-                return JobClient(self.agent.http, cfg.url, cfg.token)
-        return None
+        return JobClient(self.agent.http, s.job_url, s.job_token)
 
-    def _mode_for(self, server: str | None) -> str:
-        """Registry mode of a job's server (docs/12 §7.4). Unknown servers
-        degrade to 'poll' — their client_for is None, which the poll path
-        already handles as server_unconfigured."""
-        for cfg in self.agent.job_plane.servers:
-            if cfg.name == server:
-                return cfg.mode
-        return "poll"
+    @property
+    def mode(self) -> str:
+        """Global completion mode (docs/12 §7.4, docs/14 T3): webhook when
+        JOB_WEBHOOK_SECRET is configured, poll otherwise."""
+        return "webhook" if self.agent.s.job_webhook_secret else "poll"
 
     async def discover_kinds(self, session_id: str, run_id: str,
-                             agent_user_id: str | None = None) -> list[dict]:
-        """Per-run job-kind discovery across every configured job server
-        (docs/12 §7.3, §8.3).
+                             agent_user_id: str | None = None,
+                             tenant_id: str | None = None) -> list[dict]:
+        """Per-run job-kind discovery against the panel (docs/12 §7.3, §8.3,
+        docs/14 T3 — a single endpoint, no per-server fan-out).
 
-        A capability catalog: a server's availability problems degrade to
-        skipping that server (the model simply loses its kinds for this run),
-        while authorization failures propagate exactly like the MCP tool
-        plane's — the run fails deterministically (§7.5). All servers are
-        queried in parallel; each descriptor is tagged with its `server` so
-        create_job can namespace it (job__<server>__<kind>) and route the
-        submit back to the owning server.
+        A capability catalog: availability problems degrade to no kinds for
+        this run (the model simply loses them), while authorization failures
+        propagate exactly like the MCP tool plane's — the run fails
+        deterministically (§7.5). Kinds come back under their bare names;
+        the panel already scoped them to the caller's tenant.
         """
-        servers = self.agent.job_plane.servers
-        if not servers:
+        client = self.client()
+        if client is None:
             return []
-
-        async def _one(cfg):
-            client = self.client_for(cfg.name)
-            if client is None:
-                return []
-            try:
-                kinds = await client.kinds(session_id, run_id, agent_user_id)
-            except (MCPAuthorizationLost, MCPAuthorizationRequired):
-                raise
-            except Exception:
-                log.warning("job kinds discovery failed for server %r; its kinds are unavailable "
-                            "for this run", cfg.name, exc_info=True)
-                return []
-            return [{**k, "server": cfg.name} for k in kinds if k.get("kind")]
-
-        results = await asyncio.gather(*(_one(c) for c in servers), return_exceptions=True)
-        out: list[dict] = []
-        for r in results:
-            if isinstance(r, BaseException):
-                raise r  # authorization failure: fail the run, like the MCP tool plane (§7.5)
-            out.extend(r)
-        return out
+        try:
+            kinds = await client.kinds(session_id, run_id, agent_user_id, tenant_id=tenant_id)
+        except (MCPAuthorizationLost, MCPAuthorizationRequired):
+            raise
+        except Exception:
+            log.warning("job kinds discovery failed; kinds are unavailable for this run",
+                        exc_info=True)
+            return []
+        return [k for k in kinds if k.get("kind")]
 
     async def create_job_tool(self, session_id: str, run_id: str,
-                              agent_user_id: str | None = None) -> "Tool":
+                              agent_user_id: str | None = None,
+                              tenant_id: str | None = None) -> "Tool":
         """The single seam the run loop uses: discover job kinds and build
         this run's create_job tool in one call (docs/12 §8.3). The loop sees
         only the finished Tool — never the kinds — so discovery, namespacing
         and kind→server routing all stay inside the jobs module."""
         from agent_core.jobs.tools import build_create_job
-        discovered = await self.discover_kinds(session_id, run_id, agent_user_id)
-        return build_create_job(self.agent, session_id, discovered, agent_user_id)
+        discovered = await self.discover_kinds(session_id, run_id, agent_user_id,
+                                               tenant_id=tenant_id)
+        return build_create_job(self.agent, session_id, discovered, agent_user_id,
+                                tenant_id=tenant_id)
 
     async def start(self) -> None:
-        # Clients are built per server on demand (client_for), so there is no
-        # single client to wire here; an empty job plane simply polls nothing.
-        # pull-only recovery (§8.1): running external jobs need no reconciliation
-        # with anything outside — the first poll pass picks them up as-is.
+        # The poll worker simply finds no running jobs when the job plane is
+        # disabled (client() is None); pull-only recovery (§8.1): running
+        # external jobs need no reconciliation with anything outside — the
+        # first poll pass picks them up as-is.
         if self.agent.s.background:
             self._task = asyncio.create_task(self._run_forever())
 
@@ -137,7 +120,7 @@ class JobManager:
 
     async def _poll_one(self, job: dict) -> None:
         s = self.agent.s
-        mode = self._mode_for(job["server"])
+        mode = self.mode
         if clock.now() - job["created_at"] > s.job_max_poll_duration:
             # Safety net for both modes: a webhook that never arrives (or a
             # poll that keeps failing past the budget) must not hang forever.
@@ -147,16 +130,17 @@ class JobManager:
                 await self._fail(job, "poll_timeout", "轮询超时，任务状态未知")
             return
         if mode == "webhook":
-            return  # status arrives via POST /webhook/jobs/<server> (§7.4)
-        client = self.client_for(job["server"])
-        if client is None:  # server removed from the registry while the job ran
-            await self._note_error(job, JobError(0, "server_unconfigured",
-                                                 f"job server {job['server']!r} not in registry"))
+            return  # status arrives via POST /webhook/jobs (§7.4)
+        client = self.client()
+        if client is None:  # job plane disabled while the job ran
+            await self._note_error(job, JobError(0, "jobs_unconfigured",
+                                                 "JOB_URL is empty; job plane disabled"))
             return
         try:
             body = await client.status(job["session_id"], job["origin_run_id"],
                                        job["kind"], job["out_job_id"],
-                                       agent_user_id=job.get("agent_user_id"))
+                                       agent_user_id=job.get("agent_user_id"),
+                                       tenant_id=job.get("tenant_id"))
         except (MCPAuthorizationLost, MCPAuthorizationRequired) as e:
             # §6.3: user lost (or never had) authorization — terminal, no delivery;
             # after re-binding the user simply starts a new job.

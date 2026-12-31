@@ -29,12 +29,14 @@ def create_app(settings: Settings | None = None, hub: GatewayHub | None = None) 
         if hub is None:
             conn = await db.connect(settings.db_path)
             hub = GatewayHub(settings, conn)
-        adapter = SimpleChatAdapter(hub.conn, max_text=settings.chat_max_text)
+        adapter = SimpleChatAdapter(hub.conn, max_text=settings.chat_max_text,
+                                    tenant_id=settings.chat_tenant_id)
         hub.register(adapter)
 
         feishu = None
         if settings.feishu_app_id and settings.feishu_app_secret:
-            feishu = FeishuAdapter(settings.feishu_app_id, settings.feishu_app_secret)
+            feishu = FeishuAdapter(settings.feishu_app_id, settings.feishu_app_secret,
+                                   tenant_id=settings.feishu_tenant_id)
             hub.register(feishu)
             await feishu.start()
 

@@ -48,9 +48,11 @@ class SimpleChatAdapter:
     name = "simple_chat"
     supports_update = True
 
-    def __init__(self, conn: aiosqlite.Connection, max_text: int = 16 * 1024):
+    def __init__(self, conn: aiosqlite.Connection, max_text: int = 16 * 1024,
+                 tenant_id: str = "default"):
         self.conn = conn
         self.max_text = max_text
+        self.tenant_id = tenant_id  # docs/14 T1: this channel app belongs to one tenant
         self.hub = None
         self._conns: dict[str, list[_Conn]] = defaultdict(list)
         self._reg_lock = asyncio.Lock()

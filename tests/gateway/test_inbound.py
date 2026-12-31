@@ -85,3 +85,21 @@ async def test_command_normalized_to_inbound(hub, conn):
     assert len(rows) == 1
     assert rows[0]["type"] == "inbound.message"
     assert json.loads(rows[0]["data_json"])["text"] == "/unbind"
+
+async def test_inbound_event_carries_adapter_tenant(hub, conn):
+    # the tenant is an adapter-level static config stamped by front (docs/14 T1)
+    fake = FakeAdapter("simple_chat")
+    fake.tenant_id = "acme"
+    hub.register(fake)
+    await hub.on_inbound(_ib(cmid="cm_t1"))
+    rows = await db.fetchall(conn, "SELECT data_json FROM hub_outbox")
+    data = json.loads(rows[0]["data_json"])
+    assert data["tenant_id"] == "acme"
+
+
+async def test_inbound_event_tenant_defaults_without_adapter_attr(hub, conn):
+    hub.register(FakeAdapter("simple_chat"))  # no tenant_id attribute
+    await hub.on_inbound(_ib(cmid="cm_t2"))
+    rows = await db.fetchall(conn, "SELECT data_json FROM hub_outbox")
+    data = json.loads(rows[0]["data_json"])
+    assert data["tenant_id"] == "default"

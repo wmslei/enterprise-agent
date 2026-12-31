@@ -13,7 +13,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent_users(
   agent_user_id TEXT PRIMARY KEY, display_name TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','disabled')),
-  created_at REAL NOT NULL, disabled_at REAL, emp_no TEXT);
+  created_at REAL NOT NULL, disabled_at REAL, emp_no TEXT,
+  tenant_id TEXT NOT NULL DEFAULT 'default');  -- docs/14 T1: which company this user belongs to
 -- emp_no is the cross-channel merge key (docs/10 §5); partial unique keeps NULLs free
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_users_emp_no ON agent_users(emp_no)
   WHERE emp_no IS NOT NULL AND emp_no <> '';
@@ -27,7 +28,8 @@ CREATE TABLE IF NOT EXISTS channel_bindings(
   display_name TEXT NOT NULL DEFAULT '', priority INTEGER NOT NULL,
   system TEXT,  -- internal system authorized at bind time (docs/10 §6.2, record-only)
   status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','unbound')),
-  created_at REAL NOT NULL, unbound_at REAL);
+  created_at REAL NOT NULL, unbound_at REAL,
+  tenant_id TEXT NOT NULL DEFAULT 'default');  -- docs/14 T1: tenant of the channel app that bound
 CREATE UNIQUE INDEX IF NOT EXISTS uq_bindings_active
   ON channel_bindings(channel, channel_user_id) WHERE status='active';
 -- one agent_user may hold only one active binding per channel (docs/10 §5.1)
@@ -40,7 +42,8 @@ CREATE INDEX IF NOT EXISTS idx_bindings_user ON channel_bindings(agent_user_id, 
 -- the plaintext state on its one-shot oauth ticket and echoes it back.
 CREATE TABLE IF NOT EXISTS binding_states(
   state_hash TEXT PRIMARY KEY, channel TEXT NOT NULL, channel_user_id TEXT NOT NULL,
-  created_at REAL NOT NULL, expires_at REAL NOT NULL, used_at REAL);
+  created_at REAL NOT NULL, expires_at REAL NOT NULL, used_at REAL,
+  tenant_id TEXT NOT NULL DEFAULT 'default');  -- docs/14 T1: tenant the guide was issued under
 CREATE INDEX IF NOT EXISTS idx_bind_states_identity ON binding_states(channel, channel_user_id, used_at);
 
 CREATE TABLE IF NOT EXISTS bind_throttle(
@@ -65,8 +68,11 @@ CREATE TABLE IF NOT EXISTS usage_records(
   output_tokens INTEGER NOT NULL DEFAULT 0,
   llm_calls INTEGER NOT NULL DEFAULT 0,
   tool_calls INTEGER NOT NULL DEFAULT 0,
-  created_at REAL NOT NULL);
+  created_at REAL NOT NULL,
+  tenant_id TEXT NOT NULL DEFAULT 'default');  -- docs/14 T4: per-tenant usage/quota
 CREATE INDEX IF NOT EXISTS idx_usage_user_day ON usage_records(agent_user_id, day);
+-- idx_usage_tenant_day is created after _migrate in connect(): pre-T4 DBs have
+-- usage_records without tenant_id, so the index must not run inside SCHEMA.
 
 -- Durable inbox: one serial consumer per agent_user; front/agent events land
 -- here first, then are consumed (docs/13 §5).
@@ -117,7 +123,20 @@ async def connect(path: str) -> aiosqlite.Connection:
     conn.row_factory = aiosqlite.Row
     await conn.execute("PRAGMA journal_mode=WAL")
     await conn.executescript(SCHEMA)
+    await _migrate(conn)
+    # after _migrate: tenant_id is added to pre-T4 usage_records tables here
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_usage_tenant_day ON usage_records(tenant_id, day)")
     return conn
+
+
+async def _migrate(conn: aiosqlite.Connection) -> None:
+    """Additive columns for DBs created before docs/14 T1 (tenant_id) / T4
+    (usage_records attribution)."""
+    for table in ("agent_users", "channel_bindings", "binding_states", "usage_records"):
+        cols = {r[1] for r in await conn.execute_fetchall(f"PRAGMA table_info({table})")}
+        if "tenant_id" not in cols:
+            await conn.execute(
+                f"ALTER TABLE {table} ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default'")
 
 
 @asynccontextmanager

@@ -29,27 +29,28 @@ CREATE TABLE IF NOT EXISTS runs(
   steps INTEGER NOT NULL DEFAULT 0, error TEXT, started_at REAL, finished_at REAL);
 CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id, status, run_id);
 
--- Background jobs (docs/12 §8.2): long-running work submitted via create_job.
--- External kinds carry out_job_id (the panel handle) and `server` (the job
--- registry server that owns the kind); builtin kinds have NULL
--- server/out_job_id. agent_user_id is a pure pass-through carried on the row
--- (docs/13 §5.4): the tool plane needs it for the X-Agent-User-Id header on
--- poll/status calls; agent_core never reads its meaning.
+-- Background jobs (docs/12 §8.2, docs/14 T3): long-running work submitted via
+-- create_job. External kinds carry out_job_id (the panel handle) and
+-- `tenant_id` (the tenant whose panel handed out the handle); builtin kinds
+-- have NULL out_job_id. agent_user_id is a pure pass-through carried on the
+-- row (docs/13 §5.4): the tool plane needs it for the
+-- X-Agent-User-Id header on poll/status calls; agent_core never reads its
+-- meaning.
 -- Nor does the system taxonomy: which internal system owns a kind is the
 -- panel's knowledge (recoverable from kind via the panel registry), so
 -- agent_core neither stores nor interprets it (docs/10 boundary).
 -- Correlation: agent_core generates job_id BEFORE the external submit and
--- hands it to the job server, which echoes it back on status responses and
--- webhook callbacks (§7.4) — the callback then correlates by primary key.
--- The fallback lookup key is (server, kind, out_job_id): the unique index
--- below keeps that triple single-row, so a server handing out the same
+-- hands it through to the panel, which echoes it back on status responses
+-- and webhook callbacks (§7.4) — the callback then correlates by primary key.
+-- The fallback lookup key is (tenant_id, kind, out_job_id): the unique index
+-- below keeps that triple single-row, so a tenant handing out the same
 -- handle under two kinds is fine while a true duplicate fails loudly at
 -- submit. Builtin rows (NULL out_job_id) are exempt by the partial index —
 -- they have no external handle and never receive callbacks.
 CREATE TABLE IF NOT EXISTS jobs(
   job_id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
-  server TEXT,
+  tenant_id TEXT,
   session_id TEXT NOT NULL,
   origin_run_id TEXT,
   status TEXT NOT NULL CHECK(status IN ('submitted','running','succeeded','failed','cancelled')),
@@ -85,28 +86,33 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
     if cols and "origin_job_id" not in cols:
         await conn.execute("ALTER TABLE runs ADD COLUMN origin_job_id TEXT")
     jcols = {r["name"] for r in await fetchall(conn, "PRAGMA table_info(jobs)")}
-    if jcols and "server" not in jcols:
-        await conn.execute("ALTER TABLE jobs ADD COLUMN server TEXT")
+    if jcols and "tenant_id" not in jcols:
+        await conn.execute("ALTER TABLE jobs ADD COLUMN tenant_id TEXT")
     if jcols and "agent_user_id" not in jcols:  # docs/13 §5.4 pass-through
         await conn.execute("ALTER TABLE jobs ADD COLUMN agent_user_id TEXT")
+    # Old (server, ...) indexes must go before the column drops: SQLite refuses
+    # DROP COLUMN while an index still references the column.
+    await conn.execute("DROP INDEX IF EXISTS ux_jobs_server_outjob")
+    await conn.execute("DROP INDEX IF EXISTS ux_jobs_server_kind_outjob")
     if "system" in jcols:  # dropped: system taxonomy stays at the panel edge
         await conn.execute("ALTER TABLE jobs DROP COLUMN system")
-    # Webhook lookup key (docs/12 §7.4/§8.2): created here rather than in
-    # SCHEMA so pre-existing duplicates fail loudly with a clear message
-    # instead of crashing executescript mid-connection. The key carries kind
-    # (one server may reuse a handle across kinds); the old (server,
-    # out_job_id) index from earlier schemas is dropped.
+    if "server" in jcols:  # dropped: the job registry is gone (docs/14 T3),
+        # tenant_id replaces it in the webhook lookup key
+        await conn.execute("ALTER TABLE jobs DROP COLUMN server")
+    # Webhook lookup key (docs/12 §7.4/§8.2, docs/14 T3): created here rather
+    # than in SCHEMA so pre-existing duplicates fail loudly with a clear
+    # message instead of crashing executescript mid-connection. The key
+    # carries kind (one tenant may reuse a handle across kinds).
     dupes = await fetchall(
-        conn, "SELECT server, kind, out_job_id, COUNT(*) c FROM jobs "
-              "WHERE out_job_id IS NOT NULL GROUP BY server, kind, out_job_id HAVING c > 1")
+        conn, "SELECT tenant_id, kind, out_job_id, COUNT(*) c FROM jobs "
+              "WHERE out_job_id IS NOT NULL GROUP BY tenant_id, kind, out_job_id HAVING c > 1")
     if dupes:
         raise RuntimeError(
-            "jobs table has duplicate (server, kind, out_job_id) rows — the webhook "
+            "jobs table has duplicate (tenant_id, kind, out_job_id) rows — the webhook "
             f"unique index cannot be created: "
-            f"{[(d['server'], d['kind'], d['out_job_id'], d['c']) for d in dupes]}")
-    await conn.execute("DROP INDEX IF EXISTS ux_jobs_server_outjob")
-    await conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_jobs_server_kind_outjob "
-                       "ON jobs(server, kind, out_job_id) WHERE out_job_id IS NOT NULL")
+            f"{[(d['tenant_id'], d['kind'], d['out_job_id'], d['c']) for d in dupes]}")
+    await conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_jobs_tenant_kind_outjob "
+                       "ON jobs(tenant_id, kind, out_job_id) WHERE out_job_id IS NOT NULL")
 
 
 async def connect(path: str) -> aiosqlite.Connection:

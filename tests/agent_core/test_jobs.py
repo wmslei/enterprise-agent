@@ -37,18 +37,22 @@ class StubJobsClient:
         self.status_calls: list[tuple] = []
         self.statuses: dict[str, object] = {}  # out_job_id -> response dict | Exception
 
-    async def kinds(self, session_id, run_id, agent_user_id=None):
+    def __call__(self):  # the fixture assigns the stub as jobs.client; calling it
+        return self      # must yield the client itself (docs/14 T3 client() seam)
+
+    async def kinds(self, session_id, run_id, agent_user_id=None, tenant_id=None):
         if self.kinds_error:
             raise self.kinds_error
         return self.kinds_list
 
-    async def submit(self, session_id, run_id, kind, args, job_id, agent_user_id=None):
+    async def submit(self, session_id, run_id, kind, args, job_id, agent_user_id=None, tenant_id=None):
         self.submits.append((session_id, run_id, kind, args, job_id))
         if self.submit_error:
             raise self.submit_error
         return {"out_job_id": "oj_x"}
 
-    async def status(self, session_id, run_id, kind, out_job_id, agent_user_id=None):
+    async def status(self, session_id, run_id, kind, out_job_id, agent_user_id=None,
+                     tenant_id=None):
         self.status_calls.append((session_id, run_id, kind, out_job_id))
         item = self.statuses.get(out_job_id, {"status": "running"})
         if isinstance(item, Exception):
@@ -57,28 +61,28 @@ class StubJobsClient:
 
 
 @pytest.fixture
-async def jagent(settings, tmp_path):
-    # One job server ("hub") in the registry so discovery/submit/poll have a
-    # server to route to; the client itself is stubbed in-process (no HTTP).
-    cfg = tmp_path / "jobs_servers.json"
-    cfg.write_text(json.dumps({"servers": [
-        {"name": "hub", "url": "http://hub.test/jobs", "token": "t"}]}), encoding="utf-8")
-    settings.jobs_servers_config = str(cfg)
+async def jagent(settings):
+    # The job plane points at a URL so discovery/submit/poll have a client;
+    # the client itself is stubbed in-process (no HTTP).
+    settings.job_url = "http://hub.test/jobs"
+    settings.job_token = "t"
     from agent_core.core import Agent
     a = await Agent.create(settings, llm=MockLLM())
     stub = StubJobsClient()
-    a.jobs.client = stub                     # handle for the assertions below
-    a.jobs.client_for = lambda server: stub  # route every server to the stub
+    a.jobs.client = stub  # callable stub: doubles as the client() seam and the
+                          # assertion handle for the tests below
     yield a
     await a.stop()
 
 
-def msg(text_, key, context=None):
-    return AgentMessageIn(text=text_, idempotency_key=key, context=context)
+def msg(text_, key, context=None, tenant_id=None):
+    kwargs = {"tenant_id": tenant_id} if tenant_id else {}
+    return AgentMessageIn(text=text_, idempotency_key=key, context=context, **kwargs)
 
 
-async def submit_msg(agent, text_, key="k1", context=None):
-    status, body = await agent.runs.submit(SID, msg(text_, key, context=context))
+async def submit_msg(agent, text_, key="k1", context=None, tenant_id=None):
+    status, body = await agent.runs.submit(
+        SID, msg(text_, key, context=context, tenant_id=tenant_id))
     assert status == 202
     await agent.runs.drain()
     return body["run_id"]
@@ -109,9 +113,9 @@ async def seed_running_job(agent, *, out_job_id="oj_x", age=0.0, errors=0):
                                  "VALUES(?,?,'succeeded','seed',?)",
                      origin_run, SID, json.dumps({"conversation_id": "c1"}))
         await db.run(agent.conn,
-                     "INSERT INTO jobs(job_id,kind,server,session_id,origin_run_id,status,"
+                     "INSERT INTO jobs(job_id,kind,tenant_id,session_id,origin_run_id,status,"
                      "args_json,out_job_id,consecutive_errors,created_at,updated_at) "
-                     "VALUES(?,'media','hub',?,?,'running','{}',?,?,?,?)",
+                     "VALUES(?,'media','acme',?,?,'running','{}',?,?,?,?)",
                      job_id, SID, origin_run, out_job_id, errors, now, now)
     return job_id, origin_run
 
@@ -152,28 +156,28 @@ async def test_discovery_auth_lost_fails_run(jagent):
 async def test_create_job_happy_path(jagent):
     def first(messages, tools):
         spec = next(t for t in tools if t.name == "create_job")
-        # dynamic enum = discovered kinds (namespaced job__<server>__<kind>) +
+        # dynamic enum = discovered kinds (bare names, docs/14 T3) +
         # builtin subagent (§7.3, §9.4)
-        assert spec.parameters["properties"]["kind"]["enum"] == ["job__hub__media", "subagent"]
-        return call("create_job", kind="job__hub__media", args={"prompt": "画一只猫"})
+        assert spec.parameters["properties"]["kind"]["enum"] == ["media", "subagent"]
+        return call("create_job", kind="media", args={"prompt": "画一只猫"})
 
     jagent.llm = MockLLM(script=[first, text("已提交，完成后通知你")])
-    run_id = await submit_msg(jagent, "帮我生成一张图", context={"conversation_id": "c1"})
+    run_id = await submit_msg(jagent, "帮我生成一张图",
+                              context={"conversation_id": "c1"}, tenant_id="acme")
     row = await run_row(jagent, run_id)
     assert row["status"] == "succeeded"
 
     stub = jagent.jobs.client
-    # the submit carries the REAL kind ("media") + the owning server, not the
-    # namespaced model-facing name — plus the pre-generated local job_id, which
-    # the job server echoes back on status/callback (§7.4)
+    # the submit carries the bare kind plus the pre-generated local job_id,
+    # which the panel echoes back on status/callback (§7.4)
     assert len(stub.submits) == 1
     s_sid, s_run, s_kind, s_args, s_job_id = stub.submits[0]
     assert (s_sid, s_run, s_kind, s_args) == (SID, run_id, "media", {"prompt": "画一只猫"})
     jobs = await db.fetchall(jagent.conn, "SELECT * FROM jobs")
     assert len(jobs) == 1
     j = jobs[0]
-    assert j["kind"] == "media" and j["server"] == "hub" and j["status"] == "running"
-    assert j["job_id"] == s_job_id  # the row carries the id handed to the job server
+    assert j["kind"] == "media" and j["tenant_id"] == "acme" and j["status"] == "running"
+    assert j["job_id"] == s_job_id  # the row carries the id handed to the panel
     assert j["out_job_id"] == "oj_x" and j["origin_run_id"] == run_id and j["session_id"] == SID
     assert json.loads(j["args_json"]) == {"prompt": "画一只猫"}
     # the model saw the job_id in the tool result and replied accordingly
@@ -182,15 +186,18 @@ async def test_create_job_happy_path(jagent):
 
 
 async def test_create_job_duplicate_out_job_id_is_tool_error(jagent):
-    """The unique (server, kind, out_job_id) index (§8.2) rejects a handle the
-    server already handed out: a clean tool error the model can see, never a
-    crashed run (the orphaned external job is logged for ops)."""
+    """The unique (tenant_id, kind, out_job_id) index (§8.2, docs/14) rejects
+    a handle the tenant's panel already handed out: a clean tool error the
+    model can see, never a crashed run (the orphaned external job is logged
+    for ops)."""
     await seed_running_job(jagent, out_job_id="oj_x")  # stub always returns oj_x
     def first(messages, tools):
-        return call("create_job", kind="job__hub__media", args={"prompt": "再画一只"})
+        return call("create_job", kind="media", args={"prompt": "再画一只"})
 
     jagent.llm = MockLLM(script=[first, text("提交失败了")])
-    run_id = await submit_msg(jagent, "帮我生成", context={"conversation_id": "c1"})
+    # same tenant as the seeded row, so the unique index actually rejects it
+    run_id = await submit_msg(jagent, "帮我生成",
+                              context={"conversation_id": "c1"}, tenant_id="acme")
     row = await run_row(jagent, run_id)
     assert row["status"] == "succeeded"  # run survives; the model self-corrects
     jobs = await db.fetchall(jagent.conn, "SELECT * FROM jobs")
@@ -215,7 +222,7 @@ async def test_create_job_unknown_kind_is_tool_error(jagent):
 
 async def test_create_job_auth_lost_fails_run(jagent):
     jagent.jobs.client.submit_error = MCPAuthorizationLost("job_submit")
-    jagent.llm = MockLLM(script=[lambda m, t: call("create_job", kind="job__hub__media", args={})])
+    jagent.llm = MockLLM(script=[lambda m, t: call("create_job", kind="media", args={})])
     run_id = await submit_msg(jagent, "生成")
     row = await run_row(jagent, run_id)
     assert row["status"] == "failed" and row["error"] == "authorization_lost"
@@ -226,7 +233,7 @@ async def test_create_job_auth_lost_fails_run(jagent):
 async def test_create_job_auth_required_fails_run(jagent):
     jagent.jobs.client.submit_error = MCPAuthorizationRequired(
         "job_submit", {"system": "oa", "bind_url": "http://hub.test/bind"})
-    jagent.llm = MockLLM(script=[lambda m, t: call("create_job", kind="job__hub__media", args={})])
+    jagent.llm = MockLLM(script=[lambda m, t: call("create_job", kind="media", args={})])
     run_id = await submit_msg(jagent, "生成")
     row = await run_row(jagent, run_id)
     assert row["status"] == "failed" and row["error"] == "authorization_required"

@@ -185,9 +185,11 @@ class FeishuAdapter:
     name = "feishu"
     supports_update = True
 
-    def __init__(self, app_id: str, app_secret: str, *, client=None, ws_client=None):
+    def __init__(self, app_id: str, app_secret: str, *, tenant_id: str = "default",
+                 client=None, ws_client=None):
         self.app_id = app_id
         self.app_secret = app_secret
+        self.tenant_id = tenant_id  # docs/14 T1: this bot belongs to one tenant
         self._client = client  # lark_oapi.Client; injectable for tests
         self._ws_client = ws_client  # lark_oapi.ws.Client; injectable for tests
         self.hub = None

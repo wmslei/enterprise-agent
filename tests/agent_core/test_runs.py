@@ -41,7 +41,8 @@ async def test_simple_reply_goes_to_original_context(settings):
         assert [t for t, _ in evs] == ["run.queued", "run.started", "message.completed", "run.succeeded"]
         payload = dict(evs)[ "message.completed"]
         assert payload["message"] == {"type": "text", "text": "你好，张三"}
-        assert payload["context"] == {"conversation_id": "c1"}  # context echoed back verbatim
+        # context echoed back verbatim; the queue injects tenant_id (docs/14 T1)
+        assert payload["context"] == {"conversation_id": "c1", "tenant_id": "default"}
 
         # session remembers the exchange; the second turn sees it
         llm.script.append(text("ok"))
@@ -129,7 +130,7 @@ async def test_idempotency_key_replays_same_run(settings):
 
 async def test_step_limit_fails_run(settings):
     s = Settings(db_path=settings.db_path, background=False, run_max_steps=3,
-                 mcp_servers_config="", jobs_servers_config="")
+                 mcp_url="", job_url="")
     a = await Agent.create(s, llm=MockLLM(default=lambda m, t: call("get_current_time")))
     try:
         _, body = await a.runs.submit("s1", msg("几点", "k1"))
@@ -147,7 +148,7 @@ async def test_step_limit_fails_run(settings):
 
 async def test_timeout_fails_run(settings):
     s = Settings(db_path=settings.db_path, background=False, run_timeout=0.3,
-                 mcp_servers_config="", jobs_servers_config="")
+                 mcp_url="", job_url="")
 
     async def slow(messages, tools):
         await asyncio.sleep(5)
@@ -233,7 +234,7 @@ async def test_sessions_do_not_see_each_other(settings):
 
 async def test_compaction_summarizes_old_history(settings):
     s = Settings(db_path=settings.db_path, background=False, session_max_chars=5,
-                 mcp_servers_config="", jobs_servers_config="")
+                 mcp_url="", job_url="")
     llm = MockLLM(script=[text("第一轮回复"), text("摘要：用户打了招呼"), text("第二轮回复")])
     a = await Agent.create(s, llm=llm)
     try:

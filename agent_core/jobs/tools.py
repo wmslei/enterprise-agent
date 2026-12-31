@@ -16,7 +16,6 @@ from pydantic import BaseModel, Field, ValidationError
 from agent_core import db
 from agent_core.jobs.builtin import SubagentJobArgs, builtin_kinds, try_dispatch
 from agent_core.jobs.client import JobError
-from agent_core.jobs.config import kind_model_name
 from agent_core.llm.base import ToolSpec
 from agent_core.mcp.host import MCPAuthorizationLost, MCPAuthorizationRequired
 from agent_core.subagent import PROFILES
@@ -41,13 +40,15 @@ class CreateJobArgs(BaseModel):
 class CreateJobTool(Tool):
     """A Tool whose spec() carries the per-run dynamic kind enum."""
 
-    def __init__(self, agent, session_id: str, by_kind: dict, agent_user_id: str | None = None):
+    def __init__(self, agent, session_id: str, by_kind: dict, agent_user_id: str | None = None,
+                 tenant_id: str | None = None):
         super().__init__(name="create_job", description=CREATE_JOB_DESCRIPTION,
                          args=CreateJobArgs, risk="write", handler=self._submit)
         self._agent = agent
         self._session_id = session_id
         self._by_kind = by_kind
         self._agent_user_id = agent_user_id  # persisted on the jobs row (docs/13 §5.4)
+        self._tenant_id = tenant_id  # docs/14 T1: header passthrough to the panel
 
     def spec(self) -> ToolSpec:
         schema = {
@@ -73,17 +74,17 @@ class CreateJobTool(Tool):
             return {"error": f"未知或无权限的 kind：{args.kind}"}  # model self-corrects (§7.3)
         if desc.get("builtin"):
             return await self._submit_builtin(ctx, args)
-        server, kind = desc.get("server"), desc["kind"]  # real kind, not the namespaced name
-        client = self._agent.jobs.client_for(server)
-        if client is None:  # server retired between discovery and call
-            return {"error": f"任务服务器不可用：{server}"}
+        kind = desc["kind"]
+        client = self._agent.jobs.client()
+        if client is None:  # job plane disabled between discovery and call
+            return {"error": "任务服务不可用"}
         # Local job id generated BEFORE the external submit and handed to the
         # job server, which echoes it back on status/callback (§7.4): the
         # callback then correlates by primary key, not by handle guessing.
         job_id = new_id("job")
         try:
             out = await client.submit(self._session_id, ctx.run_id, kind, args.args, job_id,
-                                      agent_user_id=self._agent_user_id)
+                                      agent_user_id=self._agent_user_id, tenant_id=self._tenant_id)
         except (MCPAuthorizationLost, MCPAuthorizationRequired):
             raise  # run-level auth failure (§7.5), handled by the run loop, not fed to the model
         except JobError as e:
@@ -92,19 +93,19 @@ class CreateJobTool(Tool):
         try:
             async with db.tx(self._agent.conn):
                 await db.run(self._agent.conn,
-                             "INSERT INTO jobs(job_id,kind,server,session_id,origin_run_id,"
+                             "INSERT INTO jobs(job_id,kind,tenant_id,session_id,origin_run_id,"
                              "status,args_json,out_job_id,created_at,updated_at,agent_user_id) "
                              "VALUES(?,?,?,?,?,'running',?,?,?,?,?)",
-                             job_id, kind, server, self._session_id, ctx.run_id,
+                             job_id, kind, self._tenant_id, self._session_id, ctx.run_id,
                              json.dumps(args.args, ensure_ascii=False),
                              out.get("out_job_id"), now, now, self._agent_user_id)
         except sqlite3.IntegrityError:
-            # The unique (server, kind, out_job_id) index (§8.2) rejected a
-            # handle this server already handed out for this kind. The external
-            # job exists but is untrackable here — surface it loudly instead of
-            # crashing the run; the orphan is logged for ops.
-            log.error("job submit returned duplicate out_job_id %r (server=%r kind=%r); "
-                      "the external job is orphaned", out.get("out_job_id"), server, kind)
+            # The unique (tenant_id, kind, out_job_id) index (§8.2, docs/14)
+            # rejected a handle the tenant's panel already handed out for this
+            # kind. The external job exists but is untrackable here — surface
+            # it loudly instead of crashing the run; the orphan is logged for ops.
+            log.error("job submit returned duplicate out_job_id %r (tenant=%r kind=%r); "
+                      "the external job is orphaned", out.get("out_job_id"), self._tenant_id, kind)
             return {"error": f"任务提交失败：任务服务器返回了重复的 out_job_id（{out.get('out_job_id')}）"}
         return {"job_id": job_id, "status": "submitted"}
 
@@ -124,10 +125,10 @@ class CreateJobTool(Tool):
         now = clock.now()
         async with db.tx(self._agent.conn):
             await db.run(self._agent.conn,
-                         "INSERT INTO jobs(job_id,kind,session_id,origin_run_id,status,"
+                         "INSERT INTO jobs(job_id,kind,tenant_id,session_id,origin_run_id,status,"
                          "args_json,out_job_id,created_at,updated_at,agent_user_id) "
-                         "VALUES(?,?,?,?,'submitted',?,NULL,?,?,?)",
-                         job_id, args.kind, self._session_id, ctx.run_id,
+                         "VALUES(?,?,?,?,?,'submitted',?,NULL,?,?,?)",
+                         job_id, args.kind, self._tenant_id, self._session_id, ctx.run_id,
                          json.dumps({"task": validated.task, "profile": validated.profile},
                                     ensure_ascii=False),
                          now, now, self._agent_user_id)
@@ -136,17 +137,22 @@ class CreateJobTool(Tool):
 
 
 def build_create_job(agent, session_id: str, discovered: list[dict],
-                     agent_user_id: str | None = None) -> Tool:
-    """One create_job tool for this run (docs/12 §9.4).
+                     agent_user_id: str | None = None,
+                     tenant_id: str | None = None) -> Tool:
+    """One create_job tool for this run (docs/12 §9.4, docs/14 T3).
 
-    `discovered` are the job servers' kind descriptors for the resolved user
-    (§7.3), each tagged with its `server`. External kinds join the enum under
-    their namespaced model-facing name `job__<server>__<kind>` (mirroring
-    `mcp__<server>__<tool>`); builtin kinds join under their bare name.
-    Discovery degradation only drops external kinds, so the tool always exists.
+    `discovered` are the panel's kind descriptors for the resolved user, under
+    their bare names (the panel already scoped them to the tenant). External
+    kinds join the enum under the bare kind name; a discovered kind that
+    collides with a builtin kind is skipped (builtins win). Discovery
+    degradation only drops external kinds, so the tool always exists.
     """
     by_kind = dict(builtin_kinds())
     for d in discovered:
-        if d.get("kind") and d.get("server"):
-            by_kind[kind_model_name(d["server"], d["kind"])] = d
-    return CreateJobTool(agent, session_id, by_kind, agent_user_id)
+        if d.get("kind"):
+            if d["kind"] in by_kind:
+                log.warning("discovered job kind %r collides with a builtin kind; skipping",
+                            d["kind"])
+                continue
+            by_kind[d["kind"]] = d
+    return CreateJobTool(agent, session_id, by_kind, agent_user_id, tenant_id=tenant_id)

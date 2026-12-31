@@ -27,7 +27,8 @@ async def on_inbound(hub, row, data: dict) -> None:
     if binding is None:
         # Defensive: the webhook already guides unbound identities. Re-guide here
         # only if the binding vanished between webhook and consume.
-        await hub.binding_flow.guide(channel, channel_user_id, data["conversation_id"])
+        await hub.binding_flow.guide(channel, channel_user_id, data["conversation_id"],
+                                     data.get("tenant_id", "default"))
         return
 
     uid = binding["agent_user_id"]
@@ -52,14 +53,20 @@ async def on_inbound(hub, row, data: dict) -> None:
             await hub.reply(uid, "账号不可用，请联系管理员。", context)
         return
 
-    if await hub.usage.exceeded(uid):  # quota fast path (docs/13 §8 step 3): no run is started
+    # docs/14 §5: the agent_users row is the authority on a user's tenant — the
+    # event payload is a passthrough that may disagree with it. Resolve once and
+    # use it for the quota gate and the run's passthrough, so gate, ledger and
+    # run all agree on one tenant.
+    tenant_id = await hub.usage.tenant_of(uid)
+    if await hub.usage.exceeded(uid, tenant_id):  # quota fast path (docs/13 §8 step 3): no run is started
         if await should_notify(hub, uid, "quota"):
             await hub.reply(uid, "今日用量已达上限，请明天再试。", context)
         return
 
     session_id = await hub.sessions.ensure(uid)
     message = AgentMessageIn(source="user", text=text, context=context,
-                             idempotency_key=data["idempotency_key"], agent_user_id=uid)
+                             idempotency_key=data["idempotency_key"], agent_user_id=uid,
+                             tenant_id=tenant_id)
     for attempt in range(3):
         try:
             status, body = await hub.agent.post_message(session_id, message)

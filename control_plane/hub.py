@@ -23,6 +23,7 @@ from control_plane.lifecycle import on_disabled, on_enabled
 from control_plane.mcp_server.resolve import Resolver
 from control_plane.pending import PendingService
 from control_plane.systems.client import OAuthClient, SystemRegistry
+from control_plane.tenants import TenantStore, seed_default_tenant
 
 log = logging.getLogger("control_plane")
 
@@ -46,13 +47,18 @@ class Hub:
         self.identity = IdentityService(self.conn, settings, self.audit)
         self.pending = PendingService(self.conn, settings, self.audit)
         self.mcp_resolver = Resolver(self)
+        self.tenants = TenantStore(self.conn, known_systems=set(settings.systems))
         self.inbox = Inbox(self.conn, self.audit, lambda row, data: self._dispatch(row, data))
         self._bg: list[asyncio.Task] = []
 
     @classmethod
     async def create(cls, settings: Settings, **kwargs) -> "Hub":
         conn = kwargs.pop("conn", None) or await db.connect(settings.db_path)
-        return cls(settings, conn, **kwargs)
+        hub = cls(settings, conn, **kwargs)
+        # docs/14 decision 5: the 'default' tenant config is pre-seeded from the
+        # built-in definitions and validated against the configured systems.
+        await seed_default_tenant(hub.tenants)
+        return hub
 
     # --- messaging helpers (all via gateway-back) ------------------------------------
 

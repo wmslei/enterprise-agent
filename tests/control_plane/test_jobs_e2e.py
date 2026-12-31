@@ -38,15 +38,12 @@ async def e2e(env, tmp_path):
 
     agent_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=env.client.app),
                                    base_url="http://hub")
-    # job plane: one server ("hub") whose URL routes over the ASGI transport to
-    # the real panel job router; the token is the panel's k_agent_jobs so the
-    # router accepts the agent's Bearer auth.
-    jobs_cfg = tmp_path / "jobs_servers.json"
-    jobs_cfg.write_text(json.dumps({"servers": [
-        {"name": "hub", "url": "http://hub/jobs", "token": env.hub.s.k_agent_jobs}]}),
-        encoding="utf-8")
+    # job plane: a single endpoint (docs/14 T3) whose URL routes over the ASGI
+    # transport to the real panel job router; the token is the panel's
+    # k_agent_jobs so the router accepts the agent's Bearer auth.
     s = AgentSettings(db_path=str(tmp_path / "agent_e2e.db"), background=False,
-                      mcp_servers_config="", jobs_servers_config=str(jobs_cfg))
+                      mcp_url="", job_url="http://hub/jobs",
+                      job_token=env.hub.s.k_agent_jobs)
     a = await Agent.create(s, llm=MockLLM(), http=agent_http)
     await a.start()  # background=False keeps the poll loop manual (poll_pass is explicit)
     yield a, session_id, agent_uid, env
@@ -56,11 +53,12 @@ async def e2e(env, tmp_path):
 
 async def test_e2e_job_full_cycle(e2e, advance):
     a, session_id, agent_uid, env = e2e
-    # 1) the model discovers "media" and submits a job with a short simulated duration
+    # 1) the model discovers the generation kinds and submits an image job
+    #    with a short simulated duration
     def first(messages, tools):
         spec = next(t for t in tools if t.name == "create_job")
-        assert spec.parameters["properties"]["kind"]["enum"] == ["job__hub__media", "subagent"]
-        return call("create_job", kind="job__hub__media",
+        assert spec.parameters["properties"]["kind"]["enum"] == ["image", "subagent", "video"]
+        return call("create_job", kind="image",
                     args={"prompt": "画一只猫", "simulate_seconds": 5})
 
     a.llm.script = [first, text("已提交，完成后通知你"), text("图片生成好了")]
@@ -76,7 +74,7 @@ async def test_e2e_job_full_cycle(e2e, advance):
     jobs = await agent_db.fetchall(a.conn, "SELECT * FROM jobs")
     assert len(jobs) == 1
     job = jobs[0]
-    assert job["kind"] == "media" and job["server"] == "hub" and job["status"] == "running"
+    assert job["kind"] == "image" and job["tenant_id"] == "default" and job["status"] == "running"
     assert job["out_job_id"].startswith("task_")
     assert job["session_id"] == session_id and job["origin_run_id"] == run["run_id"]
     assert json.loads(job["args_json"]) == {"prompt": "画一只猫", "simulate_seconds": 5}
@@ -102,20 +100,23 @@ async def test_e2e_job_full_cycle(e2e, advance):
     assert d["status"] == "succeeded" and d["session_id"] == session_id
     assert result["url"] in d["input_text"] and job["job_id"] in d["input_text"]
     # origin context reused (§6), plus the agent_user_id the queue stores alongside
-    assert json.loads(d["context_json"]) == {**CTX, "agent_user_id": agent_uid}
+    # and the tenant_id injected by the queue (docs/14 T1)
+    assert json.loads(d["context_json"]) == {**CTX, "agent_user_id": agent_uid,
+                                             "tenant_id": "default"}
 
     # 4) the delivery run's reply carries the context (gateway-back delivers it)
     evs = await agent_db.fetchall(a.conn, "SELECT type, payload_json FROM run_events "
                                           "WHERE run_id=? ORDER BY seq", (d["run_id"],))
     mc = [json.loads(r["payload_json"]) for r in evs if r["type"] == "message.completed"]
-    assert len(mc) == 1 and mc[0]["context"] == {**CTX, "agent_user_id": agent_uid}
+    assert len(mc) == 1 and mc[0]["context"] == {**CTX, "agent_user_id": agent_uid,
+                                                 "tenant_id": "default"}
 
 
 async def test_e2e_failed_task_delivers_failure(e2e, advance):
     """A task that fails at the mock still produces one delivery run (§6.4)."""
     a, session_id, agent_uid, env = e2e
     def first(messages, tools):
-        return call("create_job", kind="job__hub__media",
+        return call("create_job", kind="image",
                     args={"prompt": "再来一张", "simulate_seconds": 1, "fail": True})
 
     a.llm.script = [first, text("已提交"), text("任务失败了")]

@@ -40,7 +40,8 @@ class Vault:
         r = await self._row(uid, system)
         return r["status"] if r else None
 
-    async def store(self, uid: str, system: str, token: dict, status: str = "active") -> None:
+    async def store(self, uid: str, system: str, token: dict, status: str = "active",
+                    tenant_id: str = "default") -> None:
         now = clock.now()
         access = self.fernet.encrypt(token["access_token"].encode())
         refresh = self.fernet.encrypt(token["refresh_token"].encode())
@@ -48,13 +49,13 @@ class Vault:
             await db.run(
                 self.conn,
                 """INSERT INTO vault_tokens(agent_user_id,system,access_token_enc,refresh_token_enc,
-                     access_expires_at,scope,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)
+                     access_expires_at,scope,status,created_at,updated_at,tenant_id) VALUES(?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(agent_user_id,system) DO UPDATE SET access_token_enc=excluded.access_token_enc,
                      refresh_token_enc=excluded.refresh_token_enc, access_expires_at=excluded.access_expires_at,
                      scope=excluded.scope, status=excluded.status, updated_at=excluded.updated_at,
                      created_at=excluded.created_at""",
                 uid, system, access, refresh, now + int(token.get("expires_in", 900)), token.get("scope", ""),
-                status, now, now,
+                status, now, now, tenant_id,
             )
 
     def _decrypt(self, blob) -> str:

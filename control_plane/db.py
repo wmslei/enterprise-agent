@@ -8,22 +8,29 @@ import aiosqlite
 # per-connection lock; nesting within the same task joins the outer transaction.
 
 SCHEMA = """
+-- Per-tenant tool/job-kind configuration (docs/14 T2, decision 5): DB-backed,
+-- pre-seeded with a 'default' row derived from the built-in definitions.
+CREATE TABLE IF NOT EXISTS tenants(
+  tenant_id TEXT PRIMARY KEY, config_json TEXT NOT NULL,
+  created_at REAL NOT NULL, updated_at REAL NOT NULL);
 -- Identity, vault and OAuth (docs/08 §3: migrated from agent_core).
 -- Since docs/13 the agent_user lifecycle lives in gateway-back; the panel keeps
 -- only mapping B, the vault, tickets, HITL state and the audit trail.
 CREATE TABLE IF NOT EXISTS identity_map_b(
   agent_user_id TEXT NOT NULL, system TEXT NOT NULL, external_uid TEXT NOT NULL,
   display_name TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
   UNIQUE(system, external_uid), UNIQUE(agent_user_id, system));
 CREATE TABLE IF NOT EXISTS vault_tokens(
   agent_user_id TEXT NOT NULL, system TEXT NOT NULL, access_token_enc BLOB, refresh_token_enc BLOB,
   access_expires_at REAL, scope TEXT, status TEXT NOT NULL CHECK(status IN ('pending_bind','active','revoked')),
-  created_at REAL NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY(agent_user_id, system));
+  created_at REAL NOT NULL, updated_at REAL NOT NULL, tenant_id TEXT NOT NULL DEFAULT 'default',
+  PRIMARY KEY(agent_user_id, system));
 -- One-shot OAuth flow tickets (renamed from bind_sessions, docs/10 §5): kind + system
 CREATE TABLE IF NOT EXISTS oauth_tickets(
   ticket_hash TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('bind','reauth')),
   system TEXT NOT NULL, bind_state TEXT, agent_user_id TEXT, nonce_hash TEXT, created_at REAL NOT NULL,
-  expires_at REAL NOT NULL, used_at REAL);
+  expires_at REAL NOT NULL, used_at REAL, tenant_id TEXT NOT NULL DEFAULT 'default');
 CREATE TABLE IF NOT EXISTS inbox(
   id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, event_id TEXT NOT NULL, type TEXT NOT NULL,
   agent_user_id TEXT, run_id TEXT, session_id TEXT, payload_json TEXT NOT NULL,
@@ -36,7 +43,8 @@ CREATE TABLE IF NOT EXISTS pending_actions(
   params_json TEXT NOT NULL, params_hash TEXT NOT NULL, source_version INTEGER, allowed_actions_json TEXT NOT NULL,
   status TEXT NOT NULL CHECK(status IN ('pending','executing','executed','failed','expired','cancelled','superseded')),
   card_msg_id TEXT, created_at REAL NOT NULL, expires_at REAL NOT NULL, consumed_at REAL,
-  attempts INTEGER NOT NULL DEFAULT 0, result_json TEXT, origin TEXT NOT NULL, chosen_action TEXT);
+  attempts INTEGER NOT NULL DEFAULT 0, result_json TEXT, origin TEXT NOT NULL, chosen_action TEXT,
+  tenant_id TEXT NOT NULL DEFAULT 'default');
 CREATE INDEX IF NOT EXISTS idx_pa_user ON pending_actions(agent_user_id, type, target, status);
 CREATE TABLE IF NOT EXISTS audit_log(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, agent_user_id TEXT, actor TEXT NOT NULL,
@@ -60,6 +68,11 @@ async def connect(path: str) -> aiosqlite.Connection:
 # (CREATE TABLE IF NOT EXISTS does not touch existing tables).
 _ADDED_COLUMNS = {
     "inbox": {"run_id": "TEXT", "session_id": "TEXT"},  # event attribution (docs/08 §3)
+    # docs/14 T4: tenant attribution for the identity/vault/ticket/HITL rows.
+    "identity_map_b": {"tenant_id": "TEXT NOT NULL DEFAULT 'default'"},
+    "vault_tokens": {"tenant_id": "TEXT NOT NULL DEFAULT 'default'"},
+    "oauth_tickets": {"tenant_id": "TEXT NOT NULL DEFAULT 'default'"},
+    "pending_actions": {"tenant_id": "TEXT NOT NULL DEFAULT 'default'"},
 }
 
 

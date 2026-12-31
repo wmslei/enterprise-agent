@@ -7,12 +7,10 @@ with fresh temp databases and seeded internal data.
 Services talk over real HTTP, exactly as in production.
 """
 import asyncio
-import json
 import socket
 import threading
 import time
 from dataclasses import dataclass
-from pathlib import Path
 
 import uvicorn
 
@@ -108,22 +106,18 @@ class FourServices:
             "default_bind_system": "oa",
             **self.hub_overrides,
         })
-        # the agent's tool plane is fully file-driven (docs/07 §5.1): write a
-        # registry pointing at this hub's MCP server with the hub-side token
-        mcp_cfg = f"{self.tmpdir}/mcp_servers.json"
-        Path(mcp_cfg).write_text(json.dumps({"servers": [
-            {"name": "hub", "auth": "session",
-             "url": f"{hub_url}/mcp", "token": hub.k_agent_mcp}]}), encoding="utf-8")
+        # the agent's planes are single env-configured endpoints (docs/14 T3):
+        # the tool plane points at this hub's MCP endpoint with the hub-side
+        # token; the job plane stays disabled by default — scenarios here
+        # predate docs/12 and must not pick up create_job from a stray
+        # default-URL panel; the jobs flow has its own e2e
+        # (tests/control_plane/test_jobs_e2e.py), which overrides JOB_URL/JOB_TOKEN.
         agent = agent_config.Settings(**{
             "db_path": f"{self.tmpdir}/agent_core.db",
             "agent_webhook": f"{back_url}/webhooks/agent",
-            "mcp_servers_config": mcp_cfg,
-            # job plane disabled by default: scenarios here predate docs/12 and
-            # must not pick up create_job from a stray default-URL panel; the
-            # jobs flow has its own e2e (tests/control_plane/test_jobs_e2e.py),
-            # which writes its own jobs registry file. Pass
-            # agent_overrides={"jobs_servers_config": <path>} to enable here.
-            "jobs_servers_config": "",
+            "mcp_url": f"{hub_url}/mcp",
+            "mcp_token": hub.k_agent_mcp,
+            "job_url": "",
             **self.agent_overrides,
         })
         back = back_config.Settings(**{
@@ -143,10 +137,10 @@ class FourServices:
         assert hub.k_to_agent == agent_config.DEV_K_TO_AGENT == agent.k_to_agent
         assert back.k_back_to_agent == agent.k_to_agent  # command-plane Bearer matches
         assert agent.k_agent_to_back == back.k_agent_to_back  # agent event webhook HMAC
-        # MCP/jobs tokens live in the registry files (mcp_servers.json written
-        # above; jobs_servers.json by the jobs e2e), not in agent Settings; the
-        # hub verifies against its own k_agent_mcp / k_agent_jobs, so only the
-        # hub side is asserted here.
+        # the agent's MCP token is wired from the hub's k_agent_mcp above; the
+        # jobs token is set by the jobs e2e via agent_overrides. Both halves
+        # must match the hub's verification keys.
+        assert agent.mcp_token == hub.k_agent_mcp
         assert hub.k_agent_mcp == hub_config.DEV_K_AGENT_MCP
         assert hub.k_agent_jobs == hub_config.DEV_K_AGENT_JOBS
         assert hub.k_panel_to_back == back_config.DEV_K_PANEL_TO_BACK == back.k_panel_to_back

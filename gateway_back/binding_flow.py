@@ -32,7 +32,7 @@ class BindingFlow:
     def _hash(state: str) -> str:
         return hashlib.sha256(state.encode()).hexdigest()
 
-    async def _state_for(self, channel: str, channel_user_id: str) -> str:
+    async def _state_for(self, channel: str, channel_user_id: str, tenant_id: str = "default") -> str:
         """Return a valid state for the identity, minting one when none is usable."""
         now = clock.now()
         row = await db.fetchone(
@@ -48,11 +48,13 @@ class BindingFlow:
         self._plaintext[(channel, channel_user_id)] = state
         await db.run(
             self.conn,
-            "INSERT INTO binding_states(state_hash,channel,channel_user_id,created_at,expires_at) VALUES(?,?,?,?,?)",
-            (self._hash(state), channel, channel_user_id, now, now + self.s.bind_state_ttl))
+            "INSERT INTO binding_states(state_hash,channel,channel_user_id,created_at,expires_at,tenant_id) "
+            "VALUES(?,?,?,?,?,?)",
+            (self._hash(state), channel, channel_user_id, now, now + self.s.bind_state_ttl, tenant_id))
         return state
 
-    async def guide(self, channel: str, channel_user_id: str, conversation_id: str) -> None:
+    async def guide(self, channel: str, channel_user_id: str, conversation_id: str,
+                    tenant_id: str = "default") -> None:
         """Send the binding guide for an identity, at most one link per throttle window."""
         now = clock.now()
         row = await db.fetchone(
@@ -60,7 +62,7 @@ class BindingFlow:
             (channel, channel_user_id))
         if row is None or now - row["window_start"] > self.s.bind_throttle_window:
             # new window: mint (or reuse) a state and send the link
-            state = await self._state_for(channel, channel_user_id)
+            state = await self._state_for(channel, channel_user_id, tenant_id)
             link = f"{self.s.panel_public_url}/oauth/bind?state={state}"
             text = f"你还没有绑定账号，请点击链接完成绑定：{link}"
             async with db.tx(self.conn):
@@ -98,6 +100,13 @@ class BindingFlow:
         row = await db.fetchone(self.conn, "SELECT * FROM binding_states WHERE state_hash=?", (h,))
         if row is None:
             raise ApiError(404, "not_found")
+        # Cross-tenant guard (docs/14 §2/§5): case b's agent_user arrives from the
+        # panel's global identity lookup and may belong to another tenant; case a
+        # enforces the same rule at creation time (find_or_create_by_emp_no).
+        urow = await db.fetchone(self.conn, "SELECT tenant_id FROM agent_users WHERE agent_user_id=?",
+                                 (agent_user_id,))
+        if urow and (urow["tenant_id"] or "default") != (row["tenant_id"] or "default"):
+            raise ApiError(409, "tenant_mismatch", "该内部账号属于其他企业，无法绑定到当前渠道。")
         bound = await bindings.get_active(self.conn, row["channel"], row["channel_user_id"])
         if bound and bound["agent_user_id"] != agent_user_id:
             raise ApiError(409, "conflict", "identity already bound to another agent_user")
@@ -117,7 +126,7 @@ class BindingFlow:
         async with db.tx(self.conn):
             await db.run(self.conn, "UPDATE binding_states SET used_at=? WHERE state_hash=?", (now, h))
             await bindings.create(self.conn, row["channel"], row["channel_user_id"], agent_user_id,
-                                  display.name, system)
+                                  display.name, system, row["tenant_id"])
         log.info("binding created: %s/%s -> %s", row["channel"], row["channel_user_id"], agent_user_id)
         await self._notify_bound(row["channel"], row["channel_user_id"], agent_user_id, display.name)
         await self._notify_other_channels(agent_user_id, row["channel"])
@@ -134,7 +143,13 @@ class BindingFlow:
 
         Returns (agent_user_id, display_name).
         """
-        agent_user_id = await bindings.find_or_create_by_emp_no(self.conn, emp_no, display.name)
+        # The tenant was fixed when the state was minted (docs/14 T1); the
+        # cross-tenant guard inside find_or_create_by_emp_no keys off it.
+        state_row = await db.fetchone(
+            self.conn, "SELECT tenant_id FROM binding_states WHERE state_hash=?", (self._hash(state),))
+        tenant_id = state_row["tenant_id"] if state_row else "default"
+        agent_user_id = await bindings.find_or_create_by_emp_no(self.conn, emp_no, display.name,
+                                                                tenant_id)
         if await bindings.user_status(self.conn, agent_user_id) == "disabled":
             raise ApiError(409, "conflict", "该账号已停用，无法绑定。")
         await self._bind(state, agent_user_id, display, system)

@@ -141,8 +141,8 @@ panel 发现）：
 
 | kind | 类 | 执行方式 | v1 |
 |------|-----|---------|-----|
-| media（生图/视频） | external | 提交到外部 provider，轮询完成 | 做（首个实现） |
-| internal-task（内部系统长任务） | external | 同上，走 §7 接入协议 | 做（与 media 同一机制，仅 kind 不同） |
+| video / image（生成视频/图片） | external | 提交到外部 provider，轮询完成 | 做（首个实现；原 media 拆为 video/image 两个 kind） |
+| internal-task（内部系统长任务） | external | 同上，走 §7 接入协议 | 做（与 video/image 同一机制，仅 kind 不同） |
 | subagent（异步子代理） | **builtin** | 启动 detached 子代理 run，终态事件驱动（§8.4） | 做（执行器无 HTTP，随机制一起） |
 | approval（HITL 审批） | builtin | 现有 pending_actions 即其雏形 | 留扩展位（§4.4），不迁移 |
 | workflow | external/builtin 均可 | 执行器是编排脚本运行时；job 表只记**顶层生命周期**，内部进度/checkpoint/子步骤归 workflow 引擎自己 | 留 kind 位，不做 |

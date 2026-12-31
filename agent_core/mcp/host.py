@@ -1,7 +1,7 @@
 """MCP host client (docs/07 §5).
 
 One connection per run: initialize with the triple headers, tools/list
-(raw names — the ToolRouter applies the mcp__<server>__ model-facing prefix),
+(raw names — the ToolRouter applies the mcp__<system>__ model-facing prefix),
 tools/call pass-through. Minimal JSON-RPC 2.0 over HTTP POST — the mirror of
 the control plane's v1 server.
 """
@@ -53,7 +53,7 @@ class MCPAuthorizationRequired(Exception):
 
 class MCPConnection:
     def __init__(self, http: httpx.AsyncClient, url: str, token: str, session_id: str, run_id: str,
-                 agent_user_id: str | None = None):
+                 agent_user_id: str | None = None, tenant_id: str | None = None):
         self.http = http
         self.url = url
         self._headers = {
@@ -64,6 +64,8 @@ class MCPConnection:
         }
         if agent_user_id:  # docs/13 §5.4: the panel resolves the user from this header
             self._headers["X-Agent-User-Id"] = agent_user_id
+        if tenant_id:  # docs/14 T1: same trust anchor as X-Agent-User-Id
+            self._headers["X-Tenant-Id"] = tenant_id
         self._id = 0
         self._stage = "tools_list"  # until the first tools/call switches it to "tool_call"
 
@@ -79,7 +81,7 @@ class MCPConnection:
         except httpx.HTTPError as e:
             raise MCPError(f"mcp transport: {type(e).__name__}") from e
         if r.status_code == 401:
-            raise MCPError("mcp unauthorized (check the server token in the MCP registry)")
+            raise MCPError("mcp unauthorized (check MCP_TOKEN against the panel's K_AGENT_MCP)")
         if r.status_code >= 400:
             raise MCPError(f"mcp http {r.status_code}")
         if r.status_code == 202 or not r.content:
@@ -103,14 +105,16 @@ class MCPConnection:
                                        "capabilities": {}, "clientInfo": CLIENT_INFO})
         await self._rpc("notifications/initialized", notify=True)
 
-    async def list_tools(self) -> list[tuple[ToolSpec, str]]:
-        """Returns (spec, remote name) pairs with the remote's raw names —
-        the caller (ToolRouter) applies the mcp__<server>__ prefix."""
+    async def list_tools(self) -> list[tuple[ToolSpec, str, str]]:
+        """Returns (spec, remote name, system) triples with the remote's raw
+        names — the caller (ToolRouter) applies the mcp__<system>__ prefix.
+        `system` is the panel's per-tool ownership tag (docs/14 T3); an empty
+        string means the entry carried no system (the router skips it)."""
         res = await self._rpc("tools/list", {})
         out = []
         for t in res.get("tools", []):
             spec = ToolSpec(t["name"], t.get("description", ""), t.get("inputSchema") or {})
-            out.append((spec, t["name"]))
+            out.append((spec, t["name"], t.get("system") or ""))
         return out
 
     async def call(self, remote_name: str, arguments: dict, context: dict | None) -> dict:

@@ -117,7 +117,7 @@ async def callback(request: Request, code: str = "", state: str = "", error: str
         _, body = await hub.back.identity_status(uid)
         if body.get("status") != "active":
             return await reject("agent_user_disabled", "账号不可用。")
-        await hub.vault.store(uid, system, token)
+        await hub.vault.store(uid, system, token, tenant_id=row["tenant_id"])
         await hub.audit.write(uid, "oauth", "identity.reauthed", None, {"system": system})
         return page("授权成功", "已重新授权，可以回到聊天继续使用。")
 
@@ -152,8 +152,9 @@ async def _finish_bind(hub, row, token: dict, me: dict, system: str):
         uid = body.get("agent_user_id") or holder
         if not holder:
             await hub.identity.attach(system, uid, me["uid"],
-                                      display_name=body.get("display_name") or display["name"])
-        await hub.vault.store(uid, system, token)
+                                      display_name=body.get("display_name") or display["name"],
+                                      tenant_id=row["tenant_id"])
+        await hub.vault.store(uid, system, token, tenant_id=row["tenant_id"])
         await hub.audit.write(uid, "oauth", "bind.succeeded", None, {"system": system})
         return page("绑定成功", f"已绑定到 {me.get('name', '')}，可以回到聊天使用了。")
 
@@ -202,8 +203,9 @@ async def _attach_bind(hub, row, token: dict, me: dict, system: str):
 
     # attach mapping + store token
     if holder != uid:
-        await hub.identity.attach(system, uid, me["uid"], display_name=me.get("name", ""))
-    await hub.vault.store(uid, system, token)
+        await hub.identity.attach(system, uid, me["uid"], display_name=me.get("name", ""),
+                                  tenant_id=row["tenant_id"])
+    await hub.vault.store(uid, system, token, tenant_id=row["tenant_id"])
     await hub.audit.write(uid, "oauth", "bind.succeeded", None, {"system": system, "additional": True})
     return page("绑定成功", f"已绑定 {hub.s.systems[system].display_name} 账号 "
                             f"{me.get('name', '')}，可以回到聊天继续使用了。")
