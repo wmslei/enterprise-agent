@@ -14,6 +14,7 @@ import json
 import logging
 
 from fastapi import APIRouter, Request
+from pydantic import ValidationError
 
 from gateway_back import bindings, db
 from gateway_back.binding_flow import ApiError
@@ -109,7 +110,19 @@ def create_api_router(settings) -> APIRouter:
         user's active bindings here, not by the caller.
         """
         await verify(request, settings.k_panel_to_back)
-        req = SendMessageRequest.model_validate_json(await request.body())
+        body = json.loads(await request.body())
+        # docs/13 §5.2: the agent echoes context with the agent_user_id
+        # pass-through key attached (the panel relays run context verbatim);
+        # it is agent-internal routing metadata and not part of SendContext.
+        ctx = body.get("context")
+        if isinstance(ctx, dict):
+            ctx.pop("agent_user_id", None)
+            body["context"] = ctx or None
+        try:
+            req = SendMessageRequest.model_validate(body)
+        except ValidationError as e:
+            raise CommonApiError(422, "validation_error", "invalid send_message request",
+                                 {"errors": str(e)[:500]})
         hub = request.app.state.hub
         rows = await bindings.list_active(hub.conn, req.to)
         if not rows:

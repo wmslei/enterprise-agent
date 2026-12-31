@@ -115,6 +115,33 @@ def test_duplicate_msg_id_delivers_once(services):
         ws.close()
 
 
+def test_post_messages_strips_agent_user_id_context(services):
+    """Panel may relay the agent's run context verbatim; it carries the
+    agent_user_id pass-through key (docs/13 §5.2), which back must strip
+    instead of rejecting the request."""
+    from tests.e2e.helpers import bind_user
+    ws, _token = bind_user(services, "ct_ctx_user", "zhangsan")
+    try:
+        au = read_rows(f"{services.tmpdir}/gateway_back.db",
+                       "SELECT agent_user_id FROM agent_users ORDER BY created_at DESC LIMIT 1"
+                       )[0]["agent_user_id"]
+        body = json.dumps({"msg_id": "m_ctx_strip", "to": au,
+                           "message": {"type": "text", "text": "透传键剥离"},
+                           "context": {"conversation_id": "c_x", "reply_to": "m_y",
+                                       "channel_metadata": {}, "agent_user_id": au}}).encode()
+        headers = {"Content-Type": "application/json",
+                   **signing.make_headers(services.back.k_panel_to_back, body)}
+        r = httpx.post(f"{services.back_url}/messages", content=body, headers=headers, timeout=10)
+        assert r.status_code == 200, r.text
+        payload = json.loads(read_rows(f"{services.tmpdir}/gateway_back.db",
+                                       "SELECT payload_json FROM outbox WHERE msg_id='m_ctx_strip'"
+                                       )[0]["payload_json"])
+        assert payload["context"]["conversation_id"] == "c_x"
+        assert "agent_user_id" not in payload["context"]
+    finally:
+        ws.close()
+
+
 def test_idempotency_key_decision_applies_once(services):
     tok_zs = internal_token(services, "zhangsan")
     r = api(services.internal_url, tok_zs, "POST", "/oa/api/approvals",
