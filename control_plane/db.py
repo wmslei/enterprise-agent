@@ -8,16 +8,12 @@ import aiosqlite
 # per-connection lock; nesting within the same task joins the outer transaction.
 
 SCHEMA = """
--- Identity, vault and OAuth (docs/08 §3: migrated from agent_core)
-CREATE TABLE IF NOT EXISTS agent_users(
-  agent_user_id TEXT PRIMARY KEY, display_name TEXT NOT NULL DEFAULT '',
-  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','disabled')),
-  created_at REAL NOT NULL, disabled_at REAL, emp_no TEXT);
--- emp_no is the cross-system merge key (docs/10 §5); partial unique keeps NULLs free
-CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_users_emp_no ON agent_users(emp_no)
-  WHERE emp_no IS NOT NULL AND emp_no <> '';
+-- Identity, vault and OAuth (docs/08 §3: migrated from agent_core).
+-- Since docs/13 the agent_user lifecycle lives in gateway-back; the panel keeps
+-- only mapping B, the vault, tickets, HITL state and the audit trail.
 CREATE TABLE IF NOT EXISTS identity_map_b(
-  agent_user_id TEXT NOT NULL, system TEXT NOT NULL, external_uid TEXT NOT NULL, created_at REAL NOT NULL,
+  agent_user_id TEXT NOT NULL, system TEXT NOT NULL, external_uid TEXT NOT NULL,
+  display_name TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL,
   UNIQUE(system, external_uid), UNIQUE(agent_user_id, system));
 CREATE TABLE IF NOT EXISTS vault_tokens(
   agent_user_id TEXT NOT NULL, system TEXT NOT NULL, access_token_enc BLOB, refresh_token_enc BLOB,
@@ -28,13 +24,6 @@ CREATE TABLE IF NOT EXISTS oauth_tickets(
   ticket_hash TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('bind','reauth')),
   system TEXT NOT NULL, bind_state TEXT, agent_user_id TEXT, nonce_hash TEXT, created_at REAL NOT NULL,
   expires_at REAL NOT NULL, used_at REAL);
--- agent_user <-> session mapping (v1: one session per user; schema allows more later)
-CREATE TABLE IF NOT EXISTS user_sessions(
-  agent_user_id TEXT PRIMARY KEY, session_id TEXT NOT NULL UNIQUE,
-  created_at REAL NOT NULL, updated_at REAL NOT NULL);
--- Reconcile cursors for agent event replay (docs/05 §5.5; consumed in Phase C)
-CREATE TABLE IF NOT EXISTS reconcile_cursors(
-  session_id TEXT PRIMARY KEY, last_run_id TEXT, last_seq INTEGER NOT NULL DEFAULT 0, updated_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS inbox(
   id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, event_id TEXT NOT NULL, type TEXT NOT NULL,
   agent_user_id TEXT, run_id TEXT, session_id TEXT, payload_json TEXT NOT NULL,
@@ -46,36 +35,14 @@ CREATE TABLE IF NOT EXISTS pending_actions(
   token_hash TEXT PRIMARY KEY, agent_user_id TEXT NOT NULL, type TEXT NOT NULL, target TEXT NOT NULL,
   params_json TEXT NOT NULL, params_hash TEXT NOT NULL, source_version INTEGER, allowed_actions_json TEXT NOT NULL,
   status TEXT NOT NULL CHECK(status IN ('pending','executing','executed','failed','expired','cancelled','superseded')),
-  message_ref TEXT, card_msg_id TEXT, created_at REAL NOT NULL, expires_at REAL NOT NULL, consumed_at REAL,
+  card_msg_id TEXT, created_at REAL NOT NULL, expires_at REAL NOT NULL, consumed_at REAL,
   attempts INTEGER NOT NULL DEFAULT 0, result_json TEXT, origin TEXT NOT NULL, chosen_action TEXT);
 CREATE INDEX IF NOT EXISTS idx_pa_user ON pending_actions(agent_user_id, type, target, status);
-CREATE TABLE IF NOT EXISTS message_records(
-  message_ref TEXT PRIMARY KEY, msg_id TEXT NOT NULL UNIQUE, agent_user_id TEXT NOT NULL, last_seq INTEGER NOT NULL,
-  created_at REAL NOT NULL);
-CREATE TABLE IF NOT EXISTS outbox(
-  seq INTEGER PRIMARY KEY AUTOINCREMENT, msg_id TEXT NOT NULL UNIQUE, agent_user_id TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK(kind IN ('send','update')), payload_json TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','sent','dead')),
-  attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at REAL NOT NULL, last_error TEXT, created_at REAL NOT NULL);
-CREATE INDEX IF NOT EXISTS idx_outbox_user ON outbox(agent_user_id, status, seq);
 CREATE TABLE IF NOT EXISTS audit_log(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, agent_user_id TEXT, actor TEXT NOT NULL,
   action TEXT NOT NULL, target TEXT, detail_json TEXT NOT NULL, prev_hash TEXT NOT NULL, hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS notices(agent_user_id TEXT NOT NULL, kind TEXT NOT NULL, last_at REAL NOT NULL,
   PRIMARY KEY(agent_user_id, kind));
-CREATE TABLE IF NOT EXISTS usage_records(
-  event_id TEXT PRIMARY KEY,
-  agent_user_id TEXT NOT NULL,
-  session_id TEXT NOT NULL DEFAULT '',
-  run_id TEXT NOT NULL DEFAULT '',
-  day TEXT NOT NULL,
-  model TEXT,
-  input_tokens INTEGER NOT NULL DEFAULT 0,
-  output_tokens INTEGER NOT NULL DEFAULT 0,
-  llm_calls INTEGER NOT NULL DEFAULT 0,
-  tool_calls INTEGER NOT NULL DEFAULT 0,
-  created_at REAL NOT NULL);
-CREATE INDEX IF NOT EXISTS idx_usage_user_day ON usage_records(agent_user_id, day);
 """
 
 
@@ -95,7 +62,6 @@ async def connect(path: str) -> aiosqlite.Connection:
 # (CREATE TABLE IF NOT EXISTS does not touch existing tables).
 _ADDED_COLUMNS = {
     "inbox": {"run_id": "TEXT", "session_id": "TEXT"},  # event attribution (docs/08 §3)
-    "usage_records": {"run_id": "TEXT NOT NULL DEFAULT ''"},
 }
 
 

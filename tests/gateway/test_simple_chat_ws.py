@@ -5,26 +5,43 @@ its own event loop, so the DB connection is created inside that loop.
 """
 
 import json
-import re
 
+import pytest
 from starlette.testclient import TestClient
 
 from common import signing
+from gateway import back_client
 from gateway.app import create_app
 from gateway.config import Settings
 
-K_HUB = "dev-only-hub-to-gateway-key"
+K_BACK_TO_FRONT = "dev-only-back-to-front-key"
+
+# Binding state lives in gateway-back now (docs/13 §4); the ready frame asks
+# back over REST. Stub it with a module-level set instead of real HTTP.
+BOUND: set[str] = set()
+
+
+async def _fake_binding_status(self, channel, channel_user_id):
+    return channel_user_id in BOUND
+
+
+@pytest.fixture(autouse=True)
+def _stub_binding_status(monkeypatch):
+    """Patch only for this module's tests; never leak into other modules."""
+    monkeypatch.setattr(back_client.BackOutbox, "binding_status", _fake_binding_status)
 
 
 def make_client(tmp_path, **kw) -> TestClient:
+    BOUND.clear()  # module-level stub state must not leak between tests
     s = Settings(db_path=str(tmp_path / "ws.db"), background=False,
-                 gateway_webhook="http://hub.test/webhooks/gateway", hub_public_url="http://hub.test", **kw)
+                 back_webhook="http://back.test/webhooks/front",
+                 back_api_url="http://back.test", **kw)
     return TestClient(create_app(s))
 
 
 def signed_post(client, path: str, payload: dict):
     body = json.dumps(payload).encode()
-    headers = signing.make_headers(K_HUB, body)
+    headers = signing.make_headers(K_BACK_TO_FRONT, body)
     headers["Content-Type"] = "application/json"
     return client.post(path, content=body, headers=headers)
 
@@ -62,17 +79,10 @@ def recv(ws, kind=None):
 
 
 def bind_alice(client, token):
-    """Full bind flow over WS+REST; returns the agent user's token state."""
+    """Mark alice as bound in the stubbed back; returns the agent user's token state."""
     ws = connect(client, token)
     assert recv(ws, "ready")["bound"] is False
-    ws.send_text(json.dumps({"kind": "message", "text": "你好"}))
-    recv(ws, "ack")
-    guide = recv(ws, "message")
-    state = re.search(r"state=([\w-]+)", guide["text"]).group(1)
-    r = signed_post(client, "/bindings/confirm",
-                    {"state": state, "agent_user_id": "au_1", "display": {"name": "Alice"}})
-    assert r.status_code == 200
-    recv(ws, "message")  # bound confirmation notice
+    BOUND.add("alice")
     ws.__exit__(None, None, None)
     return "au_1"
 
@@ -80,7 +90,8 @@ def bind_alice(client, token):
 def send_message(client, token, text, msg_id="m1", to="au_1"):
     return signed_post(client, "/messages",
                        {"msg_id": msg_id, "to": to, "message": {"type": "text", "text": text},
-                        "delivery": {"mode": "push", "must_deliver": False}})
+                        "delivery": {"mode": "push", "must_deliver": False},
+                        "targets": [{"channel": "simple_chat", "channel_user_id": "alice"}]})
 
 
 def send_card(client, token, msg_id, to="au_1", expires_in=600):
@@ -88,6 +99,7 @@ def send_card(client, token, msg_id, to="au_1", expires_in=600):
     expires = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
     return signed_post(client, "/messages", {
         "msg_id": msg_id, "to": to,
+        "targets": [{"channel": "simple_chat", "channel_user_id": "alice"}],
         "message": {"type": "confirm_request", "action_token": "tok_" + msg_id,
                     "title": "审批确认", "summary": "采购办公电脑",
                     "details": [{"label": "金额", "value": "¥12,000.00"}],
@@ -300,6 +312,8 @@ def test_account_isolation(tmp_path):
 
 
 def test_unbind_command(tmp_path):
+    """/unbind is normalized into an ordinary inbound.message for gateway-back."""
+    import sqlite3
     with make_client(tmp_path) as client:
         register(client)
         token = login(client)
@@ -309,12 +323,21 @@ def test_unbind_command(tmp_path):
         assert recv(ws, "ready")["bound"] is True
         ws.send_text(json.dumps({"kind": "message", "text": "/unbind"}))
         assert recv(ws, "ack") is not None
-        assert "已解除绑定" in recv(ws, "message")["text"]
-        ws.__exit__(None, None, None)
 
-        ws2 = connect(client, token)
-        assert recv(ws2, "ready")["bound"] is False
-        ws2.__exit__(None, None, None)
+        # The ack is pushed before on_command enqueues; poll for the outbox row.
+        import time
+        deadline = time.monotonic() + 3
+        rows: list = []
+        while time.monotonic() < deadline:
+            conn = sqlite3.connect(str(tmp_path / "ws.db"))
+            rows = conn.execute("SELECT type, data_json FROM hub_outbox").fetchall()
+            conn.close()
+            if rows:
+                break
+            time.sleep(0.05)
+        ws.__exit__(None, None, None)
+        assert any(t == "inbound.message" and json.loads(d)["text"] == "/unbind"
+                   for t, d in rows)
 
 
 def test_history_pagination(tmp_path):
@@ -328,9 +351,8 @@ def test_history_pagination(tmp_path):
         r = client.get("/chat/history", headers={"Authorization": f"Bearer {token}"})
         msgs = r.json()["messages"]
         texts = [m["text"] for m in msgs]
-        # newest first; the three sent messages lead, older bind-flow frames follow
+        # newest first; the three sent messages lead
         assert texts[:3] == ["msg2", "msg1", "msg0"]
-        assert "你好" in texts  # the inbound message from the bind flow is stored too
         first_id = msgs[0]["id"]
 
         r = client.get(f"/chat/history?before_id={first_id}",
@@ -368,7 +390,7 @@ def test_card_rendering_and_update(tmp_path):
         # initial send occupies last_seq=1, so the first update uses seq=2 (docs/00 §5.2).
         body = json.dumps({"seq": 2, "message": {"type": "action_result", "status": "success",
                                                  "text": "已同意"}}).encode()
-        headers = signing.make_headers(K_HUB, body)
+        headers = signing.make_headers(K_BACK_TO_FRONT, body)
         headers["Content-Type"] = "application/json"
         r = client.put(f"/messages/{ref}", content=body, headers=headers)
         assert r.status_code == 200 and r.json()["applied"] is True
@@ -406,7 +428,7 @@ def test_message_deleted_update_recalls_message(tmp_path):
         assert msg["text"] == "正在处理…"
 
         body = json.dumps({"seq": 2, "message": {"type": "deleted"}}).encode()
-        headers = signing.make_headers(K_HUB, body)
+        headers = signing.make_headers(K_BACK_TO_FRONT, body)
         headers["Content-Type"] = "application/json"
         r = client.put(f"/messages/{ref}", content=body, headers=headers)
         assert r.status_code == 200 and r.json()["applied"] is True

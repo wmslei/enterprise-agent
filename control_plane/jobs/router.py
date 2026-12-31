@@ -28,12 +28,17 @@ log = logging.getLogger("control_plane")
 router = APIRouter()
 
 
-def _err(status: int, error: str, **extra) -> JSONResponse:
-    return JSONResponse({"error": error, **extra}, status_code=status)
+def _err(status: int, error: str, *, data: dict | None = None, **extra) -> JSONResponse:
+    body = {"error": error, **extra}
+    if data is not None:
+        # agent_core reads this as the gate payload (docs/12 §7.2):
+        # authorization_lost -> body["data"], authorization_required -> whole body.
+        body["data"] = data
+    return JSONResponse(body, status_code=status)
 
 
 async def _authenticate(hub, request: Request):
-    """Bearer + session/run pair check; returns (session_id, run_id)."""
+    """Bearer + session/run pair check; returns (session_id, run_id, agent_user_id)."""
     if request.headers.get("Authorization", "") != f"Bearer {hub.s.k_agent_jobs}":
         await hub.audit.write(None, "jobs", "security.invalid_credentials")
         raise ApiError(401, "unauthorized", "invalid or missing bearer token")
@@ -41,14 +46,14 @@ async def _authenticate(hub, request: Request):
     run_id = request.headers.get("X-Run-Id")
     if not session_id or not run_id:  # must appear as a pair (docs/05 §7.2)
         raise ApiError(400, "bad_request", "X-Session-Id and X-Run-Id are required together")
-    return session_id, run_id
+    return session_id, run_id, request.headers.get("X-Agent-User-Id")
 
 
-async def _resolve(hub, session_id: str, run_id: str):
+async def _resolve(hub, agent_user_id: str | None, run_id: str):
     try:
-        return await hub.mcp_resolver.resolve(session_id, run_id)
+        return await hub.mcp_resolver.resolve(agent_user_id, run_id)
     except AuthorizationLost:
-        await hub.audit.write(None, "jobs", "authorization_lost", session_id)
+        await hub.audit.write(None, "jobs", "authorization_lost", agent_user_id or "")
         return None
 
 
@@ -56,22 +61,27 @@ async def _gate(hub, uid: str, kind: JobKind, actor: str):
     """Per-system vault gate (docs/10 §7). Returns an error response, or None
     when the user may proceed (vault status == active)."""
     vstatus = await hub.vault.status(uid, kind.system)
+    display = hub.s.systems[kind.system].display_name
     if vstatus in (None, "pending_bind"):
         ticket = await hub.identity.create_ticket("bind", kind.system, agent_user_id=uid)
         bind_url = f"{hub.s.hub_public_url}/oauth/bind?ticket={ticket}"
         await hub.audit.write(uid, actor, "job.authorization_required", kind.kind,
                               {"status": "authorization_required", "system": kind.system})
-        return _err(403, "authorization_required", system=kind.system, bind_url=bind_url)
+        return _err(403, "authorization_required", system=kind.system, bind_url=bind_url, display=display)
     if vstatus == "revoked":
+        ticket = await hub.identity.create_ticket("reauth", kind.system, agent_user_id=uid)
+        reauth_url = f"{hub.s.hub_public_url}/oauth/reauth?ticket={ticket}"
         await hub.audit.write(uid, actor, "job.authorization_lost", kind.kind, {"status": "authorization_lost"})
-        return _err(403, "authorization_lost")
+        return _err(403, "authorization_lost", data={"system": kind.system, "reauth_url": reauth_url})
     return None
 
 
 async def _forward_error(hub, uid: str, actor: str, kind: JobKind, e: Exception):
     if isinstance(e, AuthorizationLost):
         await hub.audit.write(uid, actor, "job.authorization_lost", kind.kind, {"status": "authorization_lost"})
-        return _err(403, "authorization_lost")
+        ticket = await hub.identity.create_ticket("reauth", kind.system, agent_user_id=uid)
+        reauth_url = f"{hub.s.hub_public_url}/oauth/reauth?ticket={ticket}"
+        return _err(403, "authorization_lost", data={"system": kind.system, "reauth_url": reauth_url})
     if isinstance(e, Unavailable):
         await hub.audit.write(uid, actor, "job.unavailable", kind.kind, {"status": "unavailable"})
         return _err(503, "unavailable")
@@ -83,7 +93,9 @@ async def _forward_error(hub, uid: str, actor: str, kind: JobKind, e: Exception)
             await hub.audit.write(uid, actor, "job.authorization_lost", kind.kind,
                                   {"status": "authorization_lost", "backend_status": e.status,
                                    "backend_code": e.code})
-            return _err(403, "authorization_lost")
+            ticket = await hub.identity.create_ticket("reauth", kind.system, agent_user_id=uid)
+            reauth_url = f"{hub.s.hub_public_url}/oauth/reauth?ticket={ticket}"
+            return _err(403, "authorization_lost", data={"system": kind.system, "reauth_url": reauth_url})
         await hub.audit.write(uid, actor, "job.internal_error", kind.kind, {"status": f"http_{e.status}"})
         if e.status == 404:
             return _err(404, "not_found")
@@ -95,8 +107,8 @@ async def _forward_error(hub, uid: str, actor: str, kind: JobKind, e: Exception)
 @router.get("/jobs/kinds")
 async def list_kinds(request: Request):
     hub = request.app.state.hub
-    session_id, run_id = await _authenticate(hub, request)
-    user = await _resolve(hub, session_id, run_id)
+    session_id, run_id, agent_user_id = await _authenticate(hub, request)
+    user = await _resolve(hub, agent_user_id, run_id)
     if user is None:
         return _err(403, "authorization_lost")
 
@@ -114,8 +126,8 @@ async def list_kinds(request: Request):
 @router.post("/jobs/submit")
 async def submit(request: Request):
     hub = request.app.state.hub
-    session_id, run_id = await _authenticate(hub, request)
-    user = await _resolve(hub, session_id, run_id)
+    session_id, run_id, agent_user_id = await _authenticate(hub, request)
+    user = await _resolve(hub, agent_user_id, run_id)
     if user is None:
         return _err(403, "authorization_lost")
 
@@ -163,8 +175,8 @@ async def submit(request: Request):
 @router.get("/jobs/status")
 async def status(request: Request, kind: str = Query(...), out_job_id: str = Query(...)):
     hub = request.app.state.hub
-    session_id, run_id = await _authenticate(hub, request)
-    user = await _resolve(hub, session_id, run_id)
+    session_id, run_id, agent_user_id = await _authenticate(hub, request)
+    user = await _resolve(hub, agent_user_id, run_id)
     if user is None:
         return _err(403, "authorization_lost")
 

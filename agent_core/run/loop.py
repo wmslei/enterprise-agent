@@ -76,7 +76,8 @@ def build_subagent_messages(profile, user_text: str) -> list[dict]:
 
 async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
                          context: dict | None, on_start=None, usage: RunUsage | None = None,
-                         subagent: "SubagentSpec | None" = None) -> str:
+                         subagent: "SubagentSpec | None" = None,
+                         agent_user_id: str | None = None) -> str:
     nonce = new_nonce()
     if subagent is not None:
         # Subagent run (docs/12 §2.3, §8.4): fresh context — profile
@@ -87,7 +88,7 @@ async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
         registry = agent.tools.without("delegate", "create_job")
         if subagent.profile.tools is not None:
             registry = registry.only(set(subagent.profile.tools))
-        router = await open_tool_plane(agent, session_id, run_id, registry)
+        router = await open_tool_plane(agent, session_id, run_id, registry, agent_user_id)
     else:
         messages = await build_messages(agent, session_id, nonce)
         # Tool-plane handshake before run.started (docs/07 §5.2, docs/12 §7.3):
@@ -96,8 +97,8 @@ async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
         # preceding run.started, availability problems degrade (MCP raises,
         # job discovery returns []).
         router, create_job = await asyncio.gather(
-            open_tool_plane(agent, session_id, run_id, agent.tools),
-            agent.jobs.create_job_tool(session_id, run_id),
+            open_tool_plane(agent, session_id, run_id, agent.tools, agent_user_id),
+            agent.jobs.create_job_tool(session_id, run_id, agent_user_id),
         )
     if usage is None:
         usage = RunUsage()
@@ -108,7 +109,8 @@ async def run_tools_loop(agent, session_id: str, run_id: str, user_text: str,
         # exists for normal runs (§9.4: discovery degradation only drops
         # external kinds). delegate is synchronous and parent-only; it merges
         # the subagent's usage into this run's usage.
-        router = router.with_tool(create_job).with_tool(build_delegate(agent, session_id, usage))
+        router = router.with_tool(create_job).with_tool(
+            build_delegate(agent, session_id, usage, agent_user_id))
     if on_start is not None:
         await on_start()
     specs = router.specs()

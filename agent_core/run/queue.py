@@ -71,17 +71,22 @@ class RunManager:
         if cnt["c"] >= self.agent.s.queue_max:
             return 429, {"error": {"code": "queue_full", "message": "会话排队已满，请稍后再试"}}
         run_id = new_id("run")
+        # agent_user_id travels inside runs.context_json (docs/13 §5.2): agent_core
+        # never reads it, it only carries the identity through to the tool planes.
+        context = dict(message.context) if message.context else {}
+        if message.agent_user_id:
+            context["agent_user_id"] = message.agent_user_id
         async with db.tx(conn):
             await db.run(
                 conn,
                 "INSERT INTO runs(run_id,session_id,status,input_text,context_json,idempotency_key) "
                 "VALUES(?,?,'queued',?,?,?)",
                 run_id, session_id, message.text,
-                json.dumps(message.context, ensure_ascii=False) if message.context else None,
+                json.dumps(context, ensure_ascii=False) if context else None,
                 message.idempotency_key)
             await self.events.emit(run_id, session_id, "run.queued", {"position": cnt["c"] + 1})
         s = self._s(session_id)
-        s.queue.append({"run_id": run_id, "text": message.text, "context": message.context})
+        s.queue.append({"run_id": run_id, "text": message.text, "context": context or None})
         if not s.worker or s.worker.done():
             s.worker = asyncio.create_task(self._worker(session_id))
         return 202, {"run_id": run_id}
@@ -245,13 +250,20 @@ class RunManager:
         status, error, reply = "succeeded", None, None
         auth_stage = "tool_call"
         auth_required_data: dict | None = None
+        auth_lost_data: dict | None = None
         hb: asyncio.Task | None = None
         usage = RunUsage()  # attached to the terminal event (docs/05 §12.4)
         subagent = None
+        agent_user_id = (context or {}).get("agent_user_id")  # docs/13 §5.2 pass-through
         if job_id is not None:
             from agent_core.subagent import PROFILES, SubagentSpec
             profile = PROFILES.get(item.get("profile") or "worker") or PROFILES["worker"]
             subagent = SubagentSpec(profile=profile)
+            if not agent_user_id:
+                # detached runs carry no context; the identity lives on the jobs row
+                jrow = await db.fetchone(agent.conn, "SELECT agent_user_id FROM jobs WHERE job_id=?",
+                                         (job_id,))
+                agent_user_id = jrow["agent_user_id"] if jrow else None
 
         async def on_start() -> None:
             nonlocal hb
@@ -269,7 +281,8 @@ class RunManager:
             # detached subagents get their own, longer budget (§8.4)
             async with asyncio.timeout(agent.s.subagent_timeout if job_id else agent.s.run_timeout):
                 reply = await run_tools_loop(agent, session_id, run_id, text, context, on_start=on_start,
-                                             usage=usage, subagent=subagent)
+                                             usage=usage, subagent=subagent,
+                                             agent_user_id=agent_user_id)
             if reply == STEP_LIMIT_TEXT:
                 status, error = "failed", "step_limit"
         except asyncio.CancelledError:
@@ -278,8 +291,10 @@ class RunManager:
             status, error = "failed", "timeout"
         except MCPAuthorizationLost as e:
             # deterministic path: no raw error to the model; the control plane
-            # turns run.authorization_lost into a reauth prompt (docs/05 §5.4)
+            # turns run.authorization_lost into a reauth prompt (docs/05 §5.4).
+            # The panel's gate payload (reauth link, ...) rides panel_data.
             auth_stage = getattr(e, "stage", "tool_call")
+            auth_lost_data = getattr(e, "data", None) or None
             status, error = "failed", "authorization_lost"
         except MCPAuthorizationRequired as e:
             # authorization gate hit: the control plane turns
@@ -312,7 +327,8 @@ class RunManager:
             elif status == "failed":
                 if error == "authorization_lost":
                     await self.events.emit(run_id, session_id, "run.authorization_lost",
-                                           {"stage": auth_stage, "context": context, "usage": usage.to_dict()})
+                                           {"stage": auth_stage, "panel_data": auth_lost_data,
+                                            "context": context, "usage": usage.to_dict()})
                 elif error == "authorization_required":
                     await self.events.emit(run_id, session_id, "run.authorization_required",
                                            {"panel_data": auth_required_data, "context": context,

@@ -7,8 +7,8 @@ from gateway.app import create_app
 from gateway.config import Settings
 from gateway.hub import GatewayHub
 
-K_HUB = "dev-only-hub-to-gateway-key"
-K_GATEWAY = "dev-only-gateway-to-hub-key"
+K_FRONT_TO_BACK = "dev-only-front-to-back-key"
+K_BACK_TO_FRONT = "dev-only-back-to-front-key"
 
 
 @pytest.fixture
@@ -19,7 +19,8 @@ def anyio_backend():
 @pytest.fixture
 def settings(tmp_path):
     return Settings(db_path=str(tmp_path / "gateway.db"), background=False,
-                    gateway_webhook="http://hub.test/webhooks/gateway", hub_public_url="http://hub.test")
+                    back_webhook="http://back.test/webhooks/front",
+                    back_api_url="http://back.test")
 
 
 @pytest.fixture

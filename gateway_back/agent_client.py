@@ -1,11 +1,11 @@
-"""Client for the agent command plane (docs/07 §3). Bearer K_TO_AGENT on every call."""
+"""Client for the agent command plane (docs/13 §5.2). Bearer K_BACK_TO_AGENT."""
 
 import json
 
 import httpx
 
-from control_plane.config import Settings
-from control_plane.errors import Unavailable
+from gateway_back.config import Settings
+from gateway_back.errors import Unavailable
 from common.models import AgentMessageIn
 
 
@@ -15,7 +15,7 @@ class AgentClient:
         self.http = http
 
     def _headers(self) -> dict:
-        return {"Authorization": f"Bearer {self.s.k_to_agent}", "Content-Type": "application/json"}
+        return {"Authorization": f"Bearer {self.s.k_back_to_agent}", "Content-Type": "application/json"}
 
     async def _call(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
         raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode() if body is not None else None
@@ -39,9 +39,6 @@ class AgentClient:
 
     async def get_session(self, session_id: str) -> tuple[int, dict]:
         return await self._call("GET", f"/sessions/{session_id}")
-
-    async def get_run(self, run_id: str) -> tuple[int, dict]:
-        return await self._call("GET", f"/runs/{run_id}")
 
     async def get_events(self, run_id: str, after_seq: int = 0) -> tuple[int, dict]:
         return await self._call("GET", f"/runs/{run_id}/events?after_seq={after_seq}")

@@ -39,12 +39,13 @@ class DelegateArgs(BaseModel):
 
 
 class DelegateTool(Tool):
-    def __init__(self, agent, session_id: str, usage):
+    def __init__(self, agent, session_id: str, usage, agent_user_id: str | None = None):
         super().__init__(name="delegate", description=DELEGATE_DESCRIPTION,
                          args=DelegateArgs, risk="write", handler=self._run)
         self._agent = agent
         self._session_id = session_id
         self._usage = usage  # parent RunUsage; subagent tokens merge into it (§2.3)
+        self._agent_user_id = agent_user_id  # subagent runs carry the same tool-plane identity (docs/13 §5.4)
 
     def spec(self) -> ToolSpec:
         schema = self.args.model_json_schema()
@@ -65,7 +66,8 @@ class DelegateTool(Tool):
         try:
             reply = await run_tools_loop(
                 self._agent, self._session_id, ctx.run_id, args.task, None,
-                usage=sub_usage, subagent=SubagentSpec(profile=profile))
+                usage=sub_usage, subagent=SubagentSpec(profile=profile),
+                agent_user_id=self._agent_user_id)
         except (MCPAuthorizationLost, MCPAuthorizationRequired):
             raise  # run-level auth failure propagates to the parent run (§6.3)
         except Exception:
@@ -75,5 +77,5 @@ class DelegateTool(Tool):
         return {"result": reply}
 
 
-def build_delegate(agent, session_id: str, usage) -> Tool:
-    return DelegateTool(agent, session_id, usage)
+def build_delegate(agent, session_id: str, usage, agent_user_id: str | None = None) -> Tool:
+    return DelegateTool(agent, session_id, usage, agent_user_id)

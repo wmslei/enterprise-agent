@@ -53,7 +53,8 @@ class JobManager:
                 return cfg.mode
         return "poll"
 
-    async def discover_kinds(self, session_id: str, run_id: str) -> list[dict]:
+    async def discover_kinds(self, session_id: str, run_id: str,
+                             agent_user_id: str | None = None) -> list[dict]:
         """Per-run job-kind discovery across every configured job server
         (docs/12 §7.3, §8.3).
 
@@ -74,7 +75,7 @@ class JobManager:
             if client is None:
                 return []
             try:
-                kinds = await client.kinds(session_id, run_id)
+                kinds = await client.kinds(session_id, run_id, agent_user_id)
             except (MCPAuthorizationLost, MCPAuthorizationRequired):
                 raise
             except Exception:
@@ -91,14 +92,15 @@ class JobManager:
             out.extend(r)
         return out
 
-    async def create_job_tool(self, session_id: str, run_id: str) -> "Tool":
+    async def create_job_tool(self, session_id: str, run_id: str,
+                              agent_user_id: str | None = None) -> "Tool":
         """The single seam the run loop uses: discover job kinds and build
         this run's create_job tool in one call (docs/12 §8.3). The loop sees
         only the finished Tool — never the kinds — so discovery, namespacing
         and kind→server routing all stay inside the jobs module."""
         from agent_core.jobs.tools import build_create_job
-        discovered = await self.discover_kinds(session_id, run_id)
-        return build_create_job(self.agent, session_id, discovered)
+        discovered = await self.discover_kinds(session_id, run_id, agent_user_id)
+        return build_create_job(self.agent, session_id, discovered, agent_user_id)
 
     async def start(self) -> None:
         # Clients are built per server on demand (client_for), so there is no
@@ -153,7 +155,8 @@ class JobManager:
             return
         try:
             body = await client.status(job["session_id"], job["origin_run_id"],
-                                       job["kind"], job["out_job_id"])
+                                       job["kind"], job["out_job_id"],
+                                       agent_user_id=job.get("agent_user_id"))
         except (MCPAuthorizationLost, MCPAuthorizationRequired) as e:
             # §6.3: user lost (or never had) authorization — terminal, no delivery;
             # after re-binding the user simply starts a new job.

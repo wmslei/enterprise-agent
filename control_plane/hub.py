@@ -1,4 +1,10 @@
-"""Container wiring all control-plane services (mirrors the old agent_core/core.py pattern)."""
+"""Container wiring all control-plane services (mirrors the old agent_core/core.py pattern).
+
+Since docs/13 the panel is a pure business layer: identity/vault/HITL/systems.
+User-facing messaging, binding state, sessions, usage quota and reconciliation
+all live in gateway-back; the panel reaches users exclusively through
+BackClient and receives action clicks on /webhooks/back.
+"""
 
 import asyncio
 import logging
@@ -6,29 +12,23 @@ import logging
 import httpx
 
 from control_plane import db
-from control_plane.agent_client import AgentClient
 from control_plane.approvals import service as approvals
-from control_plane import consumers, inbound
 from control_plane.audit import Audit
-from control_plane.gateway_client import GatewayClient
+from control_plane.back_client import BackClient
 from control_plane.config import Settings
 from control_plane.identity.service import IdentityService
 from control_plane.identity.vault import Vault
 from control_plane.inbox import Inbox
-from control_plane.systems.client import OAuthClient, SystemRegistry
-from control_plane.lifecycle import on_binding_removed, on_disabled, on_enabled
+from control_plane.lifecycle import on_disabled, on_enabled
 from control_plane.mcp_server.resolve import Resolver
-from control_plane.outbox import Outbox
 from control_plane.pending import PendingService
-from control_plane.reconcile import Reconciler
-from control_plane.sessions import Sessions
-from control_plane.usage import UsageService
+from control_plane.systems.client import OAuthClient, SystemRegistry
 
 log = logging.getLogger("control_plane")
 
 
 class Hub:
-    """Business-layer container: identity, vault, HITL, inbound routing, event consumption."""
+    """Business-layer container: identity, vault, HITL, system events."""
 
     def __init__(self, settings: Settings, conn, *, http: httpx.AsyncClient | None = None,
                  agent_http: httpx.AsyncClient | None = None):
@@ -42,16 +42,11 @@ class Hub:
                       for key, cfg in settings.systems.items()}
         self.vault = Vault(self.conn, settings, self.oauth, self.audit)
         self.systems = SystemRegistry(settings, self.vault, self.http)
-        self.gateway_client = GatewayClient(settings, self.http)
+        self.back = BackClient(settings, self.http)
         self.identity = IdentityService(self.conn, settings, self.audit)
-        self.outbox = Outbox(self.conn, self.gateway_client, self.audit)
         self.pending = PendingService(self.conn, settings, self.audit)
-        self.sessions = Sessions(self.conn, self)
-        self.usage = UsageService(self.conn, settings)
         self.mcp_resolver = Resolver(self)
-        self.agent = AgentClient(settings, self.agent_http)
         self.inbox = Inbox(self.conn, self.audit, lambda row, data: self._dispatch(row, data))
-        self.reconciler = Reconciler(self)
         self._bg: list[asyncio.Task] = []
 
     @classmethod
@@ -59,11 +54,20 @@ class Hub:
         conn = kwargs.pop("conn", None) or await db.connect(settings.db_path)
         return cls(settings, conn, **kwargs)
 
-    # --- messaging helpers ----------------------------------------------------------
+    # --- messaging helpers (all via gateway-back) ------------------------------------
 
-    async def reply(self, uid: str, text: str, context: dict | None = None) -> str:
-        return await self.outbox.send(uid, {"type": "text", "text": text}, context,
-                                      mode="reply" if context else "push")
+    async def reply(self, uid: str, text: str, context: dict | None = None) -> None:
+        """Queue a user-facing text message on gateway-back's outbox."""
+        from common.ids import new_id
+        payload = {
+            "msg_id": new_id("msg"), "to": uid,
+            "message": {"type": "text", "text": text},
+            "context": context,
+            "delivery": {"mode": "reply" if context else "push", "must_deliver": False},
+        }
+        status, body = await self.back.send(payload)
+        if status not in (200, 202):
+            log.warning("back send failed for %s: http %s %s", uid, status, body)
 
     async def notify_reauth(self, uid: str, system: str, force: bool = False) -> None:
         if not force and not await self.identity.should_notify(uid, "reauth"):
@@ -90,13 +94,9 @@ class Hub:
         uid = row["agent_user_id"]
         t = row["type"]
         source = row["source"]
-        if source == "gateway":
-            if t == "message.received":
-                await inbound.on_message(self, row, data)
-            elif t == "action.invoked":
+        if source == "back":
+            if t == "action.invoked":
                 await approvals.on_action(self, uid, data)
-            elif t == "binding.removed":
-                await on_binding_removed(self, uid, data)
         elif source in self.s.systems:
             # system events; the webhook layer already filtered by SYSTEM_EVENTS registry
             if t == "approval.created":
@@ -107,8 +107,6 @@ class Hub:
                 await on_disabled(self, uid)
             elif t == "user.enabled":
                 await on_enabled(self, uid)
-        elif source == "agent":
-            await consumers.on_agent_event(self, row, data)
 
     # --- lifecycle ------------------------------------------------------------------
 
@@ -128,12 +126,9 @@ class Hub:
     async def start(self) -> None:
         await self.inbox.recover()
         if self.s.background:
-            self._bg = [asyncio.create_task(self.outbox.run_forever()),
-                        asyncio.create_task(self._maintenance_loop())]
-            await self.reconciler.start()
+            self._bg = [asyncio.create_task(self._maintenance_loop())]
 
     async def stop(self) -> None:
-        await self.reconciler.stop()
         for t in self._bg:
             t.cancel()
         await asyncio.gather(*self._bg, return_exceptions=True)

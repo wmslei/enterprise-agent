@@ -24,29 +24,40 @@ class Envelope(Strict):
     data: dict[str, Any]
 
 
-class Context(Strict):
-    conversation_id: str
-    reply_to: str | None = None
-    scope: Literal["direct", "group"] = "direct"
-    channel_metadata: dict[str, Any] = Field(default_factory=dict)
+# --- C1: gateway-front -> gateway-back events (docs/13 §5.1) -----------------
 
 
-# --- C1: gateway -> core events (§3.3) ------------------------------------
-
-
-class MessageReceived(Strict):
-    agent_user_id: str
-    message_id: str
-    context: Context
-    content: str = Field(max_length=16 * 1024)
-    attachments: list[Any] = Field(default_factory=list, max_length=0)
-
-
-class BindingRemoved(Strict):
-    agent_user_id: str
+class InboundMessage(Strict):
+    """front → back: a normalized inbound channel message. `conversation_id` is
+    front's internal conversations-table id (reply targeting); `message_id` is
+    front's internal message id and doubles as the agent idempotency key."""
     channel: str
-    reason: Literal["user_request", "admin", "offboarding"]
-    remaining_bindings: int = Field(ge=0)
+    channel_user_id: str
+    conversation_id: str
+    conversation_ref: dict[str, Any] = Field(default_factory=dict)
+    text: str = Field(max_length=16 * 1024)
+    message_id: str
+    idempotency_key: str = Field(min_length=1, max_length=128)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class FrontActionInvoked(Strict):
+    """front → back: a normalized confirm/cancel click. back resolves the
+    binding and forwards an ActionInvoked to the panel."""
+    channel: str
+    channel_user_id: str
+    conversation_id: str
+    scope: Literal["direct", "group"] = "direct"
+    action_token: str
+    action_id: str
+    message_ref: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+FRONT_EVENTS: dict[str, type[BaseModel]] = {
+    "inbound.message": InboundMessage,
+    "action.invoked": FrontActionInvoked,
+}
 
 
 class ActionContext(Strict):
@@ -57,17 +68,12 @@ class ActionContext(Strict):
 
 
 class ActionInvoked(Strict):
+    """back → panel webhook (docs/13 §5.6): agent_user_id is resolved by back
+    from its own channel_bindings."""
     agent_user_id: str
     action_token: str
     action_id: str
     context: ActionContext
-
-
-CONNECTION_EVENTS: dict[str, type[BaseModel]] = {
-    "message.received": MessageReceived,
-    "binding.removed": BindingRemoved,
-    "action.invoked": ActionInvoked,
-}
 
 
 # --- C2: internal system -> core events (§3.4) --------------------------------
@@ -165,12 +171,23 @@ class Delivery(Strict):
     must_deliver: bool = False
 
 
+class SendTarget(Strict):
+    """One delivery target resolved by gateway-back from channel_bindings
+    (docs/13 §5.1 back → front). `to` on the request is record-only."""
+    channel: str
+    channel_user_id: str
+    conversation_ref: dict[str, Any] = Field(default_factory=dict)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
 class SendMessageRequest(Strict):
     msg_id: str
     to: str
     message: Message
     context: SendContext | None = None
     delivery: Delivery = Field(default_factory=Delivery)
+    targets: list[SendTarget] = Field(default_factory=list)
+    run_id: str | None = None  # agent run that issued a confirm card (docs/13 §7 dedupe)
 
 
 class DeliveryResult(Strict):
@@ -197,16 +214,31 @@ class BindingDisplay(Strict):
 
 
 class BindingConfirmRequest(Strict):
+    """panel → back (docs/13 §6 case b): panel already knows the agent_user_id."""
     state: str
     agent_user_id: str
     system: str | None = None  # which internal system was authorized (docs/10 §6.2, record-only)
     display: BindingDisplay
 
 
-class UnbindRequest(Strict):
+class BindingEnsureRequest(Strict):
+    """panel → back (docs/13 §6 case a): panel only has the emp_no."""
+    state: str
+    emp_no: str
+    system: str | None = None
+    display: BindingDisplay
+
+
+class BindingEnsureResponse(Strict):
     agent_user_id: str
-    channel: str | None = None
-    reason: Literal["user_request", "admin", "offboarding"]
+    display_name: str = ""
+
+
+class LifecycleStatusRequest(Strict):
+    """panel → back (docs/13 §5.5a): OA user.disabled/enabled, local part done."""
+    agent_user_id: str
+    status: Literal["active", "disabled"]
+    reason: str = ""
 
 
 # --- C4: agent events (agent -> control plane, docs/05 §5.2, docs/07 §4) -------
@@ -228,8 +260,11 @@ class AgentEvent(Strict):
 
 
 class AgentMessageIn(Strict):
-    """POST /sessions/{session_id}/messages body. `session_id` is opaque to the agent."""
+    """POST /sessions/{session_id}/messages body. `session_id` is opaque to the
+    agent. `agent_user_id` (docs/13 §5.2) is carried by gateway-back and stored
+    inside runs.context_json; agent_core only passes it through to the tool planes."""
     source: Literal["user", "workflow", "system"] = "user"
     text: str = Field(max_length=16 * 1024)
     context: dict[str, Any] | None = None
     idempotency_key: str = Field(min_length=1, max_length=128)
+    agent_user_id: str | None = None

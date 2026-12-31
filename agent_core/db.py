@@ -32,7 +32,9 @@ CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id, status, run_id);
 -- Background jobs (docs/12 §8.2): long-running work submitted via create_job.
 -- External kinds carry out_job_id (the panel handle) and `server` (the job
 -- registry server that owns the kind); builtin kinds have NULL
--- server/out_job_id. No agent_user_id here: identity stays at the panel edge.
+-- server/out_job_id. agent_user_id is a pure pass-through carried on the row
+-- (docs/13 §5.4): the tool plane needs it for the X-Agent-User-Id header on
+-- poll/status calls; agent_core never reads its meaning.
 -- Nor does the system taxonomy: which internal system owns a kind is the
 -- panel's knowledge (recoverable from kind via the panel registry), so
 -- agent_core neither stores nor interprets it (docs/10 boundary).
@@ -56,6 +58,7 @@ CREATE TABLE IF NOT EXISTS jobs(
   result_json TEXT,
   error TEXT,
   consecutive_errors INTEGER NOT NULL DEFAULT 0,
+  agent_user_id TEXT,
   created_at REAL NOT NULL, updated_at REAL NOT NULL, completed_at REAL);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS idx_jobs_session ON jobs(session_id);
@@ -84,6 +87,8 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
     jcols = {r["name"] for r in await fetchall(conn, "PRAGMA table_info(jobs)")}
     if jcols and "server" not in jcols:
         await conn.execute("ALTER TABLE jobs ADD COLUMN server TEXT")
+    if jcols and "agent_user_id" not in jcols:  # docs/13 §5.4 pass-through
+        await conn.execute("ALTER TABLE jobs ADD COLUMN agent_user_id TEXT")
     if "system" in jcols:  # dropped: system taxonomy stays at the panel edge
         await conn.execute("ALTER TABLE jobs DROP COLUMN system")
     # Webhook lookup key (docs/12 §7.4/§8.2): created here rather than in

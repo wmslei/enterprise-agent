@@ -41,12 +41,13 @@ class CreateJobArgs(BaseModel):
 class CreateJobTool(Tool):
     """A Tool whose spec() carries the per-run dynamic kind enum."""
 
-    def __init__(self, agent, session_id: str, by_kind: dict):
+    def __init__(self, agent, session_id: str, by_kind: dict, agent_user_id: str | None = None):
         super().__init__(name="create_job", description=CREATE_JOB_DESCRIPTION,
                          args=CreateJobArgs, risk="write", handler=self._submit)
         self._agent = agent
         self._session_id = session_id
         self._by_kind = by_kind
+        self._agent_user_id = agent_user_id  # persisted on the jobs row (docs/13 §5.4)
 
     def spec(self) -> ToolSpec:
         schema = {
@@ -81,7 +82,8 @@ class CreateJobTool(Tool):
         # callback then correlates by primary key, not by handle guessing.
         job_id = new_id("job")
         try:
-            out = await client.submit(self._session_id, ctx.run_id, kind, args.args, job_id)
+            out = await client.submit(self._session_id, ctx.run_id, kind, args.args, job_id,
+                                      agent_user_id=self._agent_user_id)
         except (MCPAuthorizationLost, MCPAuthorizationRequired):
             raise  # run-level auth failure (§7.5), handled by the run loop, not fed to the model
         except JobError as e:
@@ -91,11 +93,11 @@ class CreateJobTool(Tool):
             async with db.tx(self._agent.conn):
                 await db.run(self._agent.conn,
                              "INSERT INTO jobs(job_id,kind,server,session_id,origin_run_id,"
-                             "status,args_json,out_job_id,created_at,updated_at) "
-                             "VALUES(?,?,?,?,?,'running',?,?,?,?)",
+                             "status,args_json,out_job_id,created_at,updated_at,agent_user_id) "
+                             "VALUES(?,?,?,?,?,'running',?,?,?,?,?)",
                              job_id, kind, server, self._session_id, ctx.run_id,
                              json.dumps(args.args, ensure_ascii=False),
-                             out.get("out_job_id"), now, now)
+                             out.get("out_job_id"), now, now, self._agent_user_id)
         except sqlite3.IntegrityError:
             # The unique (server, kind, out_job_id) index (§8.2) rejected a
             # handle this server already handed out for this kind. The external
@@ -123,17 +125,18 @@ class CreateJobTool(Tool):
         async with db.tx(self._agent.conn):
             await db.run(self._agent.conn,
                          "INSERT INTO jobs(job_id,kind,session_id,origin_run_id,status,"
-                         "args_json,out_job_id,created_at,updated_at) "
-                         "VALUES(?,?,?,?,'submitted',?,NULL,?,?)",
+                         "args_json,out_job_id,created_at,updated_at,agent_user_id) "
+                         "VALUES(?,?,?,?,'submitted',?,NULL,?,?,?)",
                          job_id, args.kind, self._session_id, ctx.run_id,
                          json.dumps({"task": validated.task, "profile": validated.profile},
                                     ensure_ascii=False),
-                         now, now)
+                         now, now, self._agent_user_id)
         await try_dispatch(self._agent)
         return {"job_id": job_id, "status": "submitted"}
 
 
-def build_create_job(agent, session_id: str, discovered: list[dict]) -> Tool:
+def build_create_job(agent, session_id: str, discovered: list[dict],
+                     agent_user_id: str | None = None) -> Tool:
     """One create_job tool for this run (docs/12 §9.4).
 
     `discovered` are the job servers' kind descriptors for the resolved user
@@ -146,4 +149,4 @@ def build_create_job(agent, session_id: str, discovered: list[dict]) -> Tool:
     for d in discovered:
         if d.get("kind") and d.get("server"):
             by_kind[kind_model_name(d["server"], d["kind"])] = d
-    return CreateJobTool(agent, session_id, by_kind)
+    return CreateJobTool(agent, session_id, by_kind, agent_user_id)

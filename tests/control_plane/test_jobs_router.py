@@ -18,16 +18,24 @@ async def hdrs(env, session_id, run_id="run_1", key=...):
     h = {"Authorization": f"Bearer {k}"}
     if session_id is not None:
         h["X-Session-Id"] = session_id
+        # agent_core sends the resolved agent_user_id on every tool-plane call
+        # (docs/13 §5.4); the registry stands in for what back injected into the run.
+        if session_id in env.sessions:
+            h["X-Agent-User-Id"] = env.sessions[session_id]
     if run_id is not None:
         h["X-Run-Id"] = run_id
     return h
 
 
 async def bound(env, uid, run_id="run_1", system="oa"):
-    """Bind a user and create a session; returns (session_id, agent_user_id)."""
+    """Bind a user and register a session; returns (session_id, agent_user_id).
+    Sessions live in gateway-back now; the registry stands in for the
+    X-Agent-User-Id header agent_core sends (docs/13 §5.4)."""
     await env.bind(uid, system=system)
     agent_uid = env.users[uid]
-    return await env.hub.sessions.ensure(agent_uid), agent_uid
+    session_id = f"sess_{uid}_{system}"
+    env.sessions[session_id] = agent_uid
+    return session_id, agent_uid
 
 
 # --- auth & transport -----------------------------------------------------------

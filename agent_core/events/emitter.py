@@ -55,7 +55,7 @@ class Emitter:
         run = await db.fetchone(self.conn, "SELECT session_id FROM runs WHERE run_id=?", (row["run_id"],))
         envelope["session_id"] = run["session_id"] if run else ""
         body = json.dumps(envelope, ensure_ascii=False, default=str).encode()
-        headers = {"Content-Type": "application/json", **signing.make_headers(self.s.k_agent_to_hub, body)}
+        headers = {"Content-Type": "application/json", **signing.make_headers(self.s.k_agent_to_back, body)}
         try:
             r = await self.http.post(self.s.agent_webhook, content=body, headers=headers)
             status = r.status_code

@@ -62,6 +62,7 @@ async def mcp(request: Request):
         raise ApiError(401, "unauthorized", "invalid or missing bearer token")
     session_id = request.headers.get("X-Session-Id")
     run_id = request.headers.get("X-Run-Id")
+    agent_user_id = request.headers.get("X-Agent-User-Id")
     if not session_id or not run_id:  # must appear as a pair (docs/05 §7.2)
         raise ApiError(400, "bad_request", "X-Session-Id and X-Run-Id are required together")
 
@@ -92,7 +93,7 @@ async def mcp(request: Request):
         return JSONResponse(_error(req_id, -32601, "method not found"))
 
     try:
-        user = await hub.mcp_resolver.resolve(session_id, run_id)
+        user = await hub.mcp_resolver.resolve(agent_user_id, run_id)
     except AuthorizationLost:
         await hub.audit.write(None, "mcp", "authorization_lost", session_id)
         if notification:
@@ -128,18 +129,24 @@ async def _call(hub, user, params: dict, req_id):
         return _result(req_id, _tool_content({"error": "参数不符合要求：" + validation_error_summary(e)}))
 
     # per-system vault gate (docs/10 §7): revoked => reauth (-32001);
-    # never bound / pending => on-demand bind (-32002)
+    # never bound / pending => on-demand bind (-32002). The gate payload rides
+    # `data` so agent_core can relay it verbatim into the run's terminal event
+    # and gateway-back renders the user-facing link (docs/13 §5.3).
     vstatus = await hub.vault.status(user.agent_user_id, tool.system)
+    display = hub.s.systems[tool.system].display_name
     if vstatus in (None, "pending_bind"):
         ticket = await hub.identity.create_ticket("bind", tool.system, agent_user_id=user.agent_user_id)
         bind_url = f"{hub.s.hub_public_url}/oauth/bind?ticket={ticket}"
         await hub.audit.write(user.agent_user_id, actor, "tool.call", name,
                               {"status": "authorization_required", "system": tool.system})
         return _error(req_id, AUTH_REQUIRED_CODE, "authorization_required",
-                      {"system": tool.system, "bind_url": bind_url})
+                      {"system": tool.system, "bind_url": bind_url, "display": display})
     if vstatus == "revoked":
+        ticket = await hub.identity.create_ticket("reauth", tool.system, agent_user_id=user.agent_user_id)
+        reauth_url = f"{hub.s.hub_public_url}/oauth/reauth?ticket={ticket}"
         await hub.audit.write(user.agent_user_id, actor, "tool.call", name, {"status": "authorization_lost"})
-        return _error(req_id, AUTH_LOST_CODE, "authorization_lost")
+        return _error(req_id, AUTH_LOST_CODE, "authorization_lost",
+                      {"system": tool.system, "reauth_url": reauth_url})
 
     try:
         out = await tool.handler(hub, user, CallRequest(args=args, run_id=user.run_id, context=context))

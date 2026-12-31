@@ -85,11 +85,9 @@ async def propose_approval_decision(hub, user, req: CallRequest) -> dict:
         return {"error": "你不是该申请的审批人"}
     if approval["status"] != "pending":
         return {"error": f"该申请当前状态为 {approval['status']}，不能审批"}
-    if await hub.identity.status(user.agent_user_id) != "active":
-        return {"error": "账号不可用"}
     actions = [a.decision, "cancel"] if a.decision else ["approve", "reject", "cancel"]
     await wf.issue_card(hub, user.agent_user_id, approval, actions, f"run:{req.run_id}",
-                        context=req.context, comment=a.comment)
+                        context=req.context, comment=a.comment, run_id=req.run_id)
     return {"ok": True, "message": "已发送确认卡片，等待用户确认。在用户点击之前审批不会生效。"
                                    "卡片已包含单据的全部信息，最终回复只需一句简短说明（如\"卡片已发出，请在卡片上确认\"），不要复述卡片内容。"}
 

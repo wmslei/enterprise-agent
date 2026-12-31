@@ -29,6 +29,10 @@ async def mcp(env, *, method="tools/list", params=None, key=..., session_id="ses
     headers = {"Authorization": f"Bearer {k}", "Content-Type": "application/json"}
     if session_id is not None:
         headers["X-Session-Id"] = session_id
+        # agent_core sends the resolved agent_user_id on every tool-plane call
+        # (docs/13 §5.4); the registry stands in for what back injected into the run.
+        if session_id in env.sessions:
+            headers["X-Agent-User-Id"] = env.sessions[session_id]
     if run_id is not None:
         headers["X-Run-Id"] = run_id
     body = {"jsonrpc": "2.0", "id": 1, "method": method}
@@ -47,10 +51,14 @@ async def tool_result(resp):
 
 
 async def bound(env, uid, run_id="run_1"):
-    """Bind a user through the full OAuth flow; returns (session_id, agent_user_id)."""
+    """Bind a user through the full OAuth flow; returns (session_id, agent_user_id).
+    Sessions live in gateway-back now; the panel only needs the id->user mapping
+    the test registry stands in for (the header agent_core would send)."""
     await env.bind(uid)
     agent_uid = env.users[uid]
-    return await env.hub.sessions.ensure(agent_uid), agent_uid
+    session_id = f"sess_{uid}"
+    env.sessions[session_id] = agent_uid
+    return session_id, agent_uid
 
 
 # --- auth & transport -----------------------------------------------------------

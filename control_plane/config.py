@@ -6,14 +6,13 @@ from dataclasses import dataclass, field, fields
 
 log = logging.getLogger("control_plane")
 
-# Development-only defaults, matching mock_internal's and gateway's defaults.
+# Development-only defaults, matching mock_internal's and gateway-back's defaults.
 # Always override outside local demos. Keys are per-direction secrets (docs/06 §6).
 DEV_K_TO_AGENT = "dev-only-to-agent-key"
-DEV_K_AGENT_TO_HUB = "dev-only-agent-to-hub-key"
-DEV_K_GATEWAY_TO_HUB = "dev-only-gateway-to-hub-key"
 DEV_K_AGENT_MCP = "dev-only-agent-to-hub-mcp-key"
 DEV_K_AGENT_JOBS = "dev-only-agent-to-hub-jobs-key"
-DEV_K_HUB_TO_GATEWAY = "dev-only-hub-to-gateway-key"
+DEV_K_PANEL_TO_BACK = "dev-only-panel-to-back-key"
+DEV_K_BACK_TO_PANEL = "dev-only-back-to-panel-key"
 DEV_VAULT_KEY = "mH87HzzCddk5o-6BTT150en2DY3c33vNru4n8YY16d4="
 
 _SYSTEM_KEY_RE = re.compile(r"^[a-z0-9_]+$")
@@ -91,15 +90,14 @@ def parse_job_webhook_secrets(raw: str) -> dict[str, str]:
 @dataclass
 class Settings:
     db_path: str = "data/control_plane.db"
-    agent_api_url: str = "http://localhost:8000"  # agent command plane
-    gateway_api_url: str = "http://localhost:8002"   # gateway ops API
+    agent_api_url: str = "http://localhost:8000"   # agent command plane (jobs relay + lifecycle probes)
+    back_api_url: str = "http://localhost:8004"    # gateway-back REST (docs/13 §5.5)
     hub_public_url: str = "http://localhost:8003"  # browser-facing control plane URL (OAuth links)
     k_to_agent: str = DEV_K_TO_AGENT          # control plane -> agent (Bearer on command plane)
-    k_agent_to_hub: str = DEV_K_AGENT_TO_HUB  # agent -> control plane (webhook HMAC)
-    k_gateway_to_hub: str = DEV_K_GATEWAY_TO_HUB    # gateway -> control plane (webhook HMAC)
     k_agent_mcp: str = DEV_K_AGENT_MCP        # agent -> control plane MCP server (Bearer); the agent-side MCP token lives in mcp_servers.json
     k_agent_jobs: str = DEV_K_AGENT_JOBS      # agent -> control plane jobs router (Bearer); the agent-side jobs token lives in jobs_servers.json
-    k_hub_to_gateway: str = DEV_K_HUB_TO_GATEWAY    # control plane -> gateway (ops API HMAC)
+    k_panel_to_back: str = DEV_K_PANEL_TO_BACK    # control plane -> gateway-back (REST HMAC, docs/13 §5.5)
+    k_back_to_panel: str = DEV_K_BACK_TO_PANEL    # gateway-back -> control plane (action webhook HMAC, docs/13 §5.6)
     systems: dict[str, SystemConfig] = field(default_factory=dict)  # sole source of system config (docs/10 §3)
     jobs_webhook_secrets: dict[str, str] = field(default_factory=dict)  # job server -> relay edge secret (docs/12 §7.6); empty disables the relay edge
     default_bind_system: str = "hr"  # system used when /oauth/bind gets no explicit system param
@@ -107,17 +105,15 @@ class Settings:
     vault_key: str = DEV_VAULT_KEY
     pending_ttl: int = 1800
     notice_interval: int = 600  # rate limit for "account unavailable" / reauth notices
-    daily_token_quota: int = 0  # per-user tokens per day; 0 = unlimited (docs/05 §12.4)
     executing_retry_after: int = 30
     bind_pending_ttl: int = 1800
     ticket_ttl: int = 600  # one-shot oauth ticket lifetime (renamed from bind_session_ttl, docs/10 §5)
-    reconcile_interval: float = 30.0  # webhook-loss patrol cadence (docs/05 §5.5); 0 disables
-    background: bool = True  # start background loops (outbox, inbox consumers, maintenance)
+    background: bool = True  # start background loops (inbox consumers, maintenance)
 
     def __post_init__(self):
         self.hub_public_url = self.hub_public_url.rstrip("/")
         self.agent_api_url = self.agent_api_url.rstrip("/")
-        self.gateway_api_url = self.gateway_api_url.rstrip("/")
+        self.back_api_url = self.back_api_url.rstrip("/")
         self.oauth_redirect_uri = self.oauth_redirect_uri or f"{self.hub_public_url}/oauth/callback"
         if not self.systems:
             raise ValueError("settings.systems is empty; set OAUTH_SYSTEMS_JSON (docs/10 §3, fail fast)")
@@ -130,14 +126,11 @@ class Settings:
         from common.env import load_env
         load_env()
         env = {
-            "db_path": "DB_PATH", "agent_api_url": "AGENT_API_URL", "gateway_api_url": "GATEWAY_API_URL",
+            "db_path": "DB_PATH", "agent_api_url": "AGENT_API_URL", "back_api_url": "BACK_API_URL",
             "hub_public_url": "HUB_PUBLIC_URL", "k_to_agent": "K_TO_AGENT",
-            "k_agent_to_hub": "K_AGENT_TO_HUB", "k_gateway_to_hub": "K_GATEWAY_TO_HUB",
             "k_agent_mcp": "K_AGENT_MCP", "k_agent_jobs": "K_AGENT_JOBS",
-            "k_hub_to_gateway": "K_HUB_TO_GATEWAY",
+            "k_panel_to_back": "K_PANEL_TO_BACK", "k_back_to_panel": "K_BACK_TO_PANEL",
             "oauth_redirect_uri": "OAUTH_REDIRECT_URI", "vault_key": "VAULT_KEY",
-            "reconcile_interval": "RECONCILE_INTERVAL",
-            "daily_token_quota": "DAILY_TOKEN_QUOTA",
             "default_bind_system": "DEFAULT_BIND_SYSTEM",
         }
         types = {f.name: f.type for f in fields(cls)}

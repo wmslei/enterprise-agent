@@ -176,8 +176,10 @@ def create_chat_router(settings) -> APIRouter:
         ws_conn = _Conn(websocket)
         await adapter._add(uid, ws_conn)
 
-        binding = await adapter.hub.bindings.get_active(conn, adapter.name, uid)
-        await ws_conn.push({"kind": "ready", "channel_user_id": uid, "bound": binding is not None})
+        # Binding state lives in gateway-back now (docs/13 §4); the ready frame
+        # asks back over its signed REST endpoint.
+        bound = await adapter.hub.back_outbox.binding_status(adapter.name, uid)
+        await ws_conn.push({"kind": "ready", "channel_user_id": uid, "bound": bound})
 
         # Step 3: replay missed messages.
         last_seen = hello.get("last_seen_id")

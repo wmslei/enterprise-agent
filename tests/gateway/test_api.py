@@ -1,21 +1,30 @@
-"""C3 ops API: signature enforcement and endpoint behavior over HTTP."""
+"""C3 ops API (back -> front): signature enforcement and endpoint behavior."""
 
 import json
-import re
 
 import pytest
 
 from common import signing
-from gateway import bindings, db
+from gateway import conversations, db
 from gateway.adapters.base import ChannelInbound
 
-from tests.gateway.conftest import FakeAdapter, K_HUB, signed_headers
+from tests.gateway.conftest import FakeAdapter, K_BACK_TO_FRONT, signed_headers
 
 pytestmark = pytest.mark.anyio
 
 
 def _body(obj: dict) -> bytes:
     return json.dumps(obj).encode()
+
+
+def _post(client, path, obj, key=K_BACK_TO_FRONT):
+    body = _body(obj)
+    return client.post(path, content=body, headers=signed_headers(key, body))
+
+
+def _put(client, path, obj, key=K_BACK_TO_FRONT):
+    body = _body(obj)
+    return client.put(path, content=body, headers=signed_headers(key, body))
 
 
 async def test_unsigned_messages_rejected(client):
@@ -32,68 +41,78 @@ async def test_wrong_key_rejected(client):
     assert r.status_code == 401
 
 
-async def _bind_via_guide(hub, fake, uid="alice", agent="au_1"):
-    await hub.on_inbound(ChannelInbound(
-        channel="simple_chat", channel_user_id=uid, channel_message_id="cm1",
-        conversation_ref=f"chat:{uid}", scope="direct", text="hi", metadata={}))
-    return re.search(r"state=([\w-]+)", fake.texts()[0]).group(1)
-
-
-async def test_messages_end_to_end(client, hub, conn):
+async def test_messages_push_to_target(client, hub):
     fake = FakeAdapter("simple_chat")
     hub.register(fake)
-    state = await _bind_via_guide(hub, fake)
-
-    body = _body({"state": state, "agent_user_id": "au_1",
-                  "display": {"name": "Alice", "department": None}})
-    r = await client.post("/bindings/confirm", content=body, headers=signed_headers(K_HUB, body))
-    assert r.status_code == 200 and r.json() == {"bound": True}
-
-    body = _body({"msg_id": "m1", "to": "au_1",
-                  "message": {"type": "text", "text": "hello"},
-                  "delivery": {"mode": "push", "must_deliver": False}})
-    r = await client.post("/messages", content=body, headers=signed_headers(K_HUB, body))
+    obj = {"msg_id": "m1", "to": "au_1",
+           "message": {"type": "text", "text": "hello"},
+           "delivery": {"mode": "push", "must_deliver": False},
+           "targets": [{"channel": "simple_chat", "channel_user_id": "alice"}]}
+    r = await _post(client, "/messages", obj)
     assert r.status_code == 200
     resp = r.json()
     assert resp["status"] == "delivered"
     assert resp["msg_id"] == "m1"
     assert resp["message_ref"].startswith("mr_")
     assert resp["deliveries"][0]["channel"] == "simple_chat"
+    assert fake.texts() == ["hello"]
 
-    # update through the API
-    body = _body({"seq": 2, "message": {"type": "text", "text": "hello v2"}})
-    r = await client.put(f"/messages/{resp['message_ref']}", content=body,
-                         headers=signed_headers(K_HUB, body))
+    # update through the API (initial send occupies seq=1)
+    r = await _put(client, f"/messages/{resp['message_ref']}",
+                   {"seq": 2, "message": {"type": "text", "text": "hello v2"}})
     assert r.status_code == 200 and r.json() == {"applied": True}
 
 
-async def test_messages_no_binding_404(client, hub):
-    body = _body({"msg_id": "m1", "to": "ghost", "message": {"type": "text", "text": "hi"}})
-    r = await client.post("/messages", content=body, headers=signed_headers(K_HUB, body))
-    assert r.status_code == 404
-    assert r.json()["error"]["details"]["reason"] == "no_binding"
-
-
-async def test_unbind_endpoint(client, hub, conn):
+async def test_messages_idempotent_msg_id(client, hub):
     fake = FakeAdapter("simple_chat")
     hub.register(fake)
-    state = await _bind_via_guide(hub, fake, uid="alice")
-    body = _body({"state": state, "agent_user_id": "au_1", "display": {"name": "Alice"}})
-    r = await client.post("/bindings/confirm", content=body, headers=signed_headers(K_HUB, body))
+    obj = {"msg_id": "m1", "to": "au_1", "message": {"type": "text", "text": "hello"},
+           "targets": [{"channel": "simple_chat", "channel_user_id": "alice"}]}
+    r1 = await _post(client, "/messages", obj)
+    r2 = await _post(client, "/messages", obj)
+    assert r1.json() == r2.json()
+    assert len(fake.sent) == 1  # cached response, no second delivery
+
+
+async def test_messages_reply_mode_uses_conversation(client, hub, conn):
+    fake = FakeAdapter("simple_chat")
+    hub.register(fake)
+    cid = await conversations.upsert(conn, "simple_chat", "alice", "chat:alice", "direct", {})
+    obj = {"msg_id": "m1", "to": "au_1", "message": {"type": "text", "text": "hi"},
+           "context": {"conversation_id": cid},
+           "delivery": {"mode": "reply", "must_deliver": False},
+           "targets": [{"channel": "simple_chat", "channel_user_id": "alice"}]}
+    r = await _post(client, "/messages", obj)
+    assert r.json()["status"] == "delivered"
+    assert fake.sent[0][0].conversation_ref == "chat:alice"
+
+
+async def test_messages_no_target_fails(client, hub):
+    obj = {"msg_id": "m1", "to": "ghost", "message": {"type": "text", "text": "hi"},
+           "targets": []}
+    r = await _post(client, "/messages", obj)
     assert r.status_code == 200
-    await bindings.create(conn, "chan_other", "uo", "au_1")
+    assert r.json()["status"] == "failed"
 
-    body = _body({"agent_user_id": "au_1", "channel": "simple_chat", "reason": "admin"})
-    r = await client.post("/bindings/unbind", content=body, headers=signed_headers(K_HUB, body))
+
+async def test_purge_conversations(client, hub, conn):
+    await conversations.upsert(conn, "simple_chat", "alice", "chat:alice", "direct", {})
+    r = await _post(client, "/conversations/purge",
+                    {"channel": "simple_chat", "channel_user_id": "alice"})
     assert r.status_code == 200
-    assert r.json() == {"remaining_bindings": 1}
-
-    body = _body({"agent_user_id": "au_1", "channel": None, "reason": "offboarding"})
-    r = await client.post("/bindings/unbind", content=body, headers=signed_headers(K_HUB, body))
-    assert r.json() == {"remaining_bindings": 0}
+    assert r.json()["removed"] == 1
 
 
-async def test_confirm_unknown_state_404(client):
-    body = _body({"state": "bogus", "agent_user_id": "au_1", "display": {"name": "X"}})
-    r = await client.post("/bindings/confirm", content=body, headers=signed_headers(K_HUB, body))
-    assert r.status_code == 404
+async def test_inbound_enqueues_to_back(client, hub, conn):
+    """Inbound messages are queued for gateway-back, not answered by the front."""
+    await hub.on_inbound(ChannelInbound(
+        channel="simple_chat", channel_user_id="alice", channel_message_id="cm1",
+        conversation_ref="chat:alice", scope="direct", text="hi", metadata={}))
+    rows = await db.fetchall(conn, "SELECT route_key, type, data_json FROM hub_outbox")
+    assert len(rows) == 1
+    assert rows[0]["route_key"] == "simple_chat:alice"
+    assert rows[0]["type"] == "inbound.message"
+    data = json.loads(rows[0]["data_json"])
+    assert data["channel_user_id"] == "alice"
+    assert data["text"] == "hi"
+    assert data["conversation_id"].startswith("c_")

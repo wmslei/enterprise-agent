@@ -1,12 +1,16 @@
 """Deterministic approval workflows (docs/03 §9). No LLM is involved in any function here."""
 
 import json
+import logging
 from datetime import datetime
 
+from common.ids import new_id
 from control_plane import cards, db
 from control_plane.errors import AuthorizationLost, InternalError, Unavailable
 from control_plane.systems import SYSTEM_OA
 from common import clock
+
+log = logging.getLogger("control_plane.approvals")
 
 TYPE = "approval_decision"
 ACTION_TEXT = {"approve": "同意", "reject": "拒绝"}
@@ -21,33 +25,42 @@ def context_from_action(c: dict) -> dict:
 
 
 async def issue_card(hub, uid: str, approval: dict, actions: list[str], origin: str, *, context: dict | None = None,
-                     comment: str | None = None, summary: str = "") -> str:
-    """Create a Pending Action and queue its confirm card, rendered only from `approval` (re-fetched data)."""
+                     comment: str | None = None, summary: str = "", run_id: str | None = None) -> str:
+    """Create a Pending Action and queue its confirm card via gateway-back.
+
+    `run_id` (docs/13 §7): run-originated cards are registered in back's run_cards
+    so the run's final text message is dropped when it only repeats the card.
+    """
     params = {"approval_id": approval["id"]}
     if comment:
         params["comment"] = comment
     token, old = await hub.pending.create(uid, TYPE, approval["id"], params, approval["version"], actions, origin)
     for o in old:
         if o["card_msg_id"]:
-            await hub.outbox.update(uid, o["card_msg_id"], cards.result("cancelled", "已被新的确认取代"))
+            await _update_card(hub, o, "cancelled", "已被新的确认取代")
     row = await hub.pending.get(token)
     card = cards.approval_card(approval, token, actions, row["expires_at"], comment, summary)
-    msg_id = await hub.outbox.send(uid, card, context, mode="reply" if context else "push")
+    msg_id = new_id("msg")
+    payload = {"msg_id": msg_id, "to": uid, "message": card, "context": context,
+               "delivery": {"mode": "reply" if context else "push", "must_deliver": False}}
+    if run_id:
+        payload["run_id"] = run_id
+    status, _ = await hub.back.send(payload)
+    if status not in (200, 202):
+        log.warning("back rejected card for %s: http %s", uid, status)
     await hub.pending.set_card(row["token_hash"], msg_id)
     return token
 
 
 async def _update_card(hub, row, status: str, text: str) -> None:
     if row["card_msg_id"]:
-        await hub.outbox.update(row["agent_user_id"], row["card_msg_id"], cards.result(status, text))
+        await hub.back.update_message(row["agent_user_id"], row["card_msg_id"], cards.result(status, text))
 
 
 # --- approval.created -----------------------------------------------------------
 
 
 async def on_created(hub, uid: str, data: dict) -> None:
-    if await hub.identity.status(uid) != "active":
-        return
     try:
         approval = await hub.systems.for_user(uid, SYSTEM_OA).get_approval(data["approval_id"])
     except AuthorizationLost:
@@ -93,7 +106,7 @@ async def on_changed(hub, uid: str, data: dict) -> None:
             text = "申请已被撤回"
         else:
             op = await hub.identity.by_external_uid(SYSTEM_OA, data["operator_uid"])
-            who = "你" if op == uid else ((await hub.identity.get(op))["display_name"] if op else "其他人")
+            who = "你" if op == uid else ((await hub.identity.display_name(op)) if op else "其他人")
             text = f"已由{who or '其他人'}处理"
         await _update_card(hub, row, "cancelled", text)
 
@@ -102,8 +115,6 @@ async def on_changed(hub, uid: str, data: dict) -> None:
         return
     external = await hub.identity.external_uid(uid, SYSTEM_OA)
     if data["applicant_uid"] != external or data["operator_uid"] == external:
-        return
-    if await hub.identity.status(uid) != "active":
         return
     try:
         approval = await hub.systems.for_user(uid, SYSTEM_OA).get_approval(data["approval_id"])
@@ -114,7 +125,7 @@ async def on_changed(hub, uid: str, data: dict) -> None:
         await hub.audit.write(uid, "workflow", "approval.fetch_denied", data["approval_id"])
         return
     op = await hub.identity.by_external_uid(SYSTEM_OA, data["operator_uid"])
-    who = (await hub.identity.get(op))["display_name"] if op else ""
+    who = (await hub.identity.display_name(op)) if op else ""
     verb = "同意" if data["status"] == "approved" else "拒绝"
     title = approval.get("title") or data["approval_id"]
     await hub.reply(uid, f"你提交的《{title}》已由{who or '其他人'}{verb}。")
@@ -132,8 +143,6 @@ async def on_action(hub, uid: str, data: dict) -> None:
         return
     if row["agent_user_id"] != uid:
         await hub.audit.write(uid, "user", "security.token_owner_mismatch", row["token_hash"][:12])
-        return
-    if await hub.identity.status(uid) != "active":
         return
     status = row["status"]
     if status in ("executed", "executing"):

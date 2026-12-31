@@ -3,12 +3,12 @@
 import asyncio
 import logging
 
-from control_plane import db
-from control_plane.errors import Unavailable
+from gateway_back import db
+from gateway_back.errors import Unavailable
 from common import clock
 from common.ids import new_id
 
-log = logging.getLogger("control_plane")
+log = logging.getLogger("gateway_back")
 
 
 class Sessions:
@@ -46,7 +46,7 @@ class Sessions:
         """Drop the user's session (compliance: disable/unbind must delete history).
 
         The agent answers 409 while a run is active; retry with backoff, then give up
-        (the run ends soon and the next lifecycle event retries; audit records failures).
+        (the run ends soon and the next lifecycle event retries; log records failures).
         """
         session_id = await self.get(agent_user_id)
         if not session_id:
@@ -64,7 +64,5 @@ class Sessions:
                 return
             if status in (409, 503) and attempt < 3:  # busy run or agent unreachable: retry
                 continue
-            await self.hub.audit.write(agent_user_id, "hub", "session.delete_failed", session_id,
-                                       {"status": status})
             log.warning("session delete for %s failed: http %s", agent_user_id, status)
             return

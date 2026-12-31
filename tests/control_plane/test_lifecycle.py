@@ -1,8 +1,15 @@
+"""Lifecycle tests (docs/13 §5.5a): disable/enable events from the internal
+system. The panel runs the local part (card retirement, vault revocation) and
+pushes the authoritative status to gateway-back; on re-enable it re-prompts
+per-system reauth. Session deletion and inbound gating live in back."""
+
 import pytest
 
 from control_plane import db
 
 pytestmark = pytest.mark.anyio
+
+CREATED = {"approval_id": "ap_1001", "version": 1, "approver_uid": "lisi", "applicant_uid": "zhangsan"}
 
 
 async def count(env, where="1=1"):
@@ -15,47 +22,48 @@ async def disable(env, uid):
     await env.settle()
 
 
-async def test_disable_revokes_supersedes_and_deletes_session(env):
+async def test_disable_retires_cards_revokes_and_pushes_back(env):
     await env.bind("lisi")
     uid = env.users["lisi"]
-    await env.webhook("oa", "approval.created",
-                      {"approval_id": "ap_1001", "version": 1, "approver_uid": "lisi",
-                       "applicant_uid": "zhangsan"})
+    await env.webhook("oa", "approval.created", CREATED)
     await env.settle()
-    await env.message("lisi", "你好")
-    await env.settle()
-    assert env.agent.messages  # a session exists and received the message
+    assert env.conn.cards(uid)  # a confirm card exists
     await disable(env, "lisi")
-    assert await env.hub.identity.status(uid) == "disabled"
     assert await env.hub.vault.status(uid, "oa") == "revoked"
     assert [r["status"] for r in await db.fetchall(
         env.hub.conn, "SELECT status FROM pending_actions")] == ["superseded"]
-    assert env.agent.deleted  # the agent session was deleted
-    assert "账号已停用，此确认已失效" in "".join(env.conn.texts(uid))
+    assert "账号已停用，此确认已失效" in str(env.conn.updates[-1][1]["message"])
+    assert env.conn.lifecycle_calls == [{"agent_user_id": uid, "status": "disabled",
+                                         "reason": "user_disabled"}]
 
 
-async def test_disabled_user_gets_notice_rate_limited(env, advance):
+async def test_disable_survives_back_push_failure(env, monkeypatch):
+    """back is the source of truth: a failed push must not leave the user active
+    silently — the handler raises so the inbox row fails and retries."""
+    from control_plane.errors import Unavailable
+
     await env.bind("lisi")
-    uid = env.users["lisi"]
-    await disable(env, "lisi")
-    for _ in range(3):
-        await env.message("lisi", "在吗")
+    monkeypatch.setattr(env.hub.back, "lifecycle_status",
+                        lambda payload: _raise(Unavailable("down"), payload))
+    r = await env.webhook("oa", "user.disabled", {"uid": "lisi"})
+    assert r.status_code == 202
     await env.settle()
-    assert env.conn.texts(uid).count("账号不可用，请联系管理员。") == 1
-    assert env.agent.messages == []  # nothing reaches the agent while disabled
-    advance(env.hub.s.notice_interval + 1)
-    await env.message("lisi", "在吗")
-    await env.settle()
-    assert env.conn.texts(uid).count("账号不可用，请联系管理员。") == 2
+    rows = await db.fetchall(env.hub.conn, "SELECT status FROM inbox")
+    assert rows[0]["status"] == "failed"  # retried later, not silently dropped
 
 
-async def test_enable_sends_reauth_link(env):
+async def _raise(exc, *_a, **_k):
+    raise exc
+
+
+async def test_enable_pushes_active_and_reauth_per_system(env):
     await env.bind("lisi")
     uid = env.users["lisi"]
     await disable(env, "lisi")
     await env.webhook("oa", "user.enabled", {"uid": "lisi"})
     await env.settle()
-    assert await env.hub.identity.status(uid) == "active"
+    assert env.conn.lifecycle_calls[-1] == {"agent_user_id": uid, "status": "active",
+                                            "reason": "user_enabled"}
     assert any("/oauth/reauth?ticket=" in t for t in env.conn.texts(uid))
     assert await env.hub.vault.status(uid, "oa") == "revoked"  # re-authorization still required
 
@@ -63,20 +71,7 @@ async def test_enable_sends_reauth_link(env):
 async def test_disable_is_idempotent_and_unknown_user_ignored(env):
     await env.bind("lisi")
     await disable(env, "lisi")
-    await disable(env, "lisi")
-    await disable(env, "nobody")
+    r = await env.webhook("oa", "user.disabled", {"uid": "nobody"})  # no mapping -> ignored
+    assert r.status_code == 202
+    await env.settle()
     assert await count(env, "audit_log WHERE action='agent_user.disabled'") == 1
-
-
-async def test_binding_removal_deletes_session_when_no_bindings_left(env):
-    await env.bind("lisi")
-    uid = env.users["lisi"]
-    await env.message("lisi", "你好")
-    await env.settle()
-    assert env.agent.messages
-    # binding.removed is a gateway event; remaining_bindings=0 means the last channel is gone
-    await env.webhook("gateway", "binding.removed",
-                      {"agent_user_id": uid, "channel": "feishu", "reason": "offboarding",
-                       "remaining_bindings": 0})
-    await env.settle()
-    assert env.agent.deleted

@@ -37,18 +37,18 @@ class StubJobsClient:
         self.status_calls: list[tuple] = []
         self.statuses: dict[str, object] = {}  # out_job_id -> response dict | Exception
 
-    async def kinds(self, session_id, run_id):
+    async def kinds(self, session_id, run_id, agent_user_id=None):
         if self.kinds_error:
             raise self.kinds_error
         return self.kinds_list
 
-    async def submit(self, session_id, run_id, kind, args, job_id):
+    async def submit(self, session_id, run_id, kind, args, job_id, agent_user_id=None):
         self.submits.append((session_id, run_id, kind, args, job_id))
         if self.submit_error:
             raise self.submit_error
         return {"out_job_id": "oj_x"}
 
-    async def status(self, session_id, run_id, kind, out_job_id):
+    async def status(self, session_id, run_id, kind, out_job_id, agent_user_id=None):
         self.status_calls.append((session_id, run_id, kind, out_job_id))
         item = self.statuses.get(out_job_id, {"status": "running"})
         if isinstance(item, Exception):
