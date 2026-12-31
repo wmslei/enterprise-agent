@@ -8,36 +8,11 @@ import aiosqlite
 # nested tx() within the same task joins the outer transaction.
 
 SCHEMA = """
--- Mapping A: channel identity (channel, channel_user_id) <-> agent_user_id
-CREATE TABLE IF NOT EXISTS channel_bindings(
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  channel TEXT NOT NULL, channel_user_id TEXT NOT NULL, agent_user_id TEXT NOT NULL,
-  display_name TEXT NOT NULL DEFAULT '', priority INTEGER NOT NULL,
-  system TEXT,  -- internal system authorized at bind time (docs/10 §6.2, record-only)
-  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','unbound')),
-  created_at REAL NOT NULL, unbound_at REAL);
-CREATE UNIQUE INDEX IF NOT EXISTS uq_bindings_active
-  ON channel_bindings(channel, channel_user_id) WHERE status='active';
--- one agent_user may hold only one active binding per channel (docs/10 §5.1)
-CREATE UNIQUE INDEX IF NOT EXISTS uq_bindings_agent_active
-  ON channel_bindings(channel, agent_user_id) WHERE status='active';
-CREATE INDEX IF NOT EXISTS idx_bindings_user ON channel_bindings(agent_user_id, status, priority);
-
--- Binding states store only the SHA-256 hash; plaintext lives only in the link sent to the user.
-CREATE TABLE IF NOT EXISTS binding_states(
-  state_hash TEXT PRIMARY KEY, channel TEXT NOT NULL, channel_user_id TEXT NOT NULL,
-  created_at REAL NOT NULL, expires_at REAL NOT NULL, used_at REAL);
-CREATE INDEX IF NOT EXISTS idx_bind_states_identity ON binding_states(channel, channel_user_id, used_at);
-
-CREATE TABLE IF NOT EXISTS bind_throttle(
-  channel TEXT NOT NULL, channel_user_id TEXT NOT NULL, window_start REAL NOT NULL,
-  link_count INTEGER NOT NULL DEFAULT 0, notice_sent INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY(channel, channel_user_id));
-
--- Conversation routing table: conversation_id is handed to the control plane and returned on replies.
+-- Conversation routing table: conversation_id is handed to gateway-back and
+-- returned on replies. Front never stores agent_user_id (docs/13 §4).
 CREATE TABLE IF NOT EXISTS conversations(
   conversation_id TEXT PRIMARY KEY, channel TEXT NOT NULL, channel_user_id TEXT NOT NULL,
-  agent_user_id TEXT NOT NULL, conversation_ref TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'direct',
+  conversation_ref TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'direct',
   metadata_json TEXT NOT NULL DEFAULT '{}', created_at REAL NOT NULL, last_active_at REAL NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_conversations_ref
   ON conversations(channel, channel_user_id, conversation_ref);
@@ -57,13 +32,14 @@ CREATE TABLE IF NOT EXISTS message_deliveries(
 CREATE TABLE IF NOT EXISTS outbound_log(
   msg_id TEXT PRIMARY KEY, response_json TEXT NOT NULL, created_at REAL NOT NULL);
 
--- Events queued for the control-plane webhook; per agent_user strict FIFO (head-of-line blocking).
+-- Events queued for the gateway-back webhook; per route_key strict FIFO
+-- (head-of-line blocking). route_key = f"{channel}:{channel_user_id}" (docs/13 §5.1).
 CREATE TABLE IF NOT EXISTS hub_outbox(
-  seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE, agent_user_id TEXT NOT NULL,
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE, route_key TEXT NOT NULL,
   type TEXT NOT NULL, data_json TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','sent','dead')),
   attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at REAL NOT NULL, last_error TEXT, created_at REAL NOT NULL);
-CREATE INDEX IF NOT EXISTS idx_hub_outbox_user ON hub_outbox(agent_user_id, status, seq);
+CREATE INDEX IF NOT EXISTS idx_hub_outbox_user ON hub_outbox(route_key, status, seq);
 
 -- simple_chat adapter tables (docs/02 §9.2). `delivered` tracks whether an outbound
 -- message was ever pushed to a live connection, so reconnecting without last_seen_id

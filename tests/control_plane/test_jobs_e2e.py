@@ -5,10 +5,11 @@ which forwards to the real mock_internal task API. One process, four parts:
 
     user message → run → discovery + create_job → panel /jobs/submit
     → mock task → poll pass → terminal transition → re-entry delivery run
-    → message.completed → panel webhook → gateway outbox.
+    → message.completed (delivered to the user by gateway-back, out of scope here).
 
-The agent's emitter stays off (background=False); the delivery event is
-injected into the panel the same way test_inbox_outbox.py does.
+The agent's emitter stays off (background=False); post-split the panel no
+longer receives agent events (docs/13 §5.3), so the delivery assertion stops
+at the run event.
 """
 
 import json
@@ -33,7 +34,7 @@ CTX = {"conversation_id": "c_zhangsan", "reply_to": "m_seed_1", "channel_metadat
 async def e2e(env, tmp_path):
     await env.bind("zhangsan")
     agent_uid = env.users["zhangsan"]
-    session_id = await env.hub.sessions.ensure(agent_uid)
+    session_id = f"sess_{agent_uid}"  # opaque to agent_core; back owns sessions now
 
     agent_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=env.client.app),
                                    base_url="http://hub")
@@ -64,7 +65,7 @@ async def test_e2e_job_full_cycle(e2e, advance):
 
     a.llm.script = [first, text("已提交，完成后通知你"), text("图片生成好了")]
     status, body = await a.runs.submit(session_id, AgentMessageIn(
-        text="帮我生成一张猫的图片", idempotency_key="k1", context=CTX))
+        text="帮我生成一张猫的图片", idempotency_key="k1", context=CTX, agent_user_id=agent_uid))
     assert status == 202
     await a.runs.drain()
 
@@ -100,19 +101,14 @@ async def test_e2e_job_full_cycle(e2e, advance):
     d = deliveries[0]
     assert d["status"] == "succeeded" and d["session_id"] == session_id
     assert result["url"] in d["input_text"] and job["job_id"] in d["input_text"]
-    assert json.loads(d["context_json"]) == CTX  # origin context reused (§6)
+    # origin context reused (§6), plus the agent_user_id the queue stores alongside
+    assert json.loads(d["context_json"]) == {**CTX, "agent_user_id": agent_uid}
 
-    # 4) the delivery run's reply carries the context; injected into the panel it
-    #    reaches the user through the gateway outbox
+    # 4) the delivery run's reply carries the context (gateway-back delivers it)
     evs = await agent_db.fetchall(a.conn, "SELECT type, payload_json FROM run_events "
                                           "WHERE run_id=? ORDER BY seq", (d["run_id"],))
     mc = [json.loads(r["payload_json"]) for r in evs if r["type"] == "message.completed"]
-    assert len(mc) == 1 and mc[0]["context"] == CTX
-    r = await env.agent_event("message.completed", mc[0], session_id=session_id,
-                              run_id=d["run_id"])
-    assert r.status_code == 202
-    await env.settle()
-    assert env.conn.texts(agent_uid) == ["图片生成好了"]
+    assert len(mc) == 1 and mc[0]["context"] == {**CTX, "agent_user_id": agent_uid}
 
 
 async def test_e2e_failed_task_delivers_failure(e2e, advance):
@@ -124,7 +120,7 @@ async def test_e2e_failed_task_delivers_failure(e2e, advance):
 
     a.llm.script = [first, text("已提交"), text("任务失败了")]
     status, body = await a.runs.submit(session_id, AgentMessageIn(
-        text="再来一张", idempotency_key="k1", context=CTX))
+        text="再来一张", idempotency_key="k1", context=CTX, agent_user_id=agent_uid))
     assert status == 202
     await a.runs.drain()
 

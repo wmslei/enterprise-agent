@@ -54,10 +54,13 @@ uv run uvicorn mock_internal.app:app_factory --factory --port 8001   # 管理页
 # 控制面（业务层：身份绑定、vault、事件路由；默认 LLM 无关）
 uv run uvicorn control_plane.app:app_factory --factory --port 8003
 
+# gateway-back（业务路由层：绑定状态机/会话/配额/出入站，docs/13）
+uv run uvicorn gateway_back.app:app_factory --factory --port 8004
+
 # Agent 执行面（默认 LLM_PROVIDER=mock 可无 key 演示；配置 .env 中 LLM_PROVIDER=openai_compat + key 后使用真实模型）
 uv run uvicorn agent_core.app:app_factory --factory --port 8000
 
-# 网关模块（simple_chat 渠道；核心与客户端都通过它收发消息）
+# 网关模块 front（simple_chat 渠道；客户端通过它收发消息）
 uv run uvicorn gateway.app:app_factory --factory --port 8002
 
 uv run pytest                # 运行测试

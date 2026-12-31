@@ -1,17 +1,21 @@
-"""Delivery of gateway->control-plane events: hub_outbox with signing, backoff retry,
-and strict per-agent_user FIFO (docs/02 §5.3, contracts §2.2/§2.4/§3)."""
+"""Delivery of gateway-front -> gateway-back events: hub_outbox with signing,
+backoff retry, and strict per-route_key FIFO (docs/13 §5.1).
+
+route_key = f"{channel}:{channel_user_id}" keeps one user's events ordered even
+across channels. Unrecoverable events are dead-lettered with one throttled
+plain-text apology through the channel adapters (docs/05 §4.2).
+"""
 
 import asyncio
 import json
 import logging
-from datetime import datetime, timezone
 
 import httpx
 
 from common import clock, signing
 from common.ids import new_id
 
-from gateway import bindings, db
+from gateway import db
 
 log = logging.getLogger("gateway")
 
@@ -21,18 +25,18 @@ DEAD_NOTICE_WINDOW = 600.0  # at most one dead-letter notice per user per 10 min
 DEAD_NOTICE_TEXT = "服务暂时不可用，请稍后再试。"
 
 
-def _iso(ts: float) -> str:
-    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+def route_key_of(channel: str, channel_user_id: str) -> str:
+    return f"{channel}:{channel_user_id}"
 
 
-class HubOutbox:
+class BackOutbox:
     def __init__(self, settings, conn, http: httpx.AsyncClient | None = None):
         self.s = settings
         self.conn = conn
         self.http = http  # injectable for tests; created lazily otherwise
         self.hub = None   # set by GatewayHub; enables the dead-letter fallback
         self._kick = asyncio.Event()
-        self._dead_notices: dict[str, float] = {}  # agent_user_id -> last notice ts
+        self._dead_notices: dict[str, float] = {}  # route_key -> last notice ts
 
     async def _client(self) -> httpx.AsyncClient:
         if self.http is None:
@@ -46,15 +50,18 @@ class HubOutbox:
 
     # --- enqueue -----------------------------------------------------------------
 
-    async def enqueue(self, agent_user_id: str, event_type: str, data: dict) -> str:
-        assert isinstance(agent_user_id, str) and agent_user_id
+    async def enqueue(self, route_key: str, event_type: str, data) -> str:
+        """Queue one front -> back event. `data` is a dict or a pydantic model."""
+        assert isinstance(route_key, str) and route_key
+        if not isinstance(data, dict):
+            data = data.model_dump(mode="json")
         event_id = new_id("evt")
         async with db.tx(self.conn):
             await db.run(
                 self.conn,
-                "INSERT INTO hub_outbox(event_id,agent_user_id,type,data_json,next_attempt_at,created_at) "
+                "INSERT INTO hub_outbox(event_id,route_key,type,data_json,next_attempt_at,created_at) "
                 "VALUES(?,?,?,?,?,?)",
-                event_id, agent_user_id, event_type, json.dumps(data, ensure_ascii=False),
+                event_id, route_key, event_type, json.dumps(data, ensure_ascii=False),
                 clock.now(), clock.now())
         self._kick.set()
         return event_id
@@ -62,22 +69,22 @@ class HubOutbox:
     # --- delivery ------------------------------------------------------------------
 
     async def process_due(self) -> int:
-        """One pass over all users. Returns the number of rows that reached a final state."""
-        rows = await db.fetchall(self.conn, "SELECT DISTINCT agent_user_id FROM hub_outbox WHERE status='pending'")
+        """One pass over all route keys. Returns the number of rows that reached a final state."""
+        rows = await db.fetchall(self.conn, "SELECT DISTINCT route_key FROM hub_outbox WHERE status='pending'")
         done = 0
         for r in rows:
-            done += await self._drain_user(r["agent_user_id"])
+            done += await self._drain_route(r["route_key"])
         return done
 
-    async def _drain_user(self, uid: str) -> int:
+    async def _drain_route(self, route_key: str) -> int:
         done = 0
         while True:
             row = await db.fetchone(
                 self.conn,
-                "SELECT * FROM hub_outbox WHERE agent_user_id=? AND status='pending' ORDER BY seq LIMIT 1",
-                (uid,))
+                "SELECT * FROM hub_outbox WHERE route_key=? AND status='pending' ORDER BY seq LIMIT 1",
+                (route_key,))
             if not row or row["next_attempt_at"] > clock.now():
-                return done  # head-of-line blocking keeps per-user order
+                return done  # head-of-line blocking keeps per-route order
             outcome = await self._attempt(row)
             if outcome != "retry":
                 if outcome in ("sent", "dead"):
@@ -88,15 +95,14 @@ class HubOutbox:
         envelope = {
             "event_id": row["event_id"],
             "type": row["type"],
-            "ts": _iso(clock.now()),
+            "ts": clock.now_iso(),
             "data": json.loads(row["data_json"]),
         }
         raw = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode()
         headers = {"Content-Type": "application/json",
-                   **signing.make_headers(self.s.k_gateway_to_hub, raw)}
-        url = self.s.gateway_webhook
+                   **signing.make_headers(self.s.k_front_to_back, raw)}
         try:
-            r = await (await self._client()).post(url, content=raw, headers=headers)
+            r = await (await self._client()).post(self.s.back_webhook, content=raw, headers=headers)
         except httpx.HTTPError as e:
             return await self._retry(row, type(e).__name__)
         if 200 <= r.status_code < 300:
@@ -123,35 +129,33 @@ class HubOutbox:
             await db.run(self.conn, "UPDATE hub_outbox SET status='dead', attempts=?, last_error=? WHERE seq=?",
                          attempts, error, row["seq"])
         log.error("hub_outbox event %s dead: %s", row["event_id"], error)
-        await self._notify_dead(row["agent_user_id"])
+        await self._notify_dead(row["route_key"])
         return "dead"
 
-    async def _notify_dead(self, agent_user_id: str) -> None:
-        """Dead-letter fallback (docs/05 §4.2): never drop a message silently.
-
-        Sends one plain-text apology through whatever adapters the user has active,
-        rate-limited to one notice per user per window.
-        """
+    async def _notify_dead(self, route_key: str) -> None:
+        """Dead-letter fallback: never drop a message silently. The event data
+        carries channel/channel_user_id (docs/13 §5.1), throttled per route."""
         if self.hub is None:
             return
         now = clock.now()
-        last = self._dead_notices.get(agent_user_id)
+        last = self._dead_notices.get(route_key)
         if last is not None and now - last < DEAD_NOTICE_WINDOW:
             return
-        self._dead_notices[agent_user_id] = now
+        self._dead_notices[route_key] = now
+        try:
+            channel, channel_user_id = route_key.split(":", 1)
+        except ValueError:
+            return
+        adapter = self.hub.adapters.get(channel)
+        if adapter is None:
+            return
         from common.models import TextMessage
         from gateway.adapters.base import ChannelTarget
-        rows = await bindings.list_active(self.conn, agent_user_id)
-        for r in rows:
-            adapter = self.hub.adapters.get(r["channel"])
-            if adapter is None:
-                continue
-            try:
-                await adapter.send(
-                    ChannelTarget(channel_user_id=r["channel_user_id"]),
-                    TextMessage(type="text", text=DEAD_NOTICE_TEXT))
-            except Exception:
-                log.warning("dead-letter notice failed for %s on %s", agent_user_id, r["channel"], exc_info=True)
+        try:
+            await adapter.send(ChannelTarget(channel_user_id=channel_user_id),
+                               TextMessage(type="text", text=DEAD_NOTICE_TEXT))
+        except Exception:
+            log.warning("dead-letter notice failed on %s", channel, exc_info=True)
 
     async def run_forever(self, interval: float = 0.5) -> None:
         while True:

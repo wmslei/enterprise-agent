@@ -1,12 +1,19 @@
-"""Inbound normalization: rate limiting, dedupe, mapping-A lookup, and the
-message.received / binding guidance split (docs/02 §5)."""
+"""Inbound normalization: rate limiting, dedupe, conversation records, and
+hand-off to gateway-back (docs/13 §5.1).
+
+The front is the only module that interprets channel payloads; binding state,
+the disabled gate and the quota live in gateway-back now, so every accepted
+message becomes one ``inbound.message`` event on the front -> back outbox.
+"""
 
 import logging
 
 from common import clock
 from common.ids import new_id
+from common.models import InboundMessage
 
-from gateway import bindings, conversations, db
+from gateway import conversations, db
+from gateway.back_client import route_key_of
 
 log = logging.getLogger("gateway")
 
@@ -55,40 +62,30 @@ class Inbound:
             return
 
         # Dedupe on (channel, channel_message_id)
+        message_id = new_id("m")
         inserted = await db.run(
             self.conn,
             "INSERT OR IGNORE INTO inbound_dedupe(channel,channel_message_id,message_id,created_at) VALUES(?,?,?,?)",
-            ib.channel, ib.channel_message_id, new_id("m"), clock.now())
+            ib.channel, ib.channel_message_id, message_id, clock.now())
         if not inserted:
             return  # duplicate delivery from the channel
 
-        binding = await bindings.get_active(self.conn, ib.channel, ib.channel_user_id)
-        if binding is None:
-            await self.hub.binding_flow.guide(ib.channel, ib.channel_user_id, ib.conversation_ref)
-            return
-
-        metadata = dict(ib.metadata or {})
-        if binding["system"]:  # record-only (docs/10 §6.2)
-            metadata.setdefault("bound_system", binding["system"])
         conversation_id = await conversations.upsert(
-            self.conn, ib.channel, ib.channel_user_id, binding["agent_user_id"],
-            ib.conversation_ref, ib.scope, metadata)
-        message_id = (await db.fetchone(
-            self.conn, "SELECT message_id FROM inbound_dedupe WHERE channel=? AND channel_message_id=?",
-            (ib.channel, ib.channel_message_id)))["message_id"]
+            self.conn, ib.channel, ib.channel_user_id,
+            ib.conversation_ref, ib.scope, dict(ib.metadata or {}))
 
-        await self.hub.hub_outbox.enqueue(binding["agent_user_id"], "message.received", {
-            "agent_user_id": binding["agent_user_id"],
-            "message_id": message_id,
-            "context": {
-                "conversation_id": conversation_id,
-                "reply_to": None,
-                "scope": ib.scope,
-                "channel_metadata": ib.metadata,
-            },
-            "content": ib.text,
-            "attachments": [],
-        })
+        event = InboundMessage(
+            channel=ib.channel,
+            channel_user_id=ib.channel_user_id,
+            conversation_id=conversation_id,
+            conversation_ref={"ref": ib.conversation_ref} if ib.conversation_ref else {},
+            text=ib.text,
+            message_id=message_id,
+            idempotency_key=message_id,
+            metadata=dict(ib.metadata or {}),
+        )
+        await self.hub.back_outbox.enqueue(route_key_of(ib.channel, ib.channel_user_id),
+                                           "inbound.message", event)
 
     async def _too_fast(self, ib) -> None:
         adapter = self.hub.adapters.get(ib.channel)

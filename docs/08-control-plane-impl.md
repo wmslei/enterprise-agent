@@ -10,6 +10,14 @@
 > `tools.py` 拆为 `tools/` 包、`bind_sessions` 更名 `oauth_tickets`、
 > 内部系统 webhook 拆为 `/webhooks/systems/{system}`、OAuth/api 地址
 > 统一由 `OAUTH_SYSTEMS_JSON` 提供。本文相关条目按此理解。
+>
+> **front/back 拆分注**（见 [13](13-gateway-back-split.md)）：身份映射 A 的引用、
+> 绑定、会话、用量、入站路由、outbox、对账已迁至 **gateway-back（:8004）**；
+> panel 删除 `inbound.py`/`consumers.py`/`reconcile.py`/`sessions.py`/`usage.py`/
+> `outbox.py`/`gateway_client.py`/`agent_client.py`。panel 保留：身份映射 B 与 OAuth、
+> approvals、pending_actions、lifecycle（本地部分 + 调 back）、系统适配器、MCP/jobs 面；
+> 调 back 经 `back_client.py`（`K_PANEL_TO_BACK`），接动作经 `/webhooks/back`
+> （`K_BACK_TO_PANEL`）。本文相关条目按此理解。
 
 ---
 

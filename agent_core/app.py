@@ -1,4 +1,3 @@
-import json
 from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, Depends, FastAPI, Request
@@ -78,16 +77,6 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None) -> 
                 await db.run(conn, f"DELETE FROM event_outbox WHERE run_id IN ({marks})", tuple(run_ids))
                 await db.run(conn, f"DELETE FROM runs WHERE run_id IN ({marks})", tuple(run_ids))
         return {"ok": True}
-
-    @command.get("/runs/{run_id}")
-    async def get_run(request: Request, run_id: str):
-        a: Agent = request.app.state.agent
-        row = await db.fetchone(a.conn, "SELECT * FROM runs WHERE run_id=?", (run_id,))
-        if not row:
-            raise ApiError(404, "not_found", "run not found")
-        out = dict(row)
-        out["context"] = json.loads(out.pop("context_json", "{}") or "{}")
-        return out
 
     @command.get("/runs/{run_id}/events")
     async def get_run_events(request: Request, run_id: str, after_seq: int = 0):

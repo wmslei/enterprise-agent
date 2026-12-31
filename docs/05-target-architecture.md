@@ -15,6 +15,12 @@
 > [10](10-multi-system.md)；本文"内部系统"相关条目按 oa/hr 两系统理解，
 > 新增终态事件 `run.authorization_required`（§5.4 同族，10 §7）。
 >
+> **front/back 拆分注**（2026-12，见 [13](13-gateway-back-split.md)）：panel 职责
+> 收窄为**纯业务层**（身份映射 B / OAuth / pending_actions / approvals / 系统适配器）。
+> 本文"控制面承担消息路由、身份映射、配额、会话"的部分已由 **gateway-back（:8004）**
+> 接管——13 取代本文 §4.2/§5 的相应职责描述；§5"控制面 ↔ agent"契约的对接方
+> 实为 gateway-back。网关拆为 front + back，见 [02](02-gateway.md) §13。
+>
 > 修订三（2026-12-21）：二次评审修正——
 > 身份边界回归（open_id 留在 gateway，中台只认 agent_user，§4.2）、
 > token 改为 run 启动时惰性签发（§5.1/§7.1，解决排队 vs TTL 缝隙）、
@@ -274,6 +280,10 @@ agent 自己管（修订六，取代修订四"队列归控制面"）。控制面
 排队中的消息。
 
 ## 5. 前端契约（控制面 ↔ agent）
+
+> **拆分注**（docs/13）：消息投递与事件接收方已改为 gateway-back（:8004）而非控制面；
+> `AgentMessageIn` 新增可选字段 `agent_user_id`（back 由自己的 channel_bindings 解析填入，
+> docs/13 §5.2）。本节契约形状不变。
 
 ### 5.1 消息投递与 session 生命周期：控制面 → agent
 

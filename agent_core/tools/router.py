@@ -86,7 +86,8 @@ class ToolRouter:
         return ToolRouter(self.registry.only(names), self._conns, self._routes, self._mcp_specs)
 
 
-async def open_tool_plane(agent, session_id: str, run_id: str, registry: Registry) -> ToolRouter:
+async def open_tool_plane(agent, session_id: str, run_id: str, registry: Registry,
+                          agent_user_id: str | None = None) -> ToolRouter:
     """Open every MCP server the tool plane knows about (in-memory registry,
     startup-loaded and periodically refreshed — docs/07 §5.1) in parallel,
     and return a router over `registry` (docs/07 §5.2).
@@ -100,7 +101,7 @@ async def open_tool_plane(agent, session_id: str, run_id: str, registry: Registr
     entries: list[MCPServerConfig] = agent.plane.servers
 
     async def _open(entry: MCPServerConfig):
-        conn = MCPConnection(agent.http, entry.url, entry.token, session_id, run_id)
+        conn = MCPConnection(agent.http, entry.url, entry.token, session_id, run_id, agent_user_id)
         await conn.initialize()
         return entry, conn, await conn.list_tools()
 

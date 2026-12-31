@@ -8,7 +8,7 @@ log = logging.getLogger("agent_core")
 # Development-only defaults. Always override outside local demos.
 # Key naming per docs/06 §6: per-direction secrets.
 DEV_K_TO_AGENT = "dev-only-to-agent-key"
-DEV_K_AGENT_TO_HUB = "dev-only-agent-to-hub-key"
+DEV_K_AGENT_TO_BACK = "dev-only-agent-to-back-key"
 
 # Neither tool plane has an env fallback: the MCP servers and the job servers
 # each come from one JSON registry file (docs/07 §5.1, docs/12 §7.1). Repo-root
@@ -20,13 +20,13 @@ _DEFAULT_JOBS_SERVERS_CONFIG = str(Path(__file__).resolve().parents[1] / "config
 @dataclass
 class Settings:
     db_path: str = "data/agent_core.db"
-    agent_webhook: str = "http://localhost:8003/webhooks/agent"  # full URL, posted as-is
+    agent_webhook: str = "http://localhost:8004/webhooks/agent"  # gateway-back, full URL posted as-is
     mcp_servers_config: str = _DEFAULT_MCP_SERVERS_CONFIG  # MCP registry file; "" disables the MCP plane
     mcp_refresh_interval: float = 60.0  # periodic re-read of the MCP registry (docs/07 §5.1)
     jobs_servers_config: str = _DEFAULT_JOBS_SERVERS_CONFIG  # job registry file; "" disables the job plane
     jobs_refresh_interval: float = 60.0  # periodic re-read of the job registry (docs/12 §7.1)
     k_to_agent: str = DEV_K_TO_AGENT          # inbound Bearer on the command plane
-    k_agent_to_hub: str = DEV_K_AGENT_TO_HUB  # event webhook HMAC
+    k_agent_to_back: str = DEV_K_AGENT_TO_BACK  # event webhook HMAC (docs/13 §5.3)
     llm_provider: str = "mock"
     llm_base_url: str = ""
     llm_api_key: str = ""
@@ -58,7 +58,7 @@ class Settings:
             "mcp_servers_config": "MCP_SERVERS_CONFIG", "mcp_refresh_interval": "MCP_REFRESH_INTERVAL",
             "jobs_servers_config": "JOBS_SERVERS_CONFIG", "jobs_refresh_interval": "JOBS_REFRESH_INTERVAL",
             "k_to_agent": "K_TO_AGENT",
-            "k_agent_to_hub": "K_AGENT_TO_HUB",
+            "k_agent_to_back": "K_AGENT_TO_BACK",
             "llm_provider": "LLM_PROVIDER", "llm_base_url": "LLM_BASE_URL",
             "llm_api_key": "LLM_API_KEY", "llm_model": "LLM_MODEL",
             "llm_temperature": "LLM_TEMPERATURE",
@@ -84,6 +84,6 @@ class Settings:
                 int(raw) if t is int else float(raw) if t is float else raw
             )
         s = cls(**kwargs)
-        if s.k_to_agent == DEV_K_TO_AGENT or s.k_agent_to_hub == DEV_K_AGENT_TO_HUB:
-            log.warning("using development default keys; set K_TO_AGENT / K_AGENT_TO_HUB before real use")
+        if s.k_to_agent == DEV_K_TO_AGENT or s.k_agent_to_back == DEV_K_AGENT_TO_BACK:
+            log.warning("using development default keys; set K_TO_AGENT / K_AGENT_TO_BACK before real use")
         return s

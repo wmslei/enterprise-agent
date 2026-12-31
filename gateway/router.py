@@ -1,5 +1,12 @@
 """Outbound: channel selection and delivery for POST /messages and
-PUT /messages/{ref} (docs/02 §7, contracts §5.1-5.2)."""
+PUT /messages/{ref} (docs/13 §5.1).
+
+Routing rules (docs/13 review decision): the front no longer resolves
+bindings. In reply mode a conversation_id hit routes unconditionally to that
+conversation; the resolved `targets` from gateway-back serve as fallback. In
+push mode targets are tried in order and the first success wins unless
+`must_deliver` is set.
+"""
 
 import json
 import logging
@@ -9,7 +16,7 @@ from common.errors import ApiError
 from common.ids import new_id
 from common.models import SendMessageResponse
 
-from gateway import bindings, conversations, db
+from gateway import conversations, db
 from gateway.adapters.base import ChannelTarget
 
 log = logging.getLogger("gateway")
@@ -27,11 +34,12 @@ class Router:
         cached = await db.fetchone(self.conn, "SELECT response_json FROM outbound_log WHERE msg_id=?",
                                    (req.msg_id,))
         if cached:
-            return SendMessageResponse.model_validate_json(cached["response_json"])
-
-        active = await bindings.list_active(self.conn, req.to)
-        if not active:
-            raise ApiError(404, "not_found", "user has no channel binding", {"reason": "no_binding"})
+            resp = SendMessageResponse.model_validate_json(cached["response_json"])
+            if resp.status == "delivered":
+                return resp
+            # A failed send delivered nothing on every channel, so re-attempting
+            # it cannot duplicate; don't replay the stale failed response
+            # (docs/13 §5: back tracks the sync delivered/failed and retries).
 
         conv = None
         if req.delivery.mode == "reply" and req.context and req.context.conversation_id:
@@ -39,7 +47,7 @@ class Router:
 
         message_ref = new_id("mr")
         deliveries = []
-        for channel, target in self._candidates(req, active, conv):
+        for channel, target in self._candidates(req, conv):
             adapter = self.hub.adapters.get(channel)
             if adapter is None:
                 deliveries.append({"channel": channel, "status": "failed", "error": "no_adapter"})
@@ -76,24 +84,29 @@ class Router:
                                    status="delivered" if ok else "failed",
                                    deliveries=deliveries)
         async with db.tx(self.conn):
-            await db.run(self.conn, "INSERT OR IGNORE INTO outbound_log(msg_id,response_json,created_at) "
+            # REPLACE (not IGNORE): a successful re-attempt must overwrite a
+            # previously cached failed response for the same msg_id.
+            await db.run(self.conn, "INSERT OR REPLACE INTO outbound_log(msg_id,response_json,created_at) "
                          "VALUES(?,?,?)", req.msg_id, resp.model_dump_json(), clock.now())
         return resp
 
-    def _candidates(self, req, active: list, conv) -> list[tuple[str, ChannelTarget]]:
-        """Candidate (channel, target) list per docs/02 §7.2."""
-        by_identity = {(b["channel"], b["channel_user_id"]) for b in active}
-        push = [(b["channel"], ChannelTarget(channel_user_id=b["channel_user_id"])) for b in active]
-
-        if conv is not None and conv["agent_user_id"] == req.to:
+    def _candidates(self, req, conv) -> list[tuple[str, ChannelTarget]]:
+        """Candidate (channel, target) list: conversation hit first, then targets."""
+        target_targets = [
+            (t.channel, ChannelTarget(channel_user_id=t.channel_user_id,
+                                      conversation_ref=(t.conversation_ref or {}).get("ref"),
+                                      metadata=t.metadata or {}))
+            for t in req.targets
+        ]
+        if conv is not None:
             key = (conv["channel"], conv["channel_user_id"])
-            if key in by_identity:
-                target = ChannelTarget(channel_user_id=conv["channel_user_id"],
-                                       conversation_ref=conv["conversation_ref"],
-                                       metadata=bindings.conversation_metadata(conv))
-                rest = [(ch, t) for (ch, t) in push if (ch, t.channel_user_id) != key]
-                return [(key[0], target)] + rest
-        return push
+            target = ChannelTarget(channel_user_id=conv["channel_user_id"],
+                                   conversation_ref=conv["conversation_ref"],
+                                   metadata=json.loads(conv["metadata_json"] or "{}"))
+            rest = [(ch, t) for (ch, t) in target_targets
+                    if (ch, t.channel_user_id) != key]
+            return [(key[0], target)] + rest
+        return target_targets
 
     async def _record_delivery(self, message_ref: str, agent_user_id: str, channel: str,
                                channel_user_id: str, channel_message_id: str | None) -> None:
@@ -136,5 +149,6 @@ class Router:
             else:
                 result = await adapter.send(target, message)  # downgrade: append a new message
             if not result.ok:
-                log.warning("update delivery failed on %s: %s", d["channel"], result.error)
+                log.error("update delivery failed: ref=%s seq=%s channel=%s msg_id=%s error=%s",
+                          message_ref, seq, d["channel"], d["channel_message_id"], result.error)
         return {"applied": True}

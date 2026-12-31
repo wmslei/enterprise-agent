@@ -16,8 +16,8 @@ async def test_bind_succeeds_and_tokens_encrypted(env):
     uid = env.users["zhangsan"]
     assert uid.startswith("u_") and "zhangsan" not in uid
     assert await env.hub.vault.status(uid, "oa") == "active"
-    assert env.conn.confirm_calls[0]["state"] == "bs_zhangsan"
-    assert env.conn.confirm_calls[0]["display"]["name"] == "张三"
+    assert env.conn.ensure_calls[0]["state"] == "bs_zhangsan"
+    assert env.conn.ensure_calls[0]["display"]["name"] == "张三"
     row = await db.fetchone(env.hub.conn, "SELECT * FROM vault_tokens WHERE agent_user_id=?", (uid,))
     assert b"." not in bytes(row["access_token_enc"])[:5]  # Fernet token, not a JWT/plain value
     dump = b"".join(bytes(x) for x in (row["access_token_enc"], row["refresh_token_enc"]))
@@ -33,7 +33,7 @@ async def test_missing_nonce_rejected_without_token_exchange(env, hub_client):
         r = await other.get("/oauth/callback", params={"code": "whatever", "state": state})
     assert r.status_code == 400
     assert (await db.fetchone(env.hub.conn, "SELECT COUNT(*) c FROM vault_tokens"))["c"] == 0
-    assert (await db.fetchone(env.hub.conn, "SELECT COUNT(*) c FROM agent_users"))["c"] == 0
+    assert (await db.fetchone(env.hub.conn, "SELECT COUNT(*) c FROM identity_map_b"))["c"] == 0
 
 
 async def test_disabled_internal_account_cannot_bind(env):
@@ -41,55 +41,62 @@ async def test_disabled_internal_account_cannot_bind(env):
     r = await env.bind("zhangsan", between=lambda: env.mi_exec(
         "UPDATE users SET status='disabled' WHERE uid='zhangsan'"))
     assert r.status_code != 200
-    assert (await db.fetchone(env.hub.conn, "SELECT COUNT(*) c FROM agent_users"))["c"] == 0
+    assert (await db.fetchone(env.hub.conn, "SELECT COUNT(*) c FROM identity_map_b"))["c"] == 0
     assert (await db.fetchone(env.hub.conn, "SELECT COUNT(*) c FROM vault_tokens"))["c"] == 0
-    assert env.conn.confirm_calls == []
+    assert env.conn.confirm_calls == [] and env.conn.ensure_calls == []
 
 
 @pytest.mark.parametrize("status", [410, 409, 404])
-async def test_confirm_rejected_cleans_up(env, status):
-    env.conn.confirm_status = status
+async def test_ensure_rejected_cleans_up(env, status):
+    env.conn.ensure_status = status
     r = await env.bind("zhangsan")
     assert r.status_code == 400
-    assert (await db.fetchone(env.hub.conn, "SELECT COUNT(*) c FROM agent_users"))["c"] == 0
+    assert (await db.fetchone(env.hub.conn, "SELECT COUNT(*) c FROM identity_map_b"))["c"] == 0
     assert (await db.fetchone(env.hub.conn, "SELECT COUNT(*) c FROM vault_tokens"))["c"] == 0
     # the token that was obtained must be revoked at the internal system
     n = (await db.fetchone(env.mi, "SELECT COUNT(*) c FROM tokens WHERE revoked_at IS NOT NULL"))["c"]
     assert n >= 1
 
 
-async def test_confirm_timeout_keeps_pending_then_first_message_promotes(env):
-    env.conn.confirm_status = 503
+async def test_ensure_timeout_is_unconfirmed_and_stores_nothing(env):
+    """5xx from back -> 202 "结果未确认"; nothing is attached locally. The
+    promote-on-first-message retry lives in gateway-back (docs/13 §6)."""
+    env.conn.ensure_status = 503
     r = await env.bind("zhangsan")
     assert r.status_code == 202
-    uid = await env.hub.identity.by_external_uid("oa", "zhangsan")
-    assert await env.hub.vault.status(uid, "oa") == "pending_bind"
-    env.users["zhangsan"] = uid
-    await env.message("zhangsan", "你好")
-    await env.settle()
-    assert await env.hub.vault.status(uid, "oa") == "active"
+    assert await env.hub.identity.by_external_uid("oa", "zhangsan") is None
+    assert (await db.fetchone(env.hub.conn, "SELECT COUNT(*) c FROM vault_tokens"))["c"] == 0
 
 
-async def test_unconfirmed_pending_is_cleaned_after_ttl(env, advance):
-    env.conn.confirm_status = 503
-    await env.bind("zhangsan")
-    uid = await env.hub.identity.by_external_uid("oa", "zhangsan")
-    advance(env.hub.s.bind_pending_ttl + 1)
-    await env.hub.maintenance_once()
-    assert await env.hub.vault.status(uid, "oa") is None
-
-
-async def test_second_channel_reuses_agent_user(env):
+async def test_second_bind_confirms_existing_user(env):
+    """First bind ensures (back creates by emp_no); a second bind for the same
+    account finds the local mapping and confirms back's state instead."""
     await env.bind("zhangsan", state="bs_a")
     first = env.users["zhangsan"]
     r = await env.bind("zhangsan", state="bs_b")
     assert r.status_code == 200
     assert env.users["zhangsan"] == first
-    assert (await db.fetchone(env.hub.conn, "SELECT COUNT(*) c FROM agent_users"))["c"] == 1
+    assert len(env.conn.ensure_calls) == 1 and len(env.conn.confirm_calls) == 1
+    assert env.conn.confirm_calls[0]["agent_user_id"] == first
+    assert (await db.fetchone(env.hub.conn, "SELECT COUNT(*) c FROM identity_map_b"))["c"] == 1
 
 
 async def _browser(env) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=env.client.app), base_url="http://hub")
+
+
+async def test_notify_reauth_sends_notice_meta(env):
+    """Rate limiting lives in gateway-back now (docs/13 §5.5): the panel sends
+    the notice with meta; force is forwarded for back to honor."""
+    await env.bind("zhangsan")
+    uid = env.users["zhangsan"]
+    await env.hub.notify_reauth(uid, "oa")
+    await env.settle()
+    payload = env.conn.to(uid)[-1]["payload"]
+    assert payload["notice"] == {"kind": "reauth", "force": False}
+    await env.hub.notify_reauth(uid, "oa", force=True)
+    await env.settle()
+    assert env.conn.to(uid)[-1]["payload"]["notice"]["force"] is True
 
 
 async def test_reauth_requires_same_account(env):
@@ -127,7 +134,8 @@ async def test_reauth_with_right_account_restores_access(env):
         r = await browser.get("/oauth/callback", params={"code": code, "state": q["state"][0]})
     assert r.status_code == 200
     assert await env.hub.vault.status(uid, "oa") == "active"
-    assert len(env.conn.confirm_calls) == 1  # reauth does not involve the gateway module
+    # reauth neither confirms nor ensures: only the initial bind hit back's binding API
+    assert len(env.conn.ensure_calls) == 1 and env.conn.confirm_calls == []
 
 
 async def test_token_replay_of_callback_rejected(env):

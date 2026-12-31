@@ -1,5 +1,5 @@
-"""Webhook endpoints (docs/08 §4, docs/10 §8.3, docs/12 §7.6): gateway / system /
-agent event ingestion plus the job-server callback relay edge.
+"""Webhook endpoints (docs/13 §5.6, docs/10 §8.3, docs/12 §7.6): gateway-back
+action clicks, system event ingestion, plus the job-server callback relay edge.
 
 Each event endpoint verifies its own per-direction HMAC secret, validates the
 envelope, dedupes via the inbox, resolves the agent_user, then enqueues for
@@ -7,6 +7,9 @@ serial consumption. System events arrive at the dynamic /webhooks/systems/{syste
 route, one secret and one event registry per configured system. The job callback
 relay (/webhooks/jobs/{server}) is a dumb pipe, not an event: agent_core is
 intranet-only, so external job servers push here and the hub forwards verbatim.
+
+Agent event ingestion moved to gateway-back (docs/13 §5.3); the panel no longer
+receives agent or gateway events directly.
 """
 
 import hmac
@@ -18,7 +21,7 @@ from pydantic import ValidationError
 
 from common import signing
 from common.errors import ApiError
-from common.models import (CONNECTION_EVENTS, SYSTEM_EVENTS, AgentEvent, Envelope)
+from common.models import (SYSTEM_EVENTS, ActionInvoked, Envelope)
 
 router = APIRouter()
 
@@ -58,31 +61,19 @@ async def _receive(request: Request, source: str, secret: str, registry: dict | 
     return {"accepted": True}
 
 
-async def _route(hub, source: str, env: Envelope, data: dict, session_id: str | None = None,
-                 run_id: str | None = None) -> None:
+async def _route(hub, source: str, env: Envelope, data: dict) -> None:
     async def put(uid, status="pending"):
-        await hub.inbox.enqueue(source, env.event_id, env.type, uid, data, status,
-                                run_id=run_id, session_id=session_id)
+        await hub.inbox.enqueue(source, env.event_id, env.type, uid, data, status)
 
-    if source == "agent":
-        # agent events carry session_id on the envelope; resolve to agent_user via user_sessions
-        session_id = session_id or data.get("session_id")
-        uid = await hub.sessions.by_session(session_id) if session_id else None
-        if uid is None:
-            await hub.audit.write(None, "webhook", "agent_event.ignored", env.type,
-                                  {"reason": "unknown_session", "session_id": session_id})
-            await put(None, "ignored")
-        else:
-            await put(uid)
-        return
-
-    if source == "gateway":
-        uid = data["agent_user_id"]
-        if await hub.identity.get(uid) is None:
+    # gateway-back action clicks carry the resolved agent_user_id (docs/13 §5.6);
+    # binding/status gates already ran in gateway-back before forwarding.
+    if source == "back":
+        uid = data.get("agent_user_id")
+        if not uid:
             await hub.audit.write(None, "webhook", "security.unknown_agent_user", env.type)
             await put(None, "ignored")
-        else:
-            await put(uid)
+            return
+        await put(uid)
         return
 
     # system events carry per-system uids; map them to agent users (map B)
@@ -105,10 +96,26 @@ async def _route(hub, source: str, env: Envelope, data: dict, session_id: str | 
         await put(u)
 
 
-@router.post("/webhooks/gateway", status_code=202)
-async def gateway_webhook(request: Request):
+@router.post("/webhooks/back", status_code=202)
+async def back_webhook(request: Request):
+    """Action clicks forwarded by gateway-back (docs/13 §5.6)."""
     hub = request.app.state.hub
-    return await _receive(request, "gateway", hub.s.k_gateway_to_hub, CONNECTION_EVENTS)
+    raw = await request.body()
+    if not signing.verify(hub.s.k_back_to_panel, request.headers.get("X-Timestamp"),
+                          request.headers.get("X-Signature"), raw):
+        await hub.audit.write(None, "webhook", "security.invalid_signature", "back")
+        raise ApiError(401, "invalid_signature", "invalid signature")
+    try:
+        env = Envelope.model_validate(json.loads(raw))
+    except (ValueError, ValidationError):
+        raise ApiError(422, "validation_error", "invalid envelope")
+    if env.type != "action.invoked":
+        raise ApiError(422, "unknown_event_type", f"unhandled event type for this endpoint: {env.type}")
+    data = _validate(ActionInvoked, env.data)
+    if await hub.inbox.seen("back", env.event_id):
+        return {"accepted": True}
+    await _route(hub, "back", env, data)
+    return {"accepted": True}
 
 
 @router.post("/webhooks/systems/{system}", status_code=202)
@@ -118,25 +125,6 @@ async def system_webhook(request: Request, system: str):
     if cfg is None:
         raise ApiError(404, "not_found", f"unknown system: {system}")
     return await _receive(request, system, cfg.webhook_secret, SYSTEM_EVENTS.get(system, {}))
-
-
-@router.post("/webhooks/agent", status_code=202)
-async def agent_webhook(request: Request):
-    hub = request.app.state.hub
-    raw = await request.body()
-    if not signing.verify(hub.s.k_agent_to_hub, request.headers.get("X-Timestamp"),
-                          request.headers.get("X-Signature"), raw):
-        await hub.audit.write(None, "webhook", "security.invalid_signature", "agent")
-        raise ApiError(401, "invalid_signature", "invalid signature")
-    try:
-        event = AgentEvent.model_validate(json.loads(raw))
-    except (ValueError, ValidationError):
-        raise ApiError(422, "validation_error", "invalid agent event")
-    if await hub.inbox.seen("agent", event.event_id):
-        return {"accepted": True}
-    env = Envelope(event_id=event.event_id, type=event.type, ts=event.ts, data=event.payload)
-    await _route(hub, "agent", env, event.payload, session_id=event.session_id, run_id=event.run_id)
-    return {"accepted": True}
 
 
 @router.post("/webhooks/jobs/{server}")

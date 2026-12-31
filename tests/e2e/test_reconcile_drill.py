@@ -1,10 +1,10 @@
 """Webhook-loss reconciliation drill (docs/05 §5.5, Phase C acceptance).
 
-The agent -> hub webhook is blackholed (a port nothing listens on), so run
-events are never delivered through the normal path. The control plane's
-reconcile patrol must still recover the user-visible reply by replaying the
-terminal run through the inbox. This is the "模拟 webhook 丢失的对账演练" from
-docs/06 Phase C acceptance.
+The agent -> gateway-back webhook is blackholed (a port nothing listens on), so
+run events are never delivered through the normal path. Gateway-back's
+reconcile patrol (docs/13 §5.4) must still recover the user-visible reply by
+replaying the terminal run through the inbox. This is the "模拟 webhook 丢失的
+对账演练" from docs/06 Phase C acceptance.
 """
 import socket
 import sqlite3
@@ -27,7 +27,7 @@ def lossy_services(tmp_path):
     try:
         with FourServices(str(tmp_path),
                           agent_overrides={"agent_webhook": url},
-                          hub_overrides={"reconcile_interval": 0.5}) as s:
+                          back_overrides={"reconcile_interval": 0.5}) as s:
             yield s
     finally:
         blackhole.close()

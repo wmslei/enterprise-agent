@@ -19,7 +19,6 @@ interface Props {
 export function ChatView({ token, user, onLoggedOut }: Props) {
   const [state, setState] = useState<ChatState>(initialState);
   const [status, setStatus] = useState<ConnStatus>("connecting");
-  const [bound, setBound] = useState<boolean | null>(null);
   const [draft, setDraft] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -37,7 +36,8 @@ export function ChatView({ token, user, onLoggedOut }: Props) {
 
   const onFrame = useCallback((frame: ServerFrame) => {
     if (frame.kind === "ready") {
-      setBound(frame.bound);
+      // no binding state in the ready frame: front is unaware of bindings
+      // (docs/13 §4); an unbound user gets the bind link after first message
       return;
     }
     if (frame.kind === "error") {
@@ -143,9 +143,6 @@ export function ChatView({ token, user, onLoggedOut }: Props) {
         <div>
           <strong>{user}</strong>
           <span className={`status status-${status}`}> {statusLabel}</span>
-        </div>
-        <div className="muted">
-          {bound === null ? "" : bound ? "已绑定内部账号" : "未绑定：发任意消息获取绑定链接"}
         </div>
         <button
           className="logout"

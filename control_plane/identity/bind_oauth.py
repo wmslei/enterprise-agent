@@ -101,7 +101,10 @@ async def callback(request: Request, code: str = "", state: str = "", error: str
         # the flow ended without a bind: clear the throttle so the next trigger
         # re-sends a fresh link instead of staying silent for notice_interval
         kind = "reauth" if row["kind"] == "reauth" else f"bind_required_{system}"
-        await hub.identity.clear_notice(row["agent_user_id"], kind)
+        try:
+            await hub.back.clear_notice(row["agent_user_id"], kind)
+        except Exception:
+            log.warning("clear_notice failed for %s/%s", row["agent_user_id"], kind)
         return page("授权失败", message, 400)
 
     if me.get("status") != "active":
@@ -111,7 +114,8 @@ async def callback(request: Request, code: str = "", state: str = "", error: str
         uid = row["agent_user_id"]
         if await hub.identity.external_uid(uid, system) != me["uid"]:
             return await reject("uid_mismatch", "登录的账号与原绑定账号不一致。")
-        if await hub.identity.status(uid) != "active":
+        _, body = await hub.back.identity_status(uid)
+        if body.get("status") != "active":
             return await reject("agent_user_disabled", "账号不可用。")
         await hub.vault.store(uid, system, token)
         await hub.audit.write(uid, "oauth", "identity.reauthed", None, {"system": system})
@@ -121,48 +125,47 @@ async def callback(request: Request, code: str = "", state: str = "", error: str
 
 
 async def _finish_bind(hub, row, token: dict, me: dict, system: str):
-    """Two shapes (docs/10 §6.2): ticket.agent_user_id set => attach (additional bind);
-    unset => gateway first bind through identity.ensure (merge by emp_no)."""
+    """First bind (docs/13 §6): back owns the agent_user lifecycle.
+
+    - (system, uid) already mapped here => confirm back's state for that user (case b)
+    - otherwise => ensure: back finds/creates the agent_user by emp_no and returns
+      its id (case a); the panel then attaches its local mapping row.
+    """
     if row["agent_user_id"]:
         return await _attach_bind(hub, row, token, me, system)
 
-    uid, created = await hub.identity.ensure(system, me["uid"], me.get("name", ""), emp_no=me.get("emp_no"))
-    if await hub.identity.status(uid) != "active":
-        await hub.oauth[system].revoke(token["refresh_token"])
-        return page("授权失败", "账号不可用。", 400)
-    hold = created or await hub.vault.status(uid, system) != "active"
-    if hold:
-        await hub.vault.store(uid, system, token, status="pending_bind")
-    payload = {"state": row["bind_state"], "agent_user_id": uid, "system": system,
-               "display": {"name": me.get("name", ""), "department": me.get("department")}}
+    display = {"name": me.get("name", ""), "department": me.get("department")}
+    holder = await hub.identity.by_external_uid(system, me["uid"])
+    payload = {"state": row["bind_state"], "system": system, "display": display}
+    if holder:
+        payload["agent_user_id"] = holder
+    else:
+        payload["emp_no"] = me.get("emp_no") or ""
     try:
-        status, body = await hub.gateway_client.confirm_binding(payload)
+        status, body = (await hub.back.confirm_binding(payload)) if holder \
+            else (await hub.back.ensure_binding(payload))
     except Unavailable:
-        await hub.audit.write(uid, "oauth", "bind.unconfirmed", None, {"system": system})
+        await hub.audit.write(holder, "oauth", "bind.unconfirmed", None, {"system": system})
         return page("结果未确认", "绑定结果暂未确认。请在聊天里发一条消息；若无响应，请重新发起绑定。", 202)
 
     if status == 200:
-        if hold:
-            await hub.vault.activate(uid, system)
-        else:
-            await hub.vault.store(uid, system, token)
+        uid = body.get("agent_user_id") or holder
+        if not holder:
+            await hub.identity.attach(system, uid, me["uid"],
+                                      display_name=body.get("display_name") or display["name"])
+        await hub.vault.store(uid, system, token)
         await hub.audit.write(uid, "oauth", "bind.succeeded", None, {"system": system})
         return page("绑定成功", f"已绑定到 {me.get('name', '')}，可以回到聊天使用了。")
 
     if status >= 500 or status == 429:
-        await hub.audit.write(uid, "oauth", "bind.unconfirmed", None, {"system": system})
+        await hub.audit.write(holder, "oauth", "bind.unconfirmed", None, {"system": system})
         return page("结果未确认", "绑定结果暂未确认。请在聊天里发一条消息；若无响应，请重新发起绑定。", 202)
 
     try:
         await hub.oauth[system].revoke(token["refresh_token"])
     except Exception:
         pass
-    if hold:
-        await hub.vault.delete(uid, system)
-    if created:
-        await hub.identity.delete_new(uid)
-    await hub.audit.write(uid if not created else None, "oauth", "bind.failed", None,
-                          {"http": status, "system": system})
+    await hub.audit.write(holder, "oauth", "bind.failed", None, {"http": status, "system": system})
     msgs = {404: "绑定请求不存在。", 410: "绑定请求已过期或已使用，请回到聊天重新发起。",
             409: "该聊天身份已绑定其他账号。"}
     return page("绑定失败", msgs.get(status, "绑定失败。"), 400)
@@ -170,7 +173,9 @@ async def _finish_bind(hub, row, token: dict, me: dict, system: str):
 
 async def _attach_bind(hub, row, token: dict, me: dict, system: str):
     """Additional-system bind for an existing agent_user (docs/10 §5.1):
-    emp_no verification, then (system, uid) conflict check, then mapping + vault. No new agent_user."""
+    account-conflict check, then mapping + vault. No new agent_user; the emp_no
+    merge lives in back's ensure (docs/13 §6), so nothing to verify here — this
+    flow is panel-initiated for a uid the panel already knows."""
     uid = row["agent_user_id"]
     oauth = hub.oauth[system]
 
@@ -180,31 +185,24 @@ async def _attach_bind(hub, row, token: dict, me: dict, system: str):
         except Exception:
             pass
         await hub.audit.write(uid, "oauth", "bind.failed", None, {"reason": reason, "system": system})
-        await hub.identity.clear_notice(uid, f"bind_required_{system}")
+        try:
+            await hub.back.clear_notice(uid, f"bind_required_{system}")
+        except Exception:
+            log.warning("clear_notice failed for %s/%s", uid, system)
         return page("授权失败", message, 400)
 
-    if await hub.identity.status(uid) != "active":
+    _, body = await hub.back.identity_status(uid)
+    if body.get("status") != "active":
         return await reject("agent_user_disabled", "账号不可用。")
 
-    # 1. emp_no verification
-    user = await hub.identity.get(uid)
-    mine = (user["emp_no"] if user is not None else None) or ""
-    theirs = me.get("emp_no") or ""
-    if not mine and theirs:
-        await hub.identity.adopt_emp_no(uid, theirs)  # no-op if another user holds it (logged)
-    elif mine and theirs and mine != theirs:
-        return await reject("identity_conflict", "工号不匹配，疑似绑定了他人账号。")
-    elif not theirs:
-        log.info("system %s returned no emp_no for uid %s; trusting bind context", system, me["uid"])
-
-    # 2. account conflict: this account must not already belong to another agent_user
+    # account conflict: this account must not already belong to another agent_user
     holder = await hub.identity.by_external_uid(system, me["uid"])
     if holder and holder != uid:
         return await reject("account_conflict", "该账号已绑定到其他用户。")
 
-    # 3. attach mapping + store token
+    # attach mapping + store token
     if holder != uid:
-        await hub.identity.attach(system, uid, me["uid"])
+        await hub.identity.attach(system, uid, me["uid"], display_name=me.get("name", ""))
     await hub.vault.store(uid, system, token)
     await hub.audit.write(uid, "oauth", "bind.succeeded", None, {"system": system, "additional": True})
     return page("绑定成功", f"已绑定 {hub.s.systems[system].display_name} 账号 "

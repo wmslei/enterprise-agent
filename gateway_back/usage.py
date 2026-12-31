@@ -1,18 +1,18 @@
-"""Token usage ledger and daily quota (docs/05 §12.4, docs/08 §4.6).
+"""Token usage ledger and daily quota (docs/05 §12.4, docs/13 §8).
 
-The agent reports usage on terminal run events; the hub books one ledger row
-per terminal event (keyed by event_id, so replays are idempotent) and answers
-quota questions before a message is forwarded to the agent (fast path §5.4).
+The agent reports usage on terminal run events; back books one ledger row per
+terminal event (keyed by event_id, so replays are idempotent) and answers
+quota questions before a message is forwarded to the agent (docs/13 §8 step 3).
 v1 counts tokens only — no cost pricing, no per-model routing.
 """
 
 import logging
 from datetime import datetime
 
-from control_plane import db
+from gateway_back import db
 from common import clock
 
-log = logging.getLogger("control_plane")
+log = logging.getLogger("gateway_back")
 
 
 def today() -> str:

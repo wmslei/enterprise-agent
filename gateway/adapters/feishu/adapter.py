@@ -154,7 +154,10 @@ def build_confirm_card(req: ConfirmRequest, message_ref: str) -> dict:
     if buttons:
         elements.append({"tag": "action", "actions": buttons})
     return {
-        "config": {"wide_screen_mode": True},
+        # update_multi is required on BOTH the original and the patched card for
+        # Feishu's message-card patch API to accept the update (classic cards
+        # default to false, i.e. single-viewer card, which cannot be updated).
+        "config": {"wide_screen_mode": True, "update_multi": True},
         "header": {
             "title": {"tag": "plain_text", "content": req.title},
             "template": "blue",
@@ -166,7 +169,7 @@ def build_confirm_card(req: ConfirmRequest, message_ref: str) -> dict:
 def build_result_card(res: ActionResult) -> dict:
     """ActionResult -> card that replaces the confirm card after a click."""
     return {
-        "config": {"wide_screen_mode": True},
+        "config": {"wide_screen_mode": True, "update_multi": True},
         "header": {
             "title": {"tag": "plain_text", "content": "操作结果"},
             "template": STATUS_TEMPLATE.get(res.status, "grey"),

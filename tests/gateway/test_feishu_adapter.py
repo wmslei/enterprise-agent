@@ -183,6 +183,8 @@ async def test_send_text_and_confirm():
     body = im.created[1].request_body
     assert body.msg_type == "interactive"
     assert json.loads(body.content)["elements"][-1]["actions"][0]["value"]["message_ref"] == "mr_1"
+    # Feishu only allows patching cards that declare update_multi on both sides.
+    assert json.loads(body.content)["config"]["update_multi"] is True
 
 
 async def test_send_targets_chat_when_conversation_ref_is_group():
@@ -202,7 +204,9 @@ async def test_update_result_patches_card_and_deleted_recalls():
 
     r = await adapter.update(target, "om_card", ActionResult(status="success", text="已同意"))
     assert r.ok
-    assert json.loads(im.patched[0].request_body.content)["header"]["template"] == "green"
+    patched = json.loads(im.patched[0].request_body.content)
+    assert patched["header"]["template"] == "green"
+    assert patched["config"]["update_multi"] is True
 
     r = await adapter.update(target, "om_card", DeletedMessage(type="deleted"))
     assert r.ok

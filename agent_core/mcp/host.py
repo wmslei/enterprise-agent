@@ -28,9 +28,12 @@ class MCPError(Exception):
 class MCPAuthorizationLost(Exception):
     """The resolved user lost authorization; the run must fail without model feedback."""
 
-    def __init__(self, stage: str = "tool_call"):
+    def __init__(self, stage: str = "tool_call", data: dict | None = None):
         super().__init__(f"authorization lost during {stage}")
         self.stage = stage  # "tools_list" (open/initialize) or "tool_call" (docs/07 §4.1)
+        # The panel's gate payload (reauth link, system, ...) — relayed verbatim
+        # into the run's terminal event; agent_core never reads its fields.
+        self.data = data or {}
 
 
 class MCPAuthorizationRequired(Exception):
@@ -49,7 +52,8 @@ class MCPAuthorizationRequired(Exception):
 
 
 class MCPConnection:
-    def __init__(self, http: httpx.AsyncClient, url: str, token: str, session_id: str, run_id: str):
+    def __init__(self, http: httpx.AsyncClient, url: str, token: str, session_id: str, run_id: str,
+                 agent_user_id: str | None = None):
         self.http = http
         self.url = url
         self._headers = {
@@ -58,6 +62,8 @@ class MCPConnection:
             "X-Run-Id": run_id,
             "Content-Type": "application/json",
         }
+        if agent_user_id:  # docs/13 §5.4: the panel resolves the user from this header
+            self._headers["X-Agent-User-Id"] = agent_user_id
         self._id = 0
         self._stage = "tools_list"  # until the first tools/call switches it to "tool_call"
 
@@ -86,7 +92,7 @@ class MCPConnection:
         if err:
             code = err.get("code")
             if code == AUTH_LOST_CODE:
-                raise MCPAuthorizationLost(self._stage)
+                raise MCPAuthorizationLost(self._stage, err.get("data"))
             if code == AUTH_REQUIRED_CODE:
                 raise MCPAuthorizationRequired(self._stage, err.get("data"))
             raise MCPError(f"mcp error {code}: {err.get('message')}")
