@@ -9,8 +9,8 @@ pre-seeded 'default' row). Each row declares, for one tenant:
     built-in code handler by name (`handler`), keeping the Python Tool
     implementations as a plugin library.
   - job_kinds: external job kinds forwarded to the owning system's task API.
-  - acl: who may see/use each tool/kind (`*`, `user:<id>`, `role:<name>`).
-    Parsed and carried here; enforcement lands with T4.
+  - acl: who may see/use each tool/kind (`*`, `user:<id>`, `role:<name>`);
+    enforced by `acl_allows` at list/call time (docs/14 T4).
 
 Systems themselves stay global (OAUTH_SYSTEMS_JSON, docs/10 §3): one panel
 deployment talks to one set of internal systems; tenants differ in which
@@ -158,6 +158,30 @@ class TenantConfig:
             if k.kind == kind:
                 return k
         return None
+
+
+def acl_allows(acl: dict, section: str, name: str, agent_user_id: str | None) -> bool:
+    """Layer-one tenant ACL (docs/14 §4.2): may this user see/use `name`?
+
+    Entry lookup: exact `name` entry first, then the `"*"` wildcard entry.
+    No entry at all -> deny (fail-closed). Rules:
+      - `*`          -> allow;
+      - `user:<id>`  -> allow when it equals the calling agent_user_id;
+      - `role:<x>`   -> never matches in v1 (no user-role source yet;
+                        fail-closed, docs/14 §4.2).
+    """
+    entries = (acl or {}).get(section) or {}
+    rules = entries.get(name)
+    if rules is None:
+        rules = entries.get("*")
+    if not rules:
+        return False
+    for rule in rules:
+        if rule == "*":
+            return True
+        if rule.startswith("user:") and agent_user_id and rule == "user:" + agent_user_id:
+            return True
+    return False
 
 
 def parse_tenant_config(raw: dict, *, known_systems: set[str] | None = None) -> TenantConfig:

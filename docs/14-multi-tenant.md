@@ -105,8 +105,12 @@ adapter 配置（front，静态）
    - agent_core：删 mcp/jobs 注册表与 Plane 层；env 单端点 `MCP_URL/MCP_TOKEN/JOB_URL/JOB_TOKEN`（空 URL 即禁用该面）；`JOB_WEBHOOK_SECRET` 有无派生 webhook/poll 模式；工具命名 `mcp__{system}__{tool}`（无 system tag 跳过 + warn；撞名跳过）。
    - jobs 表 `server` 列 → `tenant_id`（含 `_migrate`），唯一索引改 `(tenant_id, kind, out_job_id)`；poll/webhook 回调整链带 tenant。
    - panel：`/webhooks/jobs` 单端点单密钥（`JOBS_WEBHOOK_SECRET`）；discover_kinds 合并 builtin（裸名）。
-5. T4：ACL + 调用时二次校验；panel 表加 `tenant_id`；配额按租户。
-6. T5：跨租户隔离测试 + 全量回归。
+5. T4：ACL + 调用时二次校验；panel 表加 `tenant_id`；配额按租户。**✅ 已完成**：
+   - `tenants.acl_allows`：精确条目 > `"*"` 条目 > fail-closed；规则支持 `"*"` 与 `user:<agent_user_id>`，`role:` 规则 v1 无角色来源恒拒（fail-closed）。
+   - `/mcp`：`tools/list` 按 ACL 过滤（denied 不可见）；`tools/call` 解析后二次校验，拒绝与"未知工具"响应同形（audit 内部区分 `acl_denied`/`unknown_tool`）。`/jobs/*`：kinds 按 ACL 过滤，submit/status 拒绝同形 `unknown job kind`。
+   - panel 四表（`identity_map_b`/`vault_tokens`/`oauth_tickets`/`pending_actions`）加 `tenant_id`（含迁移）；mcp/jobs gate 的 `create_ticket` 带请求租户，OAuth 回调把 ticket 的租户写进 vault/mapping。取舍：`pending_actions`（审批卡）与 hub 主动通知（notify_reauth/notify_bind）、state 首绑的 ticket 无租户来源，落 `default`。
+   - back：`usage_records` 加 `tenant_id`（record 从 `agent_users` 取权威租户，不信事件 payload）；`exceeded` 双重配额 = 按用户 `DAILY_TOKEN_QUOTA` + 按租户 `TENANT_DAILY_TOKEN_QUOTA_JSON`（back 本地 env，整租户日消耗）。
+6. T5：跨租户隔离测试 + 全量回归。**✅ 已完成**：`tests/control_plane/test_tenant_acl.py`（acl_allows 单元 + tools/kinds 按用户过滤 + call/submit 同形拒绝 + ticket/vault/mapping 租户落库 + 双自定义租户互不可见）+ `tests/gateway_back/test_usage_tenant.py`（usage 租户归属 + 租户配额只影响本租户）；全量 428 passed。
 
 > T2 与 T3 可并行（契约先行：先定 tools/list 返回形状与 header）。T1 是其余一切的前提。
 

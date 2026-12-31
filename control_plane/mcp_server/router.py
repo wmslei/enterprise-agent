@@ -35,7 +35,7 @@ from common.validation import validation_error_summary
 from control_plane.errors import AuthorizationLost, InternalError, Unavailable
 from control_plane.mcp_server.resolve import Resolver
 from control_plane.mcp_server.tools import CallRequest, PLUGINS, _denied
-from control_plane.tenants import DEFAULT_TENANT_ID, call_endpoint, resolve_tenant
+from control_plane.tenants import DEFAULT_TENANT_ID, acl_allows, call_endpoint, resolve_tenant
 
 log = logging.getLogger("control_plane")
 
@@ -115,6 +115,10 @@ async def mcp(request: Request):
     if method == "tools/list":
         tools_out = []
         for tdef in (tcfg.tools if tcfg is not None else ()):
+            # Layer-one ACL (docs/14 §4.2): the tenant config decides who may
+            # see each tool; denied tools are invisible, never an error entry.
+            if not acl_allows(tcfg.acl, "tools", tdef.name, user.agent_user_id):
+                continue
             schema = dict(tdef.args_schema)
             schema.pop("title", None)
             tools_out.append({"name": tdef.name, "description": tdef.description,
@@ -132,6 +136,12 @@ async def _call(hub, user, params: dict, req_id, tcfg):
     if tool is None:
         await hub.audit.write(user.agent_user_id, actor, "tool.call", str(name), {"status": "unknown_tool"})
         return _result(req_id, _tool_content({"error": f"未知工具：{name}"}))
+    if not acl_allows(tcfg.acl, "tools", name, user.agent_user_id):
+        # Second check at call time (docs/14 §4.2): an ACL-denied tool looks
+        # exactly like an unknown one — never distinguish missing from
+        # not-allowed (docs/14 §5). Audited internally, identical to the caller.
+        await hub.audit.write(user.agent_user_id, actor, "tool.call", name, {"status": "acl_denied"})
+        return _result(req_id, _tool_content({"error": f"未知工具：{name}"}))
     try:
         args = tool.args_model.model_validate(arguments)
     except ValidationError as e:
@@ -147,14 +157,16 @@ async def _call(hub, user, params: dict, req_id, tcfg):
     vstatus = await hub.vault.status(user.agent_user_id, tool.system)
     display = hub.s.systems[tool.system].display_name
     if vstatus in (None, "pending_bind"):
-        ticket = await hub.identity.create_ticket("bind", tool.system, agent_user_id=user.agent_user_id)
+        ticket = await hub.identity.create_ticket("bind", tool.system, agent_user_id=user.agent_user_id,
+                                                  tenant_id=tcfg.tenant_id)
         bind_url = f"{hub.s.hub_public_url}/oauth/bind?ticket={ticket}"
         await hub.audit.write(user.agent_user_id, actor, "tool.call", name,
                               {"status": "authorization_required", "system": tool.system})
         return _error(req_id, AUTH_REQUIRED_CODE, "authorization_required",
                       {"system": tool.system, "bind_url": bind_url, "display": display})
     if vstatus == "revoked":
-        ticket = await hub.identity.create_ticket("reauth", tool.system, agent_user_id=user.agent_user_id)
+        ticket = await hub.identity.create_ticket("reauth", tool.system, agent_user_id=user.agent_user_id,
+                                                  tenant_id=tcfg.tenant_id)
         reauth_url = f"{hub.s.hub_public_url}/oauth/reauth?ticket={ticket}"
         await hub.audit.write(user.agent_user_id, actor, "tool.call", name, {"status": "authorization_lost"})
         return _error(req_id, AUTH_LOST_CODE, "authorization_lost",

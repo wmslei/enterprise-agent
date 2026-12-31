@@ -53,7 +53,7 @@ async def on_inbound(hub, row, data: dict) -> None:
             await hub.reply(uid, "账号不可用，请联系管理员。", context)
         return
 
-    if await hub.usage.exceeded(uid):  # quota fast path (docs/13 §8 step 3): no run is started
+    if await hub.usage.exceeded(uid, data.get("tenant_id", "default")):  # quota fast path (docs/13 §8 step 3): no run is started
         if await should_notify(hub, uid, "quota"):
             await hub.reply(uid, "今日用量已达上限，请明天再试。", context)
         return

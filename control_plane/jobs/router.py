@@ -27,19 +27,23 @@ from pydantic import ValidationError
 from common.errors import ApiError
 from control_plane.errors import AuthorizationLost, InternalError, Unavailable
 from control_plane.jobs.registry import JobKind
-from control_plane.tenants import DEFAULT_TENANT_ID, resolve_tenant
+from control_plane.tenants import DEFAULT_TENANT_ID, acl_allows, resolve_tenant
 
 log = logging.getLogger("control_plane")
 
 router = APIRouter()
 
 
-async def _tenant_kinds(hub, request: Request) -> dict[str, JobKind]:
+async def _tenant_kinds(hub, request: Request, agent_user_id: str | None = None) -> dict[str, JobKind]:
     """Kind lookup for this request's tenant; empty when the tenant is unknown
-    or its config is invalid (docs/14 §5)."""
+    or its config is invalid (docs/14 §5). Layer-one ACL (docs/14 §4.2, T4)
+    drops kinds the calling user may not use — a denied kind is indistinguishable
+    from a missing one at every endpoint below."""
     tenant_id = request.headers.get("X-Tenant-Id") or DEFAULT_TENANT_ID
     tcfg = await resolve_tenant(hub, tenant_id)
-    return {k.kind: k for k in tcfg.job_kinds} if tcfg is not None else {}
+    if tcfg is None:
+        return {}
+    return {k.kind: k for k in tcfg.job_kinds if acl_allows(tcfg.acl, "job_kinds", k.kind, agent_user_id)}
 
 
 def _err(status: int, error: str, *, data: dict | None = None, **extra) -> JSONResponse:
@@ -71,29 +75,29 @@ async def _resolve(hub, agent_user_id: str | None, run_id: str):
         return None
 
 
-async def _gate(hub, uid: str, kind: JobKind, actor: str):
+async def _gate(hub, uid: str, kind: JobKind, actor: str, tenant_id: str):
     """Per-system vault gate (docs/10 §7). Returns an error response, or None
     when the user may proceed (vault status == active)."""
     vstatus = await hub.vault.status(uid, kind.system)
     display = hub.s.systems[kind.system].display_name
     if vstatus in (None, "pending_bind"):
-        ticket = await hub.identity.create_ticket("bind", kind.system, agent_user_id=uid)
+        ticket = await hub.identity.create_ticket("bind", kind.system, agent_user_id=uid, tenant_id=tenant_id)
         bind_url = f"{hub.s.hub_public_url}/oauth/bind?ticket={ticket}"
         await hub.audit.write(uid, actor, "job.authorization_required", kind.kind,
                               {"status": "authorization_required", "system": kind.system})
         return _err(403, "authorization_required", system=kind.system, bind_url=bind_url, display=display)
     if vstatus == "revoked":
-        ticket = await hub.identity.create_ticket("reauth", kind.system, agent_user_id=uid)
+        ticket = await hub.identity.create_ticket("reauth", kind.system, agent_user_id=uid, tenant_id=tenant_id)
         reauth_url = f"{hub.s.hub_public_url}/oauth/reauth?ticket={ticket}"
         await hub.audit.write(uid, actor, "job.authorization_lost", kind.kind, {"status": "authorization_lost"})
         return _err(403, "authorization_lost", data={"system": kind.system, "reauth_url": reauth_url})
     return None
 
 
-async def _forward_error(hub, uid: str, actor: str, kind: JobKind, e: Exception):
+async def _forward_error(hub, uid: str, actor: str, kind: JobKind, e: Exception, tenant_id: str):
     if isinstance(e, AuthorizationLost):
         await hub.audit.write(uid, actor, "job.authorization_lost", kind.kind, {"status": "authorization_lost"})
-        ticket = await hub.identity.create_ticket("reauth", kind.system, agent_user_id=uid)
+        ticket = await hub.identity.create_ticket("reauth", kind.system, agent_user_id=uid, tenant_id=tenant_id)
         reauth_url = f"{hub.s.hub_public_url}/oauth/reauth?ticket={ticket}"
         return _err(403, "authorization_lost", data={"system": kind.system, "reauth_url": reauth_url})
     if isinstance(e, Unavailable):
@@ -107,7 +111,8 @@ async def _forward_error(hub, uid: str, actor: str, kind: JobKind, e: Exception)
             await hub.audit.write(uid, actor, "job.authorization_lost", kind.kind,
                                   {"status": "authorization_lost", "backend_status": e.status,
                                    "backend_code": e.code})
-            ticket = await hub.identity.create_ticket("reauth", kind.system, agent_user_id=uid)
+            ticket = await hub.identity.create_ticket("reauth", kind.system, agent_user_id=uid,
+                                                      tenant_id=tenant_id)
             reauth_url = f"{hub.s.hub_public_url}/oauth/reauth?ticket={ticket}"
             return _err(403, "authorization_lost", data={"system": kind.system, "reauth_url": reauth_url})
         await hub.audit.write(uid, actor, "job.internal_error", kind.kind, {"status": f"http_{e.status}"})
@@ -128,7 +133,7 @@ async def list_kinds(request: Request):
 
     # per-user filtering (docs/12 §7.3): only kinds whose system is bound+active.
     out = []
-    for kind in (await _tenant_kinds(hub, request)).values():
+    for kind in (await _tenant_kinds(hub, request, user.agent_user_id)).values():
         if await hub.vault.status(user.agent_user_id, kind.system) == "active":
             # `system` stays in the tenant config (gating above); it is not
             # part of the discovery payload — agent_core never needs it.
@@ -154,7 +159,7 @@ async def submit(request: Request):
 
     kind = None
     if isinstance(body.get("kind"), str):
-        kind = (await _tenant_kinds(hub, request)).get(body["kind"])
+        kind = (await _tenant_kinds(hub, request, user.agent_user_id)).get(body["kind"])
     if kind is None:
         return _err(400, "bad_request", message=f"unknown job kind: {body.get('kind')!r}")
     args = body.get("args") or {}
@@ -172,7 +177,8 @@ async def submit(request: Request):
         return _err(400, "bad_request", message="args do not match the kind schema")
 
     actor = f"jobs:{user.run_id}"
-    denied = await _gate(hub, user.agent_user_id, kind, actor)
+    tenant_id = request.headers.get("X-Tenant-Id") or DEFAULT_TENANT_ID
+    denied = await _gate(hub, user.agent_user_id, kind, actor, tenant_id)
     if denied is not None:
         return denied
 
@@ -185,7 +191,7 @@ async def submit(request: Request):
         await hub.audit.write(user.agent_user_id, actor, "job.submit", kind.kind, {"status": "ok"})
         return JSONResponse({"out_job_id": out["task_id"], "kind": kind.kind})
     except Exception as e:  # AuthorizationLost / InternalError / Unavailable / other
-        return await _forward_error(hub, user.agent_user_id, actor, kind, e)
+        return await _forward_error(hub, user.agent_user_id, actor, kind, e, tenant_id)
 
 
 @router.get("/jobs/status")
@@ -196,12 +202,13 @@ async def status(request: Request, kind: str = Query(...), out_job_id: str = Que
     if user is None:
         return _err(403, "authorization_lost")
 
-    jd = (await _tenant_kinds(hub, request)).get(kind)
+    jd = (await _tenant_kinds(hub, request, user.agent_user_id)).get(kind)
     if jd is None:
         return _err(400, "bad_request", message=f"unknown job kind: {kind!r}")
 
     actor = f"jobs:{user.run_id}"
-    denied = await _gate(hub, user.agent_user_id, jd, actor)
+    tenant_id = request.headers.get("X-Tenant-Id") or DEFAULT_TENANT_ID
+    denied = await _gate(hub, user.agent_user_id, jd, actor, tenant_id)
     if denied is not None:
         return denied
 
@@ -211,4 +218,4 @@ async def status(request: Request, kind: str = Query(...), out_job_id: str = Que
         await hub.audit.write(user.agent_user_id, actor, "job.status", jd.kind, {"status": out.get("status")})
         return JSONResponse(out)
     except Exception as e:
-        return await _forward_error(hub, user.agent_user_id, actor, jd, e)
+        return await _forward_error(hub, user.agent_user_id, actor, jd, e, tenant_id)

@@ -68,8 +68,10 @@ CREATE TABLE IF NOT EXISTS usage_records(
   output_tokens INTEGER NOT NULL DEFAULT 0,
   llm_calls INTEGER NOT NULL DEFAULT 0,
   tool_calls INTEGER NOT NULL DEFAULT 0,
-  created_at REAL NOT NULL);
+  created_at REAL NOT NULL,
+  tenant_id TEXT NOT NULL DEFAULT 'default');  -- docs/14 T4: per-tenant usage/quota
 CREATE INDEX IF NOT EXISTS idx_usage_user_day ON usage_records(agent_user_id, day);
+CREATE INDEX IF NOT EXISTS idx_usage_tenant_day ON usage_records(tenant_id, day);
 
 -- Durable inbox: one serial consumer per agent_user; front/agent events land
 -- here first, then are consumed (docs/13 §5).
@@ -125,8 +127,9 @@ async def connect(path: str) -> aiosqlite.Connection:
 
 
 async def _migrate(conn: aiosqlite.Connection) -> None:
-    """Additive columns for DBs created before docs/14 T1 (tenant_id)."""
-    for table in ("agent_users", "channel_bindings", "binding_states"):
+    """Additive columns for DBs created before docs/14 T1 (tenant_id) / T4
+    (usage_records attribution)."""
+    for table in ("agent_users", "channel_bindings", "binding_states", "usage_records"):
         cols = {r[1] for r in await conn.execute_fetchall(f"PRAGMA table_info({table})")}
         if "tenant_id" not in cols:
             await conn.execute(

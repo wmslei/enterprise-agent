@@ -42,14 +42,14 @@ class IdentityService:
         return r["external_uid"] if r else None
 
     async def attach(self, system: str, agent_user_id: str, external_uid: str,
-                     display_name: str = "") -> None:
+                     display_name: str = "", tenant_id: str = "default") -> None:
         """Insert the (system, uid) mapping for an existing agent_user (additional bind)."""
         async with db.tx(self.conn):
             await db.run(
                 self.conn,
-                "INSERT INTO identity_map_b(agent_user_id,system,external_uid,display_name,created_at) "
-                "VALUES(?,?,?,?,?)",
-                agent_user_id, system, external_uid, display_name, clock.now())
+                "INSERT INTO identity_map_b(agent_user_id,system,external_uid,display_name,created_at,tenant_id) "
+                "VALUES(?,?,?,?,?,?)",
+                agent_user_id, system, external_uid, display_name, clock.now(), tenant_id)
 
     async def display_name(self, agent_user_id: str) -> str:
         """Best-effort display name from any of this user's mappings ('' when unknown)."""
@@ -62,16 +62,18 @@ class IdentityService:
     # --- oauth tickets (one-shot flow records, docs/10 §5) ----------------------
 
     async def create_ticket(self, kind: str, system: str, bind_state: str | None = None,
-                            agent_user_id: str | None = None) -> str:
-        """Returns the raw ticket. For reauth it doubles as the one-time link token."""
+                            agent_user_id: str | None = None, tenant_id: str = "default") -> str:
+        """Returns the raw ticket. For reauth it doubles as the one-time link token.
+        `tenant_id` (docs/14 T4) attributes the flow to a tenant; the OAuth
+        callback copies it onto the vault/mapping rows the flow produces."""
         raw = "bst_" + secrets.token_urlsafe(24)
         now = clock.now()
         async with db.tx(self.conn):
             await db.run(
                 self.conn,
-                "INSERT INTO oauth_tickets(ticket_hash,kind,system,bind_state,agent_user_id,created_at,expires_at) "
-                "VALUES(?,?,?,?,?,?,?)",
-                (sha(raw), kind, system, bind_state, agent_user_id, now, now + self.s.ticket_ttl))
+                "INSERT INTO oauth_tickets(ticket_hash,kind,system,bind_state,agent_user_id,created_at,expires_at,"
+                "tenant_id) VALUES(?,?,?,?,?,?,?,?)",
+                (sha(raw), kind, system, bind_state, agent_user_id, now, now + self.s.ticket_ttl, tenant_id))
         return raw
 
     async def get_ticket(self, raw: str):
