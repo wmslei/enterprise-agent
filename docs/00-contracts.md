@@ -15,6 +15,14 @@
 > 已拆为 `/webhooks/systems/{system}`（oa/hr 各一，按系统独立签名密钥）；
 > OAuth 客户端与内部系统 API 地址不再用单数 env，统一由
 > `OAUTH_SYSTEMS_JSON` 提供；本文其余"内部系统"相关条目按此理解。
+>
+> **front/back 拆分注**（2026-12，见 [13](13-gateway-back-split.md)）：上条 v1 注中
+> "事件消费方为控制面"已更新为——C1 的接收方改为 **gateway-back**
+> （`/webhooks/front`，密钥 `K_FRONT_TO_BACK`）；C3 的网关操作 API 拆为
+> back 的 ops API（`K_BACK_TO_FRONT`）与 panel→back 的 REST（`K_PANEL_TO_BACK`）；
+> agent 事件 webhook 为 `/webhooks/agent`（`K_AGENT_TO_BACK`）；C2 内部系统事件
+> 仍由 panel 接收（`/webhooks/systems/{system}`）。密钥全表见
+> [.env.example](../.env.example)。
 
 ## 1. 总览
 

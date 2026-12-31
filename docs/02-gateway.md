@@ -2,6 +2,12 @@
 
 > 对应架构文档 §5、§3.4。网关模块是 Agent 系统面向外部渠道的一侧：**渠道协议适配、外部身份映射（映射 A）、绑定流程、渠道选择与出站路由**。
 > 对外接口以 [00-contracts.md](00-contracts.md) 为准，本文定义其内部实现，以及第一阶段唯一的 adapter——简单聊天（simple_chat）。
+>
+> **front/back 拆分注**（2026-12，见 [13](13-gateway-back-split.md)）：网关已拆为
+> **front（归一化网关，:8002，`gateway/`）** 与 **back（业务路由层，:8004，`gateway_back/`）**。
+> 映射 A、绑定流程、会话、配额、出站 outbox 全部移入 back；front 只保留渠道协议适配、
+> WebSocket 接入与会话归一化。本文 §5–§8 中"网关 ↔ 核心"的契约实际演化为
+> "front ↔ back ↔ panel/agent"；拆分终态的拓扑与新契约见本文 §13。
 
 ## 1. 职责与边界
 
@@ -389,3 +395,48 @@ class ChannelAction:
 - [ ] `action` 帧中伪造他人 `message_ref` 被拒绝，且不产生 `action.invoked`
 - [ ] 超过 16 KB 的消息返回 `too_long`，不入 outbox
 - [ ] 渠道账号与内部账号无关：不绑定就无法触发任何 agent 能力
+
+## 13. front/back 拆分终态（docs/13）
+
+> 本节是 [13](13-gateway-back-split.md) 落地后的终态补充。上文 §1–§12 描述拆分前的
+> 单进程网关；与本节冲突处，以本节为准。
+
+```
+渠道/客户端 ──► gateway front (:8002)   渠道适配 / WS / 会话归一化 / 限流去重
+                 │   webhook（K_FRONT_TO_BACK）        ▲ ops API（K_BACK_TO_FRONT）：
+                 │   inbound.message / action.invoked  │ 发消息 / 更新消息 / 清除会话
+                 ▼                                    │
+             gateway back (:8004)   映射 A / 绑定状态机 / 会话 / 配额 / 身份 /
+                 │   ▲                 inbox / outbox / 对账
+   事件（K_AGENT_TO_BACK）│   │ 命令（K_BACK_TO_AGENT）      │
+                 ▼   │                                ▲
+             agent_core (:8000)                  panel (:8003)
+                                                ──K_PANEL_TO_BACK──►（发卡/绑定确认/生命周期）
+                                                ◄──K_BACK_TO_PANEL──（/webhooks/back 动作）
+```
+
+**职责划分**
+
+- **front（`gateway/`）**：adapters、WS 协议、`conversations` 表、入站归一化与去重；
+  将 `inbound.message`/`action.invoked` 以 Envelope 转发 back；执行 back 的 ops API
+  （`POST /messages`、`PUT /messages/{ref}`、会话清除）并投递渠道。
+- **back（`gateway_back/`）**：持有 `channel_bindings`（映射 A）、sessions、usage、
+  binding_flow、inbox（幂等消费）、outbox（send/update/action，per-user 有序）、
+  reconciler（front 丢失事件的对账巡检）。对外端点：`/webhooks/front`、
+  `/webhooks/agent`、`POST /messages`（panel 发卡/回复）、`/messages/update`、
+  `/bindings/confirm`、`/bindings/ensure`、`/lifecycle/status`、
+  `GET /identity/status`、`/bindings/status`。
+
+**新契约**（`common/models.py`，docs/13 §5）
+
+| 方向 | 契约 | 密钥 |
+|------|------|------|
+| front → back | Envelope 包裹 `InboundMessage` / `ActionInvoked` | `K_FRONT_TO_BACK` |
+| back → front | `SendMessageRequest` / `UpdateMessageRequest`（ops API） | `K_BACK_TO_FRONT` |
+| back → panel | Envelope 包裹 `ActionInvoked` → `/webhooks/back` | `K_BACK_TO_PANEL` |
+| panel → back | `SendMessageRequest`、绑定确认/ensure、生命周期（REST） | `K_PANEL_TO_BACK` |
+| agent → back | 裸 `AgentEvent` → `/webhooks/agent` | `K_AGENT_TO_BACK` |
+| back → agent | `AgentMessageIn`（**新增 `agent_user_id`**）等命令面 | `K_BACK_TO_AGENT` |
+
+`agent_user_id` 只由 back 产生和持有；agent_core 只透传（进 `runs.context_json`，
+调 panel MCP/jobs 时附 `X-Agent-User-Id` header）；panel 只在收到该 header 时用它定位用户。

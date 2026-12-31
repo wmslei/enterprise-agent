@@ -162,6 +162,11 @@ output_tokens, llm_calls, tool_calls}`——run 内多次 LLM 调用与工具调
 
 ### 4.2 emitter
 
+> **拆分注**（docs/13）：emitter 目标已改为 **gateway-back**——`AGENT_WEBHOOK`
+> 默认 `http://localhost:8004/webhooks/agent`，签名密钥 `K_AGENT_TO_BACK`；
+> 事件以裸 `AgentEvent` 投递（无 Envelope 包裹）。agent 调 panel MCP/jobs 时
+> 另附 `X-Agent-User-Id` header（来自 `runs.context_json` 的透传值，docs/13 §5.4）。
+
 - 后台循环扫 `event_outbox`，`POST {AGENT_WEBHOOK}`，HMAC
   `K_AGENT_TO_HUB`（复用 `common/signing.py`）；
 - per-run 按 seq 升序推送；重试退避沿用现有 core_outbox 模式

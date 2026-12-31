@@ -381,13 +381,18 @@ gateway-back 入站处理顺序（取代 panel `inbound.py`）：
 
 ## 12. 文档 / 代码影响清单
 
-- [ ] `docs/02-gateway.md`：补 front/back 拆分、新契约。
-- [ ] `docs/05-target-architecture.md`：panel 职责收窄为业务层；标注本文取代其路由部分。
-- [ ] `docs/08-control-plane.md` / `08a`/`08b`：身份/配额/会话从 panel 移到 back 的说明。
-- [ ] `docs/10-agent-core-panel-contract.md`：`AgentMessageIn.agent_user_id`、`X-Agent-User-Id` header、emitter 目标变更。
-- [ ] `common/models.py`：`AgentMessageIn` 增字段。
-- [ ] `agent_core/`：run 存 `agent_user_id`（进 context_json）；mcp/jobs 附 header；emitter 目标可配。
-- [ ] `control_plane/`（panel）：`inbound.py`/`consumers.py`/`reconcile.py`/`identity/`/`sessions.py`/`usage.py` 退役；`lifecycle.py` 改「本地部分 + 调 back」（§5.5a）；MCP/jobs 解析改 header；OAuth callback 改调 back。
-- [ ] `gateway/`：拆 front/back；back 新增身份/配额/会话/绑定/outbox/事件消费；`hub_client.py` 投递目标 panel→back；`api.py` 的 `/bindings/*` 退役。
-- [ ] `scripts/`：无（不回填历史数据，切换时清库重建）。
-- [ ] 各服务测试：新增 header 透传、绑定 a/b、卡片去重、门禁用例。
+- [x] `docs/02-gateway.md`：补 front/back 拆分、新契约。
+- [x] `docs/05-target-architecture.md`：panel 职责收窄为业务层；标注本文取代其路由部分。
+- [x] `docs/08-control-plane.md` / `08a`/`08b`：身份/配额/会话从 panel 移到 back 的说明。
+- [x] `docs/10-agent-core-panel-contract.md`：`AgentMessageIn.agent_user_id`、`X-Agent-User-Id` header、emitter 目标变更。
+- [x] `common/models.py`：`AgentMessageIn` 增字段。
+- [x] `agent_core/`：run 存 `agent_user_id`（进 context_json）；mcp/jobs 附 header；emitter 目标可配。
+- [x] `control_plane/`（panel）：`inbound.py`/`consumers.py`/`reconcile.py`/`identity/`/`sessions.py`/`usage.py` 退役；`lifecycle.py` 改「本地部分 + 调 back」（§5.5a）；MCP/jobs 解析改 header；OAuth callback 改调 back。
+- [x] `gateway/`：拆 front/back；back 新增身份/配额/会话/绑定/outbox/事件消费；`hub_client.py` 投递目标 panel→back；`api.py` 的 `/bindings/*` 退役。
+- [x] `scripts/`：无（不回填历史数据，切换时清库重建）。
+- [x] 各服务测试：新增 header 透传、绑定 a/b、卡片去重、门禁用例。
+
+> 落地位置注：`08`/`08a`/`08b` 实际只有 `08-control-plane-impl.md`（已补拆分注）；
+> `10-agent-core-panel-contract.md` 不存在，契约内容已补进实际覆盖它的文档——
+> [05](05-target-architecture.md) §5 拆分注（`AgentMessageIn.agent_user_id`）与
+> [07](07-agent-impl.md) §4.2 拆分注（emitter 目标、`X-Agent-User-Id`）。
