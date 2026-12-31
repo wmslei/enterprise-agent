@@ -133,7 +133,7 @@ front 归一化后转发，ack 渠道。两种消息：
   "action_token": "...", "action_id": "...", "message_ref": "...", "metadata": { } }
 ```
 
-> 现有 gateway→panel webhook（`/webhooks/gateway`）承载的 `CONNECTION_EVENTS`（`message.received` / `action.invoked` / `binding.removed`，common/models.py:66）随拆分调整：前两者改走上述 front→back 内部通道，不再经 panel；`binding.removed` 由 back 自产自用（解绑编排在 back），panel 不再消费。
+> 现有 gateway→panel webhook（`/webhooks/gateway`）承载的 `CONNECTION_EVENTS`（`message.received` / `action.invoked` / `binding.removed`，common/models.py:66）随拆分调整：前两者改走上述 front→back 内部通道，不再经 panel；`binding.removed` 由 back 自产自用（解绑编排在 back）：会话清理（`remaining_bindings=0` 时删 `user_sessions`）随 `sessions.py` 移入 back；解绑审计改记 back 自己的日志，**不再推 panel webhook**（panel `audit_log` 少此类记录，已接受）。
 
 **反方向（back → front，出站）**：back 的 outbox 消费后经 front 现有发送接口下发（复用现有 `SendMessageRequest` / `UpdateMessageRequest` + 同步 `DeliveryResult`，含 `SendContext.conversation_id` 路由），front 做渠道适配与实际投递；投递链（`hub_outbox`/`message_deliveries`/`outbound_log`）与重试归 front，back 只看同步返回的 delivered/failed 更新 outbox 状态——与决策 #3「两层 outbox 不合并」一致。front 面向 panel 的旧 webhook 入口与发送接口在 P3/P4 移除。
 
