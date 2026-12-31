@@ -83,6 +83,7 @@
 | 出站渲染 + 发送（outbox） | **gateway-back** | `consumers.py` 渲染逻辑移入；`outbox` 表移入 |
 | 卡片发送 / 更新 | **gateway-back** | panel 调 gateway-back；dedup 在 gateway-back |
 | agent 事件消费（emitter 目标） | **gateway-back** | `agent_core` emitter 从 panel 重定向到 gateway-back |
+| 事件对账（reconcile） | **gateway-back** | `reconcile.py` 移入：巡检终态 run、重放丢失事件（P1 随 emitter 迁，会话目录 P3 升级全量） |
 | 身份映射（agent_user ↔ 内部系统用户） | panel | `identity_map_b`，不动 |
 | 授权（OAuth state、callback、vault_tokens） | panel | 不动；callback 改为调 gateway-back |
 | pending_actions / approvals | panel | 不动 |
@@ -154,6 +155,11 @@ front 归一化后转发，ack 渠道。两种消息：
 
 > **实现要点**：`agent_user_id` 必须落进 `runs.context_json`（随 `AgentMessageIn.context` 持久化），而非独立列。job 完成的 delivery run 复用 origin run 的 context（`jobs/manager.py::_deliver`），subagent run 继承父 run context——存进 context 后整条链自动继承，tool loop 从 context 取 `X-Agent-User-Id` 附 header，emitter 事件同样携带。
 
+> **back 对 agent_core 的其他调用**（现 panel `agent_client.py` 中的非投递调用，随迁 back）：
+> - `GET /sessions/{id}` + `GET /runs/{id}/events?after_seq=N`——**事件对账**（现 `reconcile.py`）：巡检终态 run、重放 webhook 丢失的事件，游标 `reconcile_cursors`（§4 已随 outbox 迁）。P1 时 back 用事件流自建的会话目录（收到过事件/进过 outbox 的 session；零事件会话无需对账），P3 随 `user_sessions` 迁完升级为全量目录。
+> - `DELETE /sessions/{id}`——会话重置（现 `sessions.py:58`），随 `sessions.py` P3 移入。
+> - `GET /runs/{id}`（`agent_client.py:43`）当前无调用方，直接删除。
+
 ### 5.3 agent_core → gateway-back（事件消费）
 
 `agent_core` 的 emitter 目标从 `panel /webhooks/agent` **重定向到 gateway-back** 的等价端点（同一份 HMAC 签名 `K_TO_AGENT`，事件体不变）。gateway-back 消费：
@@ -213,8 +219,8 @@ front ──inbound/action──▶ back ──post_message──▶ agent_core 
                             ◀─────REST(发卡/更新卡片/confirm/ensure)────── panel
 ```
 
-- ✅ `front → back`（一律转发）、`back → agent_core`、`agent_core → panel`（tool）、`agent_core → back`（事件）、`panel → back`（REST）、`back → panel`（仅 action webhook 推送）
-- ❌ `front` 不做任何业务调用；`back → panel` 不开同步 REST；`panel` 从不主动调 `agent_core`（除 OAuth 外部回调，属第三方→panel）
+- ✅ `front → back`（一律转发）、`back → agent_core`（投递 + 对账 GET/DELETE）、`agent_core → panel`（tool）、`agent_core → back`（事件）、`panel → back`（REST）、`back → panel`（仅 action webhook 推送）
+- ❌ `front` 不做任何业务调用；`back → panel` 不开同步 REST；P3 完成后 `panel` 不再主动调 `agent_core`（post_message/对账/删除全部随迁 back；OAuth 外部回调属第三方→panel）
 
 ---
 
@@ -309,6 +315,7 @@ gateway-back 入站处理顺序（取代 panel `inbound.py`）：
 **P1 · 出站面迁到 gateway-back**
 - 起 gateway-back；`agent_core` emitter 目标重定向到 back。
 - 移 `consumers.py` 渲染 + `outbox`/`message_records`/`notices`/`usage_records` 到 back；back 消费事件渲染、记配额、做卡片 dedup（run_id）。
+- 移 `reconcile.py` 到 back（事件对账兜底随 emitter 走）：P1 用事件流自建会话目录，P3 随 `user_sessions` 升级全量（§5.2）。
 - panel `consumers.py` 退役；panel 入站配额检查**临时**经 `panel→back` REST 读 usage（P3 移除）。
 - 验证：出站消息、配额、卡片去重 E2E；panel 入站不变。
 
@@ -350,7 +357,7 @@ gateway-back 入站处理顺序（取代 panel `inbound.py`）：
 - [ ] `docs/10-agent-core-panel-contract.md`：`AgentMessageIn.agent_user_id`、`X-Agent-User-Id` header、emitter 目标变更。
 - [ ] `common/models.py`：`AgentMessageIn` 增字段。
 - [ ] `agent_core/`：run 存 `agent_user_id`（进 context_json）；mcp/jobs 附 header；emitter 目标可配。
-- [ ] `control_plane/`（panel）：`inbound.py`/`consumers.py`/`identity/`/`sessions.py`/`usage.py` 退役；MCP/jobs 解析改 header；OAuth callback 改调 back。
+- [ ] `control_plane/`（panel）：`inbound.py`/`consumers.py`/`reconcile.py`/`identity/`/`sessions.py`/`usage.py` 退役；MCP/jobs 解析改 header；OAuth callback 改调 back。
 - [ ] `gateway/`：拆 front/back；back 新增身份/配额/会话/绑定/outbox/事件消费。
 - [ ] `scripts/`：无（不回填历史数据，切换时清库重建）。
 - [ ] 各服务测试：新增 header 透传、绑定 a/b、卡片去重、门禁用例。
