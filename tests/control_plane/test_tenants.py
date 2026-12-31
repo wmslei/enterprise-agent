@@ -128,9 +128,15 @@ async def test_seed_is_idempotent(env):
 async def test_seed_tolerates_invalid_default_row(env):
     """A broken default row must not brick startup (docs/14 §5): the panel comes
     up and the default tenant degrades to an empty surface until the row — or
-    the env that broke it — is fixed."""
+    the env that broke it — is fixed. Covers both corruption modes: valid JSON
+    with an invalid config, and malformed JSON."""
     async with db.tx(env.hub.conn):
         await db.run(env.hub.conn, "UPDATE tenants SET config_json='{}' WHERE tenant_id=?",
+                     (DEFAULT_TENANT_ID,))
+    assert await seed_default_tenant(env.hub.tenants) is False  # no raise
+    assert await resolve_tenant(env.hub, DEFAULT_TENANT_ID) is None
+    async with db.tx(env.hub.conn):
+        await db.run(env.hub.conn, "UPDATE tenants SET config_json='{not json' WHERE tenant_id=?",
                      (DEFAULT_TENANT_ID,))
     assert await seed_default_tenant(env.hub.tenants) is False  # no raise
     assert await resolve_tenant(env.hub, DEFAULT_TENANT_ID) is None

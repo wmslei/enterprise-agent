@@ -377,7 +377,14 @@ class TenantStore:
         if hit is not None and hit[0] == row["updated_at"]:
             return hit[1]
         try:
-            cfg = parse_tenant_config(json.loads(row["config_json"]), known_systems=self.known_systems)
+            raw_cfg = json.loads(row["config_json"])
+        except ValueError as e:  # json.JSONDecodeError ⊂ ValueError: a corrupted
+            # row must surface as TenantConfigError so every caller (seed,
+            # resolve_tenant, all) degrades instead of crashing
+            raise TenantConfigError(
+                f"tenant {tenant_id!r} config_json is not valid JSON: {e}") from e
+        try:
+            cfg = parse_tenant_config(raw_cfg, known_systems=self.known_systems)
         except TenantConfigError:
             self._cache.pop(tenant_id, None)
             raise
